@@ -412,19 +412,67 @@ impl CommandGenerator {
         ]
     }
 
-    pub fn aromaticity_commands(method: &str) -> Vec<String> {
-        let lower = method.to_lowercase();
-        if lower.contains("homa") {
-            vec!["25".into(), "6".into(), "".into(), "0".into(), "q".into()]
-        } else if lower.contains("flu") {
-            vec!["25".into(), "9".into(), "".into(), "0".into(), "q".into()]
-        } else if lower.contains("shannon") {
-            vec!["25".into(), "7".into(), "0".into(), "q".into()]
-        } else if lower.contains("pdi") {
-            vec!["25".into(), "8".into(), "".into(), "0".into(), "q".into()]
-        } else {
-            vec!["25".into(), "1".into(), "0".into(), "q".into()]
+    pub fn aromaticity_commands(method: &str, ring_atoms: &str) -> Result<Vec<String>, String> {
+        let cleaned = ring_atoms.trim();
+        if cleaned.is_empty() {
+            return Err(
+                "请输入环原子序号（按成键顺序，例如苯环输入 1,2,3,4,5,6；Shannon 指数请输入环上 BCP 临界点序号）"
+                    .to_string(),
+            );
         }
+        if !cleaned
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, ',' | '-' | ' '))
+        {
+            return Err("环原子序号格式不合法，仅允许数字、逗号、连字符和空格（例如 1,2,3,4,5,6）".to_string());
+        }
+
+        let lower = method.to_lowercase();
+        let cmds = if lower.contains("homa") {
+            vec![
+                "25".into(),
+                "6".into(),
+                "0".into(),
+                cleaned.into(),
+                "q".into(),
+                "-1".into(),
+                "0".into(),
+                "q".into(),
+            ]
+        } else if lower.contains("bird") {
+            vec![
+                "25".into(),
+                "6".into(),
+                "2".into(),
+                cleaned.into(),
+                "q".into(),
+                "-1".into(),
+                "0".into(),
+                "q".into(),
+            ]
+        } else if lower.contains("pdi") {
+            // Multiwfn 3.8: Menu 15 -> 5 (PDI in fuzzy atomic space)
+            vec!["15".into(), "5".into(), cleaned.into(), "q".into(), "0".into(), "q".into()]
+        } else if lower.contains("flu") {
+            // Multiwfn 3.8: Menu 15 -> 6 (FLU in fuzzy atomic space)
+            vec!["15".into(), "6".into(), cleaned.into(), "q".into(), "0".into(), "q".into()]
+        } else if lower.contains("shannon") {
+            // Multiwfn 3.8: Menu 2 -> 2 -> 3 (search CPs) -> 20 (Shannon aromaticity via ring CP indices)
+            vec![
+                "2".into(),
+                "2".into(),
+                "3".into(),
+                "20".into(),
+                cleaned.into(),
+                "q".into(),
+                "-10".into(),
+                "q".into(),
+            ]
+        } else {
+            // Multiwfn 3.8: Menu 25 -> 1 (Multicenter bond order / MCI)
+            vec!["25".into(), "1".into(), cleaned.into(), "0".into(), "0".into(), "q".into()]
+        };
+        Ok(cmds)
     }
 
     pub fn export_commands(format: &str) -> Result<(Vec<String>, String), String> {

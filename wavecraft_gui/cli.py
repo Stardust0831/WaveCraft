@@ -56,14 +56,14 @@ def main() -> int:
         )
         return 1
 
-    # Ensure frontend/dist is discoverable from working directory when launched from assets
-    run_cwd = assets_dir if (assets_dir / "dist" / "index.html").exists() else Path.cwd()
+    # wavecraft-app automatically resolves `exe.parent()/dist` for bundled frontend assets,
+    # so we keep the user's working directory and never pollute `site-packages`.
     cmd = [str(binary), "--port", str(args.port)]
     if args.no_open:
         cmd.append("--no-open")
 
     try:
-        return subprocess.call(cmd, cwd=str(run_cwd))
+        return subprocess.call(cmd)
     except KeyboardInterrupt:
         return 0
 

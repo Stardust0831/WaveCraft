@@ -1,6 +1,6 @@
 {
   "name": "@yangdw2024/wavecraft",
-  "version": "4.0.10",
+  "version": "4.0.11",
   "description": "WaveCraft v4.0: High-performance Rust + React/Three.js WebGL quantum chemistry wavefunction analysis workbench for Multiwfn 3.8",
   "main": "index.js",
   "types": "index.d.ts",
@@ -30,7 +30,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/yangdw2024/WaveCraft.git"
+    "url": "git+https://github.com/yangdw2024/WaveCraft.git"
   },
   "homepage": "https://github.com/yangdw2024/WaveCraft#readme",
   "engines": {

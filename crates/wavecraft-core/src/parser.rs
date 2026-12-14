@@ -1963,29 +1963,39 @@ pub fn parse_critical_points(
     }
 
     if let Some(prop_txt) = cpprop_txt {
-        // Parse density & Laplacian per CP from CPprop.txt
-        let re_cp_idx = Regex::new(r"CP\s+(\d+)").unwrap();
+        // Parse density, Laplacian & ELF per CP from *CPprop.txt line-by-line.
+        // Header format in Multiwfn 3.8: " ----------------   CP     1,     Type (3,-3)   ----------------"
+        let re_cp_hdr = Regex::new(r"CP\s+(\d+)\s*,\s*Type\s*\(").unwrap();
         let re_rho = Regex::new(r"Density of all electrons:\s*([-+\d.Ee]+)").unwrap();
         let re_lap = Regex::new(r"Laplacian of electron density:\s*([-+\d.Ee]+)").unwrap();
         let re_elf = Regex::new(r"Electron localization function \(ELF\):\s*([-+\d.Ee]+)").unwrap();
-        let norm_text = prop_txt.replace('\r', "");
-        for block in norm_text.split("----------------") {
-            if let Some(caps) = re_cp_idx.captures(block) {
-                if let Ok(idx) = caps[1].parse::<usize>() {
-                    let rho = re_rho
-                        .captures(block)
-                        .and_then(|c| c[1].parse::<f64>().ok());
-                    let lap = re_lap
-                        .captures(block)
-                        .and_then(|c| c[1].parse::<f64>().ok());
-                    let elf = re_elf
-                        .captures(block)
-                        .and_then(|c| c[1].parse::<f64>().ok());
-                    if let Some(cp) = cps.iter_mut().find(|c| c.index == idx) {
-                        cp.rho = rho;
-                        cp.laplacian = lap;
-                        cp.elf = elf;
-                    }
+        let mut current_idx: Option<usize> = None;
+        for raw_line in prop_txt.lines() {
+            let line = raw_line.trim_end_matches('\r');
+            if let Some(caps) = re_cp_hdr.captures(line) {
+                current_idx = caps[1].parse::<usize>().ok();
+                continue;
+            }
+            let Some(idx) = current_idx else {
+                continue;
+            };
+            if let Some(caps) = re_rho.captures(line) {
+                if let (Ok(val), Some(cp)) =
+                    (caps[1].parse::<f64>(), cps.iter_mut().find(|c| c.index == idx))
+                {
+                    cp.rho = Some(val);
+                }
+            } else if let Some(caps) = re_lap.captures(line) {
+                if let (Ok(val), Some(cp)) =
+                    (caps[1].parse::<f64>(), cps.iter_mut().find(|c| c.index == idx))
+                {
+                    cp.laplacian = Some(val);
+                }
+            } else if let Some(caps) = re_elf.captures(line) {
+                if let (Ok(val), Some(cp)) =
+                    (caps[1].parse::<f64>(), cps.iter_mut().find(|c| c.index == idx))
+                {
+                    cp.elf = Some(val);
                 }
             }
         }
@@ -2135,12 +2145,13 @@ pub fn parse_aromaticity(output: &str) -> AromaticityResult {
             .parse::<f64>()
             .ok()
     };
-    res.flu = cap_one(r"(?i)FLU(?:-pi)?\s*[:=]\s*([-+\d.]+)");
-    res.homa = cap_one(r"(?i)HOMA[cr]?\s*(?:value|index)?\s*[:=]\s*([-+\d.]+)");
-    res.bird = cap_one(r"(?i)Bird\s+index\s*[:=]\s*([-+\d.]+)");
-    res.mci = cap_one(r"(?i)MCI\s*[:=]\s*([-+\d.]+)");
-    res.pdi = cap_one(r"(?i)PDI\s*[:=]\s*([-+\d.]+)");
-    res.shannon_index = cap_one(r"(?i)Shannon\s+aromaticity\s+index\s*[:=]\s*([-+\d.]+)");
+    res.flu = cap_one(r"(?i)FLU(?:-pi)?\s*(?:value\s+is|[:=])\s*([-+\d.Ee]+)");
+    res.homa = cap_one(r"(?i)HOMA[cr]?\s*(?:value\s+is|(?:value|index)?\s*[:=])\s*([-+\d.Ee]+)");
+    res.bird = cap_one(r"(?i)Bird\s+(?:aromaticity\s+)?index\s*(?:is|[:=])\s*([-+\d.Ee]+)");
+    res.mci = cap_one(r"(?i)(?:The\s+multicenter\s+bond\s+order|MCI)\s*(?:is|[:=])\s*([-+\d.Ee]+)");
+    res.pdi = cap_one(r"(?i)PDI\s*(?:value\s+is|[:=])\s*([-+\d.Ee]+)");
+    res.shannon_index =
+        cap_one(r"(?i)Shannon\s+aromaticity\s+index\s*(?:is|[:=])\s*([-+\d.Ee]+)");
     res
 }
 
@@ -2571,5 +2582,46 @@ mod tests {
         let mut summary = WavefunctionSummary::default();
         enrich_homo_lumo(&mut summary, &orbs);
         assert!((summary.homo_lumo_gap_ev.unwrap() - 8.7693).abs() < 1e-3);
+    }
+
+    #[test]
+    fn test_parse_critical_points_multiwfn38_cpprop_format() {
+        let cps_txt = "  2\n   1   0.00000000  -4.68040757   0.00000000  1\n   2   0.00000000   0.00000000   0.00000000  3\n";
+        let cpprop_txt = r#"
+ ----------------   CP     1,     Type (3,-3)   ----------------
+ Density of all electrons:  0.4233954160E+00
+ Laplacian of electron density: -0.1889174879E+02
+ Electron localization function (ELF):  0.9999616866E+00
+ ----------------   CP     2,     Type (3,+1)   ----------------
+ Density of all electrons:  0.2091230000E-01
+ Laplacian of electron density:  0.1589000000E+00
+ Electron localization function (ELF):  0.7123400000E-01
+"#;
+        let cps = parse_critical_points("", Some(cps_txt), Some(cpprop_txt));
+        assert_eq!(cps.len(), 2);
+        assert!((cps[0].rho.unwrap() - 0.423395416).abs() < 1e-6);
+        assert!((cps[0].laplacian.unwrap() + 18.89174879).abs() < 1e-5);
+        assert!((cps[0].elf.unwrap() - 0.9999616866).abs() < 1e-6);
+        assert!((cps[1].rho.unwrap() - 0.0209123).abs() < 1e-6);
+        assert!((cps[1].laplacian.unwrap() - 0.1589).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_parse_aromaticity_multiwfn38_outputs() {
+        let out = r#"
+ HOMA value is    0.987406
+ Bird aromaticity index is   99.999997
+ The multicenter bond order:    0.0862804242
+ PDI value is    0.104762
+ FLU value is    0.000000
+ Shannon aromaticity index:    0.000000
+"#;
+        let res = parse_aromaticity(out);
+        assert!((res.homa.unwrap() - 0.987406).abs() < 1e-6);
+        assert!((res.bird.unwrap() - 99.999997).abs() < 1e-5);
+        assert!((res.mci.unwrap() - 0.0862804242).abs() < 1e-6);
+        assert!((res.pdi.unwrap() - 0.104762).abs() < 1e-6);
+        assert!((res.flu.unwrap() - 0.0).abs() < 1e-6);
+        assert!((res.shannon_index.unwrap() - 0.0).abs() < 1e-6);
     }
 }

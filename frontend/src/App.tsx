@@ -236,13 +236,17 @@ export function App() {
 
           {visitedWorkspaces.has('structure-orbital') && (
             <div style={{ display: activeWorkspace === 'structure-orbital' ? 'block' : 'none' }}>
-              <StructureOrbitalWorkspace inspection={inspection} />
+              <StructureOrbitalWorkspace
+                key={inspection?.file_path || 'none'}
+                inspection={inspection}
+              />
             </div>
           )}
 
           {visitedWorkspaces.has('realspace') && (
             <div style={{ display: activeWorkspace === 'realspace' ? 'block' : 'none' }}>
               <RealSpaceWorkspace
+                key={inspection?.file_path || 'none'}
                 inspection={inspection}
                 functions={realspaceFunctions}
               />
@@ -251,31 +255,44 @@ export function App() {
 
           {visitedWorkspaces.has('charges') && (
             <div style={{ display: activeWorkspace === 'charges' ? 'block' : 'none' }}>
-              <ChargeAnalysisWorkspace inspection={inspection} />
+              <ChargeAnalysisWorkspace
+                key={inspection?.file_path || 'none'}
+                inspection={inspection}
+              />
             </div>
           )}
 
           {visitedWorkspaces.has('bonds') && (
             <div style={{ display: activeWorkspace === 'bonds' ? 'block' : 'none' }}>
-              <BondOrderWorkspace inspection={inspection} />
+              <BondOrderWorkspace
+                key={inspection?.file_path || 'none'}
+                inspection={inspection}
+              />
             </div>
           )}
 
           {visitedWorkspaces.has('orbitals') && (
             <div style={{ display: activeWorkspace === 'orbitals' ? 'block' : 'none' }}>
-              <OrbitalAnalysisWorkspace inspection={inspection} />
+              <OrbitalAnalysisWorkspace
+                key={inspection?.file_path || 'none'}
+                inspection={inspection}
+              />
             </div>
           )}
 
           {visitedWorkspaces.has('dos') && (
             <div style={{ display: activeWorkspace === 'dos' ? 'block' : 'none' }}>
-              <DosWorkspace inspection={inspection} />
+              <DosWorkspace
+                key={inspection?.file_path || 'none'}
+                inspection={inspection}
+              />
             </div>
           )}
 
           {visitedWorkspaces.has('spectrum') && (
             <div style={{ display: activeWorkspace === 'spectrum' ? 'block' : 'none' }}>
               <SpectrumWorkspace
+                key={inspection?.file_path || 'none'}
                 inspection={inspection}
                 examples={examples}
                 onSelectFile={loadFile}
@@ -285,7 +302,10 @@ export function App() {
 
           {visitedWorkspaces.has('weak-interaction') && (
             <div style={{ display: activeWorkspace === 'weak-interaction' ? 'block' : 'none' }}>
-              <WeakInteractionWorkspace inspection={inspection} />
+              <WeakInteractionWorkspace
+                key={inspection?.file_path || 'none'}
+                inspection={inspection}
+              />
             </div>
           )}
 
@@ -312,7 +332,10 @@ export function App() {
 
           {visitedWorkspaces.has('advanced') && (
             <div style={{ display: activeWorkspace === 'advanced' ? 'block' : 'none' }}>
-              <AdvancedToolsWorkspace inspection={inspection} />
+              <AdvancedToolsWorkspace
+                key={inspection?.file_path || 'none'}
+                inspection={inspection}
+              />
             </div>
           )}
 

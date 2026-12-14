@@ -31,13 +31,20 @@ function main() {
     process.exit(1);
   }
 
-  const check = spawnSync(py, ["-c", "import wavecraft_gui"], { stdio: "ignore" });
+  const check = spawnSync(
+    py,
+    [
+      "-c",
+      `import sys, wavecraft_gui; sys.exit(0 if getattr(wavecraft_gui, "__version__", "") == "${pkg.version}" else 1)`,
+    ],
+    { stdio: "ignore" }
+  );
   if (check.status !== 0) {
     const pinnedSpec = `wavecraft-gui==${pkg.version}`;
-    console.log(`[WaveCraft] Installing pinned ${pinnedSpec} from PyPI...`);
+    console.log(`[WaveCraft] Installing/syncing pinned ${pinnedSpec} from PyPI...`);
     const install = spawnSync(
       py,
-      ["-m", "pip", "install", "--disable-pip-version-check", pinnedSpec],
+      ["-m", "pip", "install", "--upgrade", "--disable-pip-version-check", pinnedSpec],
       { stdio: "inherit" }
     );
     if (install.status !== 0) {

@@ -46,7 +46,8 @@ export const AdvancedToolsWorkspace: React.FC<{
   inspection: MoleculeInspection | null;
 }> = ({ inspection }) => {
   const [cps, setCps] = useState<CriticalPoint[]>([]);
-  const [aromMethod, setAromMethod] = useState('Shannon');
+  const [aromMethod, setAromMethod] = useState('HOMA');
+  const [ringAtoms, setRingAtoms] = useState('1,2,3,4,5,6');
   const [aromRes, setAromRes] = useState<AromaticityResult | null>(null);
   const [exportFmt, setExportFmt] = useState('xyz');
   const [exportedInfo, setExportedInfo] = useState<{
@@ -175,10 +176,18 @@ export const AdvancedToolsWorkspace: React.FC<{
 
   const runAromaticity = async () => {
     if (!inspection) return;
+    if (!ringAtoms.trim()) {
+      setError('请先填写环原子序号（例如苯环输入 1,2,3,4,5,6；Shannon 指数请填写环上 BCP 临界点序号）');
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
-      const res = await api.calculateAromaticity(inspection.file_path, aromMethod);
+      const res = await api.calculateAromaticity(
+        inspection.file_path,
+        aromMethod,
+        ringAtoms.trim()
+      );
       setAromRes(res.aromaticity);
       setStdout(res.stdout);
     } catch (e: any) {
@@ -295,16 +304,18 @@ export const AdvancedToolsWorkspace: React.FC<{
                   </h3>
                 </div>
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <select
                   value={aromMethod}
                   onChange={(e) => setAromMethod(e.target.value)}
-                  className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-slate-100"
+                  className="flex-1 min-w-[160px] bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-slate-100"
                 >
-                  <option value="Shannon">Shannon 芳香性指数</option>
-                  <option value="HOMA">HOMA / Bird 几何芳香性</option>
-                  <option value="FLU">FLU 芳香性波动指数</option>
-                  <option value="PDI">PDI 对位离域指数</option>
+                  <option value="HOMA">HOMA 几何芳香性 (Menu 25-6)</option>
+                  <option value="Bird">Bird 芳香性指数 (Menu 25-6)</option>
+                  <option value="PDI">PDI 对位离域指数 (Menu 15-5)</option>
+                  <option value="FLU">FLU 芳香性波动指数 (Menu 15-6)</option>
+                  <option value="MCI">MCI 多中心键级 (Menu 25-1)</option>
+                  <option value="Shannon">Shannon 芳香性指数 (Menu 2-20)</option>
                 </select>
                 <button
                   disabled={busy || !inspection}
@@ -314,19 +325,48 @@ export const AdvancedToolsWorkspace: React.FC<{
                   计算指数
                 </button>
               </div>
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="text-slate-400 shrink-0">
+                    {aromMethod === 'Shannon' ? '环上 BCP 序号' : '环原子序号'}
+                  </span>
+                  <input
+                    type="text"
+                    value={ringAtoms}
+                    onChange={(e) => setRingAtoms(e.target.value)}
+                    placeholder={
+                      aromMethod === 'Shannon'
+                        ? '先执行左侧 AIM，填入环上 BCP 序号如 13,14,15,16,17,18'
+                        : '按成键顺序填入，如 1,2,3,4,5,6'
+                    }
+                    className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs font-mono text-slate-100"
+                  />
+                </div>
+                <p className="text-[10px] text-slate-500">
+                  {aromMethod === 'Shannon'
+                    ? '提示：Shannon 芳香性需输入环骨架上各键临界点 (3,-1) 的 CP 序号。'
+                    : '提示：请按环上原子成键连接顺序输入序号（逗号分隔，例如苯环 1,2,3,4,5,6）。'}
+                </p>
+              </div>
               {aromRes && (
-                <div className="grid grid-cols-2 gap-2 text-xs font-mono">
+                <div className="grid grid-cols-3 gap-2 text-xs font-mono">
                   <div className="p-2 rounded-lg bg-slate-900 border border-slate-800">
-                    Shannon: <b className="text-sky-300">{aromRes.shannon_index ?? '—'}</b>
+                    HOMA: <b className="text-emerald-300">{aromRes.homa !== null && aromRes.homa !== undefined ? aromRes.homa.toFixed(4) : '—'}</b>
                   </div>
                   <div className="p-2 rounded-lg bg-slate-900 border border-slate-800">
-                    HOMA: <b className="text-emerald-300">{aromRes.homa ?? '—'}</b>
+                    Bird: <b className="text-cyan-300">{aromRes.bird !== null && aromRes.bird !== undefined ? aromRes.bird.toFixed(4) : '—'}</b>
                   </div>
                   <div className="p-2 rounded-lg bg-slate-900 border border-slate-800">
-                    FLU: <b className="text-violet-300">{aromRes.flu ?? '—'}</b>
+                    PDI: <b className="text-amber-300">{aromRes.pdi !== null && aromRes.pdi !== undefined ? aromRes.pdi.toFixed(4) : '—'}</b>
                   </div>
                   <div className="p-2 rounded-lg bg-slate-900 border border-slate-800">
-                    PDI: <b className="text-amber-300">{aromRes.pdi ?? '—'}</b>
+                    FLU: <b className="text-violet-300">{aromRes.flu !== null && aromRes.flu !== undefined ? aromRes.flu.toFixed(4) : '—'}</b>
+                  </div>
+                  <div className="p-2 rounded-lg bg-slate-900 border border-slate-800">
+                    MCI: <b className="text-rose-300">{aromRes.mci !== null && aromRes.mci !== undefined ? aromRes.mci.toFixed(4) : '—'}</b>
+                  </div>
+                  <div className="p-2 rounded-lg bg-slate-900 border border-slate-800">
+                    Shannon: <b className="text-sky-300">{aromRes.shannon_index !== null && aromRes.shannon_index !== undefined ? aromRes.shannon_index.toFixed(6) : '—'}</b>
                   </div>
                 </div>
               )}

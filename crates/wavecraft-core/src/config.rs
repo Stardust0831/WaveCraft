@@ -39,17 +39,60 @@ impl Default for WaveCraftConfig {
 }
 
 impl WaveCraftConfig {
+    /// Resolve writable application data directory:
+    /// 1. Explicit `WAVECRAFT_DATA_DIR` env var
+    /// 2. Current directory when running inside a WaveCraft source repository (`Cargo.toml` present)
+    /// 3. OS user data directory (`%LOCALAPPDATA%\WaveCraft` on Windows, `$XDG_DATA_HOME/wavecraft` or `~/.wavecraft` on Unix)
+    ///    so `pip install wavecraft-gui && wavecraft` never writes into read-only `site-packages` or random working dirs.
+    pub fn data_root_dir() -> PathBuf {
+        if let Ok(custom) = env::var("WAVECRAFT_DATA_DIR") {
+            let trimmed = custom.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed);
+            }
+        }
+        if let Ok(cwd) = env::current_dir() {
+            if cwd.join("Cargo.toml").is_file() {
+                return cwd;
+            }
+        }
+        #[cfg(windows)]
+        {
+            if let Ok(local_app_data) = env::var("LOCALAPPDATA") {
+                if !local_app_data.trim().is_empty() {
+                    return PathBuf::from(local_app_data).join("WaveCraft");
+                }
+            }
+            if let Ok(profile) = env::var("USERPROFILE") {
+                if !profile.trim().is_empty() {
+                    return PathBuf::from(profile).join(".wavecraft");
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            if let Ok(xdg) = env::var("XDG_DATA_HOME") {
+                if !xdg.trim().is_empty() {
+                    return PathBuf::from(xdg).join("wavecraft");
+                }
+            }
+            if let Ok(home) = env::var("HOME") {
+                if !home.trim().is_empty() {
+                    return PathBuf::from(home).join(".wavecraft");
+                }
+            }
+        }
+        env::temp_dir().join("WaveCraft")
+    }
+
     pub fn default_work_dir_root() -> String {
-        let dir = env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join("workspace_runs");
+        let dir = Self::data_root_dir().join("workspace_runs");
         let _ = fs::create_dir_all(&dir);
         dir.to_string_lossy().to_string()
     }
 
     pub fn config_file_path() -> PathBuf {
-        env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
+        Self::data_root_dir()
             .join("config")
             .join("wavecraft_config.json")
     }

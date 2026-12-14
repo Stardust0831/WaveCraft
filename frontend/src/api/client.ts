@@ -343,16 +343,17 @@ export const api = {
       body: JSON.stringify({ file_path }),
     }),
 
-  calculateAromaticity: (file_path: string, method: string) =>
+  calculateAromaticity: (file_path: string, method: string, ring_atoms: string) =>
     reqJson<{
       task_id: string;
       method: string;
+      ring_atoms?: string;
       aromaticity: AromaticityResult;
       duration_ms: number;
       stdout: string;
     }>('/aromaticity', {
       method: 'POST',
-      body: JSON.stringify({ file_path, method }),
+      body: JSON.stringify({ file_path, method, ring_atoms }),
     }),
 
   calculateLine: (params: {

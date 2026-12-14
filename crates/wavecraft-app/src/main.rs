@@ -320,6 +320,7 @@ struct WeakReq {
 struct SimpleFileReq {
     file_path: String,
     method: Option<String>,
+    ring_atoms: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1117,8 +1118,10 @@ async fn aromaticity_handler(
     State(state): State<AppState>,
     Json(req): Json<SimpleFileReq>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
-    let method = req.method.unwrap_or_else(|| "Shannon".to_string());
-    let cmds = CommandGenerator::aromaticity_commands(&method);
+    let method = req.method.unwrap_or_else(|| "HOMA".to_string());
+    let ring_atoms = req.ring_atoms.unwrap_or_default();
+    let cmds = CommandGenerator::aromaticity_commands(&method, &ring_atoms)
+        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
     let res = state
         .engine
         .run_multiwfn(
@@ -1133,6 +1136,7 @@ async fn aromaticity_handler(
     Ok(Json(serde_json::json!({
         "task_id": res.task_id,
         "method": method,
+        "ring_atoms": ring_atoms,
         "aromaticity": aromaticity,
         "duration_ms": res.duration_ms,
         "stdout": res.stdout,

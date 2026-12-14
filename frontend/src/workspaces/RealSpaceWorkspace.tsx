@@ -294,11 +294,20 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
         )}
       </div>
 
-      {activeFunc && (
+      {(activeFunc || colorCubeId) && (
         <div className="px-4 py-2.5 rounded-xl bg-slate-900/70 border border-slate-800/80 text-xs flex flex-wrap items-center justify-between gap-2">
           <div className="text-slate-300">
-            <span className="font-semibold text-sky-300 mr-2">{activeFunc.formula}</span>
-            {activeFunc.description}
+            {colorCubeId ? (
+              <>
+                <span className="font-semibold text-sky-300 mr-2">ESP @ ρ = {isovalue.toFixed(3)} a.u.</span>
+                分子范德华表面静电势映射（BWR 色阶：蓝=负电势/富电子，白=中点，红=正电势/缺电子；定量极值与面积请以 Multiwfn Menu 12 为准）。
+              </>
+            ) : (
+              <>
+                <span className="font-semibold text-sky-300 mr-2">{activeFunc?.formula}</span>
+                {activeFunc?.description}
+              </>
+            )}
           </div>
           {slice && (
             <span className="font-mono text-[11px] text-slate-400">
@@ -388,22 +397,27 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
               isosurface={isosurface}
               isoOpacity={isoOpacity}
               onIsoOpacityChange={setIsoOpacity}
-              title={`3D 等值面体渲染 · ±${isovalue.toFixed(3)} a.u.`}
+              title={
+                colorCubeId
+                  ? `ESP 映射表面 · ρ = ${isovalue.toFixed(3)} a.u.`
+                  : `3D 等值面体渲染 · ${activeFunc?.signed ? '±' : ''}${isovalue.toFixed(3)} a.u.`
+              }
               heightClass="h-[440px]"
             />
             <div className="glass-panel rounded-xl px-4 py-2.5 flex items-center gap-3 text-xs">
               <span className="text-slate-400 shrink-0">3D 等值面阈值</span>
               <input
                 type="range"
-                min={0.005}
+                min={colorCubeId ? 0.001 : 0.005}
                 max={0.35}
-                step={0.005}
+                step={colorCubeId ? 0.001 : 0.005}
                 value={isovalue}
                 onChange={(e) => handleIsoSlider(parseFloat(e.target.value))}
                 className="flex-1 accent-cyan-400 cursor-pointer"
               />
-              <span className="font-mono text-cyan-300 w-20 text-right">
-                ±{isovalue.toFixed(3)}
+              <span className="font-mono text-cyan-300 w-24 text-right">
+                {activeFunc?.signed && !colorCubeId ? '±' : ''}
+                {isovalue.toFixed(3)} a.u.
               </span>
             </div>
           </div>
