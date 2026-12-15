@@ -2,6 +2,14 @@
 
 All notable changes to **WaveCraft** are documented in this file.
 
+## [v4.0.15] - 2026-12-15
+
+- **ORCA `.gbw` & Gaussian `.chk` Format Support**: Added `.gbw` and `.chk` across backend inspection (`engine.rs`), examples discovery (`config.rs`), Windows native file dialog (`main.rs`), upload/drag-and-drop UI (`FileHubWorkspace.tsx`, `TopBar.tsx`), and remote SSH filters (`LinuxServerWorkspace.tsx`). Multiwfn's `settings.ini` (`orca_2mklpath=` / `formchkpath=`) is preserved per run, and missing converter configuration now surfaces clear diagnostic guidance instead of failing silently.
+- **Removed Remaining System-Specific Hardcoding**:
+  - Replaced hardcoded `agent_chat_handler` IGMH dimer prompt & fabricated fallback metrics (`0.0286 a.u.` / `3.4 Å`) with general molecule inspection + optional weak-interaction execution and honest measured-only summaries.
+  - Replaced hardcoded `default_threads: 8` with `std::thread::available_parallelism()` (`clamp(2, 16)`).
+  - Generalized OPV-only UI labels (`常用有机` ESP preset, `均分双片段`, `wavecraft_batch_summary`) and guarded 1D line profile on single-atom systems.
+
 ## [v4.0.14] - 2026-12-15
 
 - **Automatic Surface ESP Range Detection**: `POST /api/realspace/esp-mapped` now automatically detects the exact minimum and maximum ESP values across the $\rho = 0.001\text{ a.u.}$ molecular surface (`auto_range: true` by default), so charged ions (cations/anions) render with full blue–white–red contrast instead of saturating to solid red or solid blue.

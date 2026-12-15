@@ -546,7 +546,7 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
                     onClick={() => handleEspRangeUpdate(-0.042, 0.028)}
                     className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 hover:border-sky-400 text-slate-300 cursor-pointer"
                   >
-                    OPV 标准 (-0.042~+0.028 a.u.)
+                    常用有机 (-0.042~+0.028 a.u.)
                   </button>
                   <button
                     onClick={() => handleEspRangeUpdate(-0.04, 0.04)}
@@ -590,8 +590,9 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
               className="w-16 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 font-mono text-slate-200"
             />
             <button
-              disabled={lineBusy || !inspection}
+              disabled={lineBusy || !inspection || inspection.atoms.length < 2}
               onClick={handleComputeLine}
+              title={inspection && inspection.atoms.length < 2 ? '单原子体系无法提取两原子连线剖面' : '提取两原子连线一维分布'}
               className="px-3.5 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-400/35 font-semibold cursor-pointer disabled:opacity-50"
             >
               {lineBusy ? '计算中...' : '提取 1D 线性质曲线'}

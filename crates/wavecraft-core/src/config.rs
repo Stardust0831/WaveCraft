@@ -26,10 +26,13 @@ pub struct ExampleFileInfo {
 
 impl Default for WaveCraftConfig {
     fn default() -> Self {
+        let detected_threads = std::thread::available_parallelism()
+            .map(|n| n.get().clamp(2, 16))
+            .unwrap_or(4);
         Self {
             multiwfn_path: Self::detect_multiwfn_path(),
             examples_dir: Self::detect_examples_dir(),
-            default_threads: 8,
+            default_threads: detected_threads,
             work_dir_root: Self::default_work_dir_root(),
             recent_files: Vec::new(),
             theme: "quantum-obsidian".to_string(),
@@ -309,8 +312,8 @@ impl WaveCraftConfig {
             return Vec::new();
         }
         let supported_exts = [
-            "fch", "fchk", "wfn", "wfx", "mwfn", "molden", "pdb", "xyz", "cub", "cube", "out",
-            "log", "gjf", "com", "mol", "cml",
+            "fch", "fchk", "wfn", "wfx", "mwfn", "molden", "gbw", "chk", "pdb", "xyz", "cub",
+            "cube", "out", "log", "gjf", "com", "mol", "cml",
         ];
         let mut items = Vec::new();
         collect_examples(root, root, 0, &supported_exts, &mut items);

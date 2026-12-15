@@ -722,7 +722,7 @@ export const AdvancedToolsWorkspace: React.FC<{
               多分子批量分析工作流（HOMO/LUMO + 偶极矩 + MPP/SDP + ESP）
             </h3>
             <p className="text-xs text-slate-400">
-              每行一个 .fchk 文件路径，一键汇总多分子电子结构、偶极矩与平面性对比表
+              每行一个波函数文件路径（支持 .fchk / .wfn / .wfx / .molden / .gbw 等），一键汇总电子结构、偶极矩与平面性对比表
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -742,7 +742,7 @@ export const AdvancedToolsWorkspace: React.FC<{
               {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
               <span>运行批处理对比</span>
             </button>
-            <ExportToolbar title="osc_batch_summary" rows={batchRows} />
+            <ExportToolbar title="wavecraft_batch_summary" rows={batchRows} />
           </div>
         </div>
 
@@ -751,7 +751,7 @@ export const AdvancedToolsWorkspace: React.FC<{
           onChange={(e) => setBatchPathsText(e.target.value)}
           rows={3}
           className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-xs font-mono text-slate-200"
-          placeholder="每行输入一个 .fchk 文件绝对路径..."
+          placeholder="每行输入一个波函数文件绝对路径 (.fchk / .wfn / .gbw / .molden)..."
         />
 
         {batchRows.length > 0 && (

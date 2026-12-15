@@ -421,7 +421,7 @@ export const WeakInteractionWorkspace: React.FC<{
             }}
             className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-slate-100 font-medium"
           >
-            <option value="IGMH">IGMH (Hirshfeld IGM · 二聚体堆积强力推荐)</option>
+            <option value="IGMH">IGMH (Hirshfeld 独立梯度模型)</option>
             <option value="NCI">NCI (经典非共价相互作用 RDG)</option>
             <option value="IGM">IGM (经典独立梯度模型)</option>
             <option value="mIGM">mIGM (改进独立梯度模型)</option>
@@ -461,14 +461,14 @@ export const WeakInteractionWorkspace: React.FC<{
             </Tooltip>
             {dimerSuggestion && !fragmentAtoms && (
               <Tooltip
-                content={`智能检测到二聚体体系 (${inspection?.atoms.length} 原子)，点击一键自动填入 1-${Math.floor((inspection?.atoms.length || 0) / 2)}`}
-                title="二聚体自动等分"
+                content={`检测到 ${inspection?.atoms.length} 原子，点击按 1-${Math.floor((inspection?.atoms.length || 0) / 2)} 与互补集均分双片段`}
+                title="均分双片段"
               >
                 <button
                   onClick={() => setFragmentAtoms(dimerSuggestion)}
                   className="px-2 py-1 rounded-lg bg-sky-500/15 border border-sky-400/30 text-[10px] text-sky-300 hover:bg-sky-500/25 transition cursor-pointer font-mono"
                 >
-                  二聚体填入
+                  均分双片段
                 </button>
               </Tooltip>
             )}

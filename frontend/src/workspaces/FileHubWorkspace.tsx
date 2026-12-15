@@ -127,7 +127,7 @@ export const FileHubWorkspace: React.FC<FileHubWorkspaceProps> = ({
               </span>
             </div>
             <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-              支持直接拖拽上传 <code className="text-sky-300">.fch / .fchk / .wfn / .wfx / .mwfn / .molden / .pdb / .xyz / .cub / .cube / .out / .log / .gjf / .com</code>，或在右侧示例库一键加载。
+              支持直接拖拽上传 <code className="text-sky-300">.fch / .fchk / .wfn / .wfx / .mwfn / .molden / .gbw / .chk / .pdb / .xyz / .cub / .cube / .out / .log / .gjf / .com</code>（其中 ORCA <code className="text-sky-300">.gbw</code> / Gaussian <code className="text-sky-300">.chk</code> 需在 Multiwfn 的 <code className="text-sky-300">settings.ini</code> 中配置 <code className="text-sky-300">orca_2mklpath=</code> / <code className="text-sky-300">formchkpath=</code>），或在右侧示例库一键加载。
             </p>
           </div>
 
@@ -135,7 +135,7 @@ export const FileHubWorkspace: React.FC<FileHubWorkspaceProps> = ({
             <input
               type="file"
               className="hidden"
-              accept=".fch,.fchk,.wfn,.wfx,.mwfn,.molden,.pdb,.xyz,.cub,.cube,.out,.log,.gjf,.com,.mol,.cml"
+              accept=".fch,.fchk,.wfn,.wfx,.mwfn,.molden,.gbw,.chk,.pdb,.xyz,.cub,.cube,.out,.log,.gjf,.com,.mol,.cml"
               onChange={(e) => {
                 const f = e.target.files?.[0];
                 if (f) onUploadFile(f);

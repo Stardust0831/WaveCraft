@@ -162,13 +162,30 @@ impl MultiwfnEngine {
         let (mut atoms, mut summary, mut orbitals) = quick_inspect_file(path);
         let mut raw_output = String::new();
 
+        let mut multiwfn_err: Option<String> = None;
+
         // For all supported quantum formats, call Multiwfn to enrich orbitals, properties & geometry
         let is_wfn_binary_or_rich = matches!(
             extension.as_str(),
-            "fch" | "fchk" | "wfn" | "wfx" | "mwfn" | "molden" | "pdb" | "xyz" | "gjf" | "com" | "out" | "log" | "cub" | "cube"
+            "fch"
+                | "fchk"
+                | "wfn"
+                | "wfx"
+                | "mwfn"
+                | "molden"
+                | "gbw"
+                | "chk"
+                | "pdb"
+                | "xyz"
+                | "gjf"
+                | "com"
+                | "out"
+                | "log"
+                | "cub"
+                | "cube"
         );
         if is_wfn_binary_or_rich {
-            if let Ok(res) = self
+            match self
                 .run_multiwfn(
                     clean_path,
                     &CommandGenerator::wfn_inspect_and_xyz(),
@@ -177,24 +194,29 @@ impl MultiwfnEngine {
                 )
                 .await
             {
-                raw_output = res.stdout.clone();
-                let parsed_summary = parse_wfn_info(&res.stdout);
-                merge_summary(&mut summary, parsed_summary);
+                Ok(res) => {
+                    raw_output = res.stdout.clone();
+                    let parsed_summary = parse_wfn_info(&res.stdout);
+                    merge_summary(&mut summary, parsed_summary);
 
-                let parsed_orbitals = parse_orbitals(&res.stdout);
-                if !parsed_orbitals.is_empty() {
-                    orbitals = parsed_orbitals;
-                    enrich_homo_lumo(&mut summary, &orbitals);
-                }
+                    let parsed_orbitals = parse_orbitals(&res.stdout);
+                    if !parsed_orbitals.is_empty() {
+                        orbitals = parsed_orbitals;
+                        enrich_homo_lumo(&mut summary, &orbitals);
+                    }
 
-                let xyz_path = Path::new(&res.run_dir).join("wavecraft_geom.xyz");
-                if xyz_path.exists() {
-                    if let Ok(xyz_content) = fs::read_to_string(&xyz_path) {
-                        let parsed_atoms = parse_xyz_text(&xyz_content);
-                        if !parsed_atoms.is_empty() {
-                            atoms = parsed_atoms;
+                    let xyz_path = Path::new(&res.run_dir).join("wavecraft_geom.xyz");
+                    if xyz_path.exists() {
+                        if let Ok(xyz_content) = fs::read_to_string(&xyz_path) {
+                            let parsed_atoms = parse_xyz_text(&xyz_content);
+                            if !parsed_atoms.is_empty() {
+                                atoms = parsed_atoms;
+                            }
                         }
                     }
+                }
+                Err(e) => {
+                    multiwfn_err = Some(e);
                 }
             }
         }
@@ -212,6 +234,20 @@ impl MultiwfnEngine {
             || summary.num_electrons.is_some()
             || summary.total_energy_hartree.is_some();
         if !has_valid_data {
+            if extension == "gbw" {
+                let detail = multiwfn_err.unwrap_or_default();
+                return Err(format!(
+                    "无法通过 Multiwfn 读取 ORCA .gbw 文件 ({file_name})。请确认已在 Multiwfn 安装目录的 settings.ini 中正确配置 orca_2mklpath= 指向 ORCA 的 orca_2mkl 可执行文件，或先用 orca_2mkl 转为 .molden.input。{}",
+                    if detail.is_empty() { String::new() } else { format!(" 详情: {detail}") }
+                ));
+            }
+            if extension == "chk" {
+                let detail = multiwfn_err.unwrap_or_default();
+                return Err(format!(
+                    "无法通过 Multiwfn 读取 Gaussian .chk 文件 ({file_name})。请确认已在 Multiwfn 安装目录的 settings.ini 中正确配置 formchkpath= 指向 formchk 可执行文件，或先用 formchk 转为 .fchk。{}",
+                    if detail.is_empty() { String::new() } else { format!(" 详情: {detail}") }
+                ));
+            }
             return Err(format!(
                 "无法解析有效分子结构或波函数数据: {file_name}（文件可能已损坏、为空或不是受支持的量子化学格式）"
             ));
@@ -786,6 +822,16 @@ mod tests {
             engine.get_config().await.recent_files.is_empty(),
             "Invalid files must not be recorded in recent_files"
         );
+
+        // .gbw and .chk should fail with explicit settings.ini hints when Multiwfn/orca_2mkl/formchk is unavailable
+        let gbw_f = tmp.join("orca_mol.gbw");
+        let chk_f = tmp.join("gauss_mol.chk");
+        fs::write(&gbw_f, b"ORCA_GBW_BINARY_PLACEHOLDER").unwrap();
+        fs::write(&chk_f, b"GAUSSIAN_CHK_BINARY_PLACEHOLDER").unwrap();
+        let gbw_err = engine.inspect_molecule(gbw_f.to_str().unwrap()).await.unwrap_err();
+        let chk_err = engine.inspect_molecule(chk_f.to_str().unwrap()).await.unwrap_err();
+        assert!(gbw_err.contains("orca_2mklpath="), "Unexpected .gbw error: {gbw_err}");
+        assert!(chk_err.contains("formchkpath="), "Unexpected .chk error: {chk_err}");
 
         let _ = fs::remove_dir_all(&tmp);
     }

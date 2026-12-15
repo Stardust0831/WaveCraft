@@ -636,7 +636,7 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
 
             <div className="flex items-center gap-1.5">
               <span className="text-[11px] text-slate-400">过滤格式:</span>
-              {(['*.fchk', '*.log', '*.cub', '*'] as const).map((pat) => (
+              {(['*.fchk', '*.gbw', '*.log', '*.cub', '*'] as const).map((pat) => (
                 <button
                   key={pat}
                   onClick={() => {

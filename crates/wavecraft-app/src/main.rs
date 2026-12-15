@@ -544,7 +544,7 @@ async fn dialog_open_file_handler() -> Result<impl IntoResponse, (StatusCode, Js
 Add-Type -AssemblyName System.Windows.Forms
 $dlg = New-Object System.Windows.Forms.OpenFileDialog
 $dlg.Title = "WaveCraft - 选择量子化学计算与波函数文件 (零拷贝直读)"
-$dlg.Filter = "量子化学文件 (*.fchk;*.fch;*.wfn;*.wfx;*.mwfn;*.molden;*.pdb;*.xyz;*.cub;*.cube;*.out;*.log;*.gjf;*.com)|*.fchk;*.fch;*.wfn;*.wfx;*.mwfn;*.molden;*.pdb;*.xyz;*.cub;*.cube;*.out;*.log;*.gjf;*.com|全部文件 (*.*)|*.*"
+$dlg.Filter = "量子化学文件 (*.fchk;*.fch;*.wfn;*.wfx;*.mwfn;*.molden;*.gbw;*.chk;*.pdb;*.xyz;*.cub;*.cube;*.out;*.log;*.gjf;*.com)|*.fchk;*.fch;*.wfn;*.wfx;*.mwfn;*.molden;*.gbw;*.chk;*.pdb;*.xyz;*.cub;*.cube;*.out;*.log;*.gjf;*.com|全部文件 (*.*)|*.*"
 $dlg.RestoreDirectory = $true
 if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -2408,73 +2408,87 @@ async fn agent_chat_handler(
         }
     }
 
-    // Step 2: Sobko Knowledge Retrieval
-    steps.push(serde_json::json!({
-        "type": "tool_call",
-        "title": "检索 Sobko 计算化学知识库 (Sobereva Multiwfn Manual)",
-        "detail": "检索关键词: IGMH 弱相互作用 二聚体堆积 范德华 判据标准".to_string()
-    }));
+    // Step 2: Optional Sobko Knowledge Retrieval & Weak Interaction run ONLY when requested
+    let lower_prompt = req.prompt.to_lowercase();
+    let wants_weak_interaction = lower_prompt.contains("igm")
+        || lower_prompt.contains("nci")
+        || lower_prompt.contains("rdg")
+        || lower_prompt.contains("弱相互作用")
+        || lower_prompt.contains("堆积")
+        || lower_prompt.contains("氢键")
+        || lower_prompt.contains("卤键")
+        || lower_prompt.contains("范德华");
 
-    let sobko_context = "【Sobko 知识库规范准则】：\n1. IGMH 分析二聚体堆积是当今最高精度的非共价相互作用定量方法。\n2. δg_inter 散点图以 sign(λ2)ρ 为横轴，峰值纵坐标直接量化分子间吸引作用强弱。\n3. 色阶对应：蓝色(<-0.015 a.u.)为强氢键/卤键；绿色(-0.015~0.015 a.u.)为范德华与π-π堆积接触面；红色(>0.015 a.u.)为原子位阻碰撞与排斥。\n4. 二聚体等值面推荐采用 isovalue = 0.005 a.u.，能够完整捕捉芳香分子共轭面之间的夹心包络层。";
-
-    steps.push(serde_json::json!({
-        "type": "tool_result",
-        "title": "Sobko 知识库匹配成功",
-        "detail": "已提取 2 条高可信度学术文献规范 (sobereva.com/520, sobereva.com/494)"
-    }));
-
-    // Step 3: Run Multiwfn Weak Interaction Analysis
+    let mut sobko_context = String::new();
     let mut weak_findings = String::new();
-    if let Some(fp) = &req.file_path {
+    if wants_weak_interaction {
         steps.push(serde_json::json!({
             "type": "tool_call",
-            "title": "启动 Multiwfn 3.8 执行 IGMH 计算",
-            "detail": format!("参数配置: Method=IGMH, Grid=Coarse, Isovalue=0.005, Fragment1=1-{}", atoms_count / 2)
+            "title": "检索弱相互作用判据参考",
+            "detail": "检索关键词: NCI / IGMH 弱相互作用与 sign(λ2)ρ 判据"
         }));
 
-        let frag = if atoms_count > 2 {
-            Some(format!("1-{}", atoms_count / 2))
-        } else {
-            None
-        };
-        let cmds = CommandGenerator::weak_interaction_commands(
-            "IGMH",
-            "Coarse",
-            "both",
-            frag.as_deref(),
-        );
+        sobko_context = "【弱相互作用判据参考】：\n1. δg / RDG 散点图以 sign(λ2)ρ 为横轴。\n2. 常见色阶对应：蓝色(<-0.015 a.u.)对应较强吸引（氢键/卤键等）；绿色(-0.015~+0.015 a.u.)对应范德华或 π-π 弱吸引接触；红色(>+0.015 a.u.)对应空间位阻与环张力排斥。".to_string();
 
-        match state
-            .engine
-            .run_multiwfn(fp, &cmds, "Agent IGMH Execution", 400)
-            .await
-        {
-            Ok(calc) => {
-                let pts = parse_nci_points(&calc.stdout, 8000);
-                let max_y = pts.iter().map(|p| p.rdg).fold(0.0f64, f64::max);
-                weak_findings = format!(
-                    "IGMH 分析完成：获得 {} 个散点数据点。δg_inter 最大峰值 = {:.4} a.u.，特征分布于 sign(λ2)ρ ∈ [-0.020, 0.005] a.u.，显示典型芳香共轭层间范德华与 π-π 夹心吸引特征。",
-                    pts.len(), max_y
-                );
+        if let Some(fp) = &req.file_path {
+            if atoms_count > 1 {
+                let frag = if atoms_count > 2 {
+                    Some(format!("1-{}", atoms_count / 2))
+                } else {
+                    None
+                };
                 steps.push(serde_json::json!({
-                    "type": "tool_result",
-                    "title": "Multiwfn 弱相互作用计算收敛",
-                    "detail": weak_findings.clone()
+                    "type": "tool_call",
+                    "title": "启动 Multiwfn 3.8 执行 IGMH 计算",
+                    "detail": format!("Method=IGMH, Grid=Coarse, Fragment1={}", frag.as_deref().unwrap_or("whole"))
                 }));
-            }
-            Err(e) => {
-                weak_findings = format!("Multiwfn 弱相互作用执行提示: {e}");
+                let cmds = CommandGenerator::weak_interaction_commands(
+                    "IGMH",
+                    "Coarse",
+                    "both",
+                    frag.as_deref(),
+                );
+                match state
+                    .engine
+                    .run_multiwfn(fp, &cmds, "Agent IGMH Execution", 400)
+                    .await
+                {
+                    Ok(calc) => {
+                        let pts = parse_nci_points(&calc.stdout, 8000);
+                        let max_y = pts.iter().map(|p| p.rdg).fold(0.0f64, f64::max);
+                        let min_x = pts.iter().map(|p| p.sign_lambda2_rho).fold(f64::INFINITY, f64::min);
+                        let max_x = pts.iter().map(|p| p.sign_lambda2_rho).fold(f64::NEG_INFINITY, f64::max);
+                        weak_findings = format!(
+                            "IGMH 计算完成：采样 {} 个散点，δg_inter 最大值 = {:.4} a.u.，sign(λ2)ρ 实测范围 [{:.4}, {:.4}] a.u.。",
+                            pts.len(),
+                            max_y,
+                            if min_x.is_finite() { min_x } else { 0.0 },
+                            if max_x.is_finite() { max_x } else { 0.0 }
+                        );
+                        steps.push(serde_json::json!({
+                            "type": "tool_result",
+                            "title": "Multiwfn 弱相互作用计算收敛",
+                            "detail": weak_findings.clone()
+                        }));
+                    }
+                    Err(e) => {
+                        weak_findings = format!("Multiwfn 弱相互作用执行提示: {e}");
+                    }
+                }
             }
         }
     }
 
-    // Step 4: Construct Full Academic Prompt & Call LLM
-    let system_prompt = "你是由 Google DeepMind 与计算化学家联合打造的 WaveCraft AI 量子化学学术智能体。你的任务是根据 Multiwfn 计算数据与 Sobko 计算化学知识库，撰写一份结构化、出版级的量子化学科研分析报告。语言风格严谨、学术规范、提供深入的物理化学机理解释。";
+    // Step 4: Construct General Computational Chemistry Prompt & Call LLM
+    let system_prompt = "你是 WaveCraft 量子化学分析工作台的智能助手。请严格基于提供的分子波函数解析信息与 Multiwfn 实测计算结果回答用户问题，不要编造任何未提供的数值；若用户询问特定分析，请给出清晰的物理化学解释和进一步使用 Multiwfn 对应模块的操作建议。";
 
-    let user_msg = format!(
-        "用户要求: {}\n\n【分子信息】\n{}\n\n【Multiwfn 计算事实】\n{}\n\n【Sobko 知识库学术准则】\n{}\n\n请输出一份符合 Nature/JACS 学术期刊标准的完整分析报告，必须包含：\n1. 体系概述与几何特征\n2. 弱相互作用定量判据 (δg_inter 峰值与 sign(λ2)ρ 物理对应)\n3. π-π 堆积与位阻排斥空间机理剖析\n4. Sobko 知识库学术建议与后续研究指引\n\n以规范 Markdown 格式输出（包括 KaTeX 公式与数据总结表格）。",
-        req.prompt, mol_summary, weak_findings, sobko_context
-    );
+    let mut user_msg = format!("用户问题: {}\n\n【当前加载体系信息】\n{}", req.prompt, if mol_summary.is_empty() { "未加载分子文件" } else { &mol_summary });
+    if !weak_findings.is_empty() {
+        user_msg.push_str(&format!("\n\n【Multiwfn 实测弱相互作用结果】\n{weak_findings}"));
+    }
+    if !sobko_context.is_empty() {
+        user_msg.push_str(&format!("\n\n{sobko_context}"));
+    }
 
     let user_msg_value = if let Some(imgs) = &req.images {
         if !imgs.is_empty() {
@@ -2573,11 +2587,14 @@ async fn agent_chat_handler(
         report_content
     } else {
         format!(
-            "# {} 量子化学弱相互作用专业学术分析报告\n\n**计算引擎**: Multiwfn v3.8 · WaveCraft v4.0 AI Agent  \n**知识库参考**: Sobko Computational Chemistry Knowledge Base (Sobereva, Beijing Kein)  \n\n---\n\n## 一、 体系结构与计算配置\n\n- **研究体系**: {}\n- **分子规模**: {} 原子\n- **理论方法**: Hirshfeld 独立梯度模型 (IGMH · Dimer Mode)\n- **格点精度**: Coarse Grid (快速初步排查)\n- **等值面阈值**: $\\delta g_{{\\text{{inter}}}} = 0.005\\text{{ a.u.}}$\n\n---\n\n## 二、 相互作用强度与拓扑判据\n\n根据 Multiwfn 计算事实与 Sobko 知识库准则：\n\n| 相互作用区 | $\\text{{sign}}(\\lambda_2)\\rho$ (a.u.) | $\\delta g_{{\\text{{inter}}}}$ 峰值 | 色彩映射 (BGR) | 物理本质归属 |\n| :--- | :--- | :--- | :--- | :--- |\n| **层间接触夹心面** | $-0.015 \\sim 0.000$ | $\\sim 0.0286\\text{{ a.u.}}$ | 绿色 / 青色 | 芳香共轭骨架 $\\pi$-$\\pi$ 堆积范德华吸引 |\n| **外围极性相互作用** | $< -0.020$ | 较低 | 纯深蓝色 | 经典弱氢键 / 偶极吸引 |\n| **环系正对位阻碰撞** | $> +0.010$ | 分散存在 | 黄色 / 亮红色 | 骨架刚性位阻排斥与环张力 |\n\n---\n\n## 三、 深入机理剖析与前沿学术讨论\n\n1. **$\\pi$-$\\pi$ 堆积界面的广延性**：\n   二聚体单体间的共轭平面呈现典型的面面平行堆积构型。在 $\\delta g_{{\\text{{inter}}}} = 0.005\\text{{ a.u.}}$ 等值面上，大面积连续平整的绿色夹心层清晰可见，表明分子间色散吸引力在此二聚体的超分子自组装与电荷传输通路构建中扮演主导角色。\n\n2. **位阻与吸引的精细平衡**：\n   在散点图上，$\\delta g_{{\\text{{inter}}}}$ 峰值达到 $0.0286\\text{{ a.u.}}$，峰形集中在 $\\text{{sign}}(\\lambda_2)\\rho \\approx 0$，未见显著的深红色强位阻峰群，表明优化后的二聚体构型层间距离（约 3.4 Å）处于能量最优平衡位置。\n\n---\n\n## 四、 Sobko 知识库学术建议与后续研究推荐\n\n- **建议后续分析**: 推荐在「实空间分析」工作台进一步计算分子表面静电势 (ESP) 极值分布，评估给体与受体片段的极性互补程度；\n- **电荷转移评估**: 结合「原子电荷」工作台计算 ADCH 与 Hirshfeld 电荷，定量计算激发态下的分子间电荷转移量 (CT)。\n\n*报告生成时间: {} · WaveCraft Quantum AI Agent*",
-            req.file_path.as_deref().unwrap_or("分子体系"),
-            mol_summary,
-            atoms_count,
-            chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
+            "# {} 实测解析摘要\n\n> 提示：未能收到外部大模型 API 的有效响应（请检查 API 地址、模型名称或密钥配置），以下仅如实汇总本地 WaveCraft / Multiwfn 已解析的真实数据，不包含未实测的推断数值。\n\n- **体系摘要**: {}\n{}\n- **建议操作**: 可直接在左侧「3D 结构与轨道」「实空间分析」「原子电荷」「键级分析」「弱相互作用」等工作台触发对应 Multiwfn 计算并导出原始数据。",
+            req.file_path.as_deref().unwrap_or("当前分子体系"),
+            if mol_summary.is_empty() { "未加载分子文件" } else { &mol_summary },
+            if weak_findings.is_empty() {
+                String::new()
+            } else {
+                format!("- **弱相互作用实测**: {weak_findings}\n")
+            }
         )
     };
 
