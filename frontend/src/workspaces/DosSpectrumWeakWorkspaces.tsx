@@ -363,6 +363,8 @@ export const WeakInteractionWorkspace: React.FC<{
   const [gridQuality, setGridQuality] = useState('Coarse');
   const [outputMode, setOutputMode] = useState<'scatter' | 'cube' | 'both'>('both');
   const [fragmentAtoms, setFragmentAtoms] = useState('');
+  const [fragmentList, setFragmentList] = useState<string[]>(['']);
+  const [multiFragOpen, setMultiFragOpen] = useState(false);
   const [isovalue, setIsovalue] = useState(0.005);
   const [layoutMode, setLayoutMode] = useState<'side-by-side' | 'stacked' | '3d-focus' | 'scatter-focus'>('side-by-side');
   const [points, setPoints] = useState<NciPoint[]>([]);
@@ -378,6 +380,28 @@ export const WeakInteractionWorkspace: React.FC<{
   const dimerSuggestion = inspection && inspection.atoms.length > 2
     ? `1-${Math.floor(inspection.atoms.length / 2)}`
     : null;
+
+  const syncFragmentList = (nextList: string[]) => {
+    setFragmentList(nextList);
+    setFragmentAtoms(
+      nextList
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .join('; ')
+    );
+  };
+
+  const activeFragments = fragmentAtoms
+    .split(/[;|\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const fragmentSummary =
+    activeFragments.length === 0
+      ? '单片段（分子内作用）'
+      : activeFragments.length === 1
+      ? `2 片段（${activeFragments[0]} ↔ 互补集 c）`
+      : `${activeFragments.length} 片段（${activeFragments.join(' / ')}）`;
 
   const runWeak = async () => {
     if (!inspection) return;
@@ -450,22 +474,47 @@ export const WeakInteractionWorkspace: React.FC<{
             <option value="Fine">精细网格 (出版级)</option>
           </select>
 
-          <div className="flex items-center gap-1">
-            <Tooltip content="输入片段1原子序号范围（如 1-108），软件将自动与互补集形成双片段进行分子间相互作用分析" title="片段划分">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <Tooltip
+              content="支持任意数量片段！单框输入 1-3 自动与互补集分为 2 片段；用分号隔开（如 1-3; 4-6; 7-9）或点右侧「+ 多片段」可定义 3 个及以上片段"
+              title="多片段划分 (支持 2 / 3 / N 片段)"
+            >
               <input
                 value={fragmentAtoms}
-                onChange={(e) => setFragmentAtoms(e.target.value)}
-                placeholder="片段1 (如 1-108)"
-                className="bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-1.5 text-xs font-mono text-slate-200 w-36"
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setFragmentAtoms(val);
+                  const parts = val.split(/[;|\n]+/).map((s) => s.trim());
+                  setFragmentList(parts.length > 0 ? parts : ['']);
+                }}
+                placeholder="片段 (如 1-3 或 1-3;4-6;7-9)"
+                className="bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-1.5 text-xs font-mono text-slate-200 w-44"
               />
             </Tooltip>
+            <button
+              onClick={() => {
+                if (!multiFragOpen && fragmentList.length < 2) {
+                  const f1 = fragmentList[0]?.trim() || dimerSuggestion || '';
+                  syncFragmentList([f1, '']);
+                }
+                setMultiFragOpen((v) => !v);
+              }}
+              className={`px-2 py-1 rounded-lg border text-[10px] font-mono transition cursor-pointer ${
+                multiFragOpen || activeFragments.length >= 2
+                  ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300'
+                  : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-sky-400'
+              }`}
+              title="展开多片段编辑器，支持定义 2、3、4 个及更多片段"
+            >
+              {multiFragOpen ? '收起多片段' : '+ 多片段'}
+            </button>
             {dimerSuggestion && !fragmentAtoms && (
               <Tooltip
                 content={`检测到 ${inspection?.atoms.length} 原子，点击按 1-${Math.floor((inspection?.atoms.length || 0) / 2)} 与互补集均分双片段`}
                 title="均分双片段"
               >
                 <button
-                  onClick={() => setFragmentAtoms(dimerSuggestion)}
+                  onClick={() => syncFragmentList([dimerSuggestion])}
                   className="px-2 py-1 rounded-lg bg-sky-500/15 border border-sky-400/30 text-[10px] text-sky-300 hover:bg-sky-500/25 transition cursor-pointer font-mono"
                 >
                   均分双片段
@@ -624,6 +673,76 @@ export const WeakInteractionWorkspace: React.FC<{
             rawText={stdout}
           />
         </div>
+
+        {isIgm && (multiFragOpen || activeFragments.length >= 2) && (
+          <div className="w-full pt-2.5 mt-1 border-t border-slate-800/80 space-y-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="font-semibold text-emerald-300">多片段划分编辑器 (IGM / IGMH / mIGM)</span>
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-sky-300">
+                  当前：{fragmentSummary}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 text-[10px] font-mono">
+                <button
+                  onClick={() => syncFragmentList([...fragmentList, ''])}
+                  className="px-2 py-1 rounded-lg bg-emerald-500/15 border border-emerald-400/35 text-emerald-200 hover:bg-emerald-500/25 cursor-pointer"
+                >
+                  + 添加片段
+                </button>
+                <button
+                  onClick={() => {
+                    const base = fragmentList.length >= 2 ? [...fragmentList] : [fragmentList[0] || '', ''];
+                    base[base.length - 1] = 'c';
+                    syncFragmentList(base);
+                  }}
+                  className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-300 hover:border-sky-400 cursor-pointer"
+                  title="将最后一个片段设为其余原子互补集 c"
+                >
+                  末尾设为互补集 (c)
+                </button>
+                <button
+                  onClick={() => syncFragmentList([''])}
+                  className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-400 hover:text-rose-300 cursor-pointer"
+                >
+                  清空
+                </button>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {fragmentList.map((fragVal, idx) => (
+                <div key={idx} className="flex items-center gap-1 bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-1">
+                  <span className="text-[10px] text-slate-400 font-mono">片段{idx + 1}</span>
+                  <input
+                    value={fragVal}
+                    onChange={(e) => {
+                      const next = [...fragmentList];
+                      next[idx] = e.target.value;
+                      syncFragmentList(next);
+                    }}
+                    placeholder={idx === fragmentList.length - 1 ? '如 7-9 或 c' : `如 ${idx * 3 + 1}-${idx * 3 + 3}`}
+                    className="bg-transparent text-xs font-mono text-slate-100 w-24 focus:outline-none"
+                  />
+                  {fragmentList.length > 1 && (
+                    <button
+                      onClick={() => {
+                        const next = fragmentList.filter((_, j) => j !== idx);
+                        syncFragmentList(next.length > 0 ? next : ['']);
+                      }}
+                      className="text-slate-500 hover:text-rose-400 text-xs px-1 cursor-pointer"
+                      title="删除该片段"
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+            <p className="text-[10px] text-slate-400">
+              提示：支持定义 2、3、4 个及更多片段（如 <code className="text-sky-300">1-3; 4-6; 7-9</code> 或 <code className="text-sky-300">1-3; 4-6; c</code>，其中 <code className="text-sky-300">c</code> 表示其余原子互补集）；只填 1 个范围（如 <code className="text-sky-300">1-3</code>）时默认与互补集 <code className="text-sky-300">c</code> 组成双片段。
+            </p>
+          </div>
+        )}
       </div>
 
       {error && (

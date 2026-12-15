@@ -352,17 +352,25 @@ impl CommandGenerator {
         let grid = Self::grid_code(grid_quality);
         let mut cmds = vec!["20".to_string(), submenu.to_string()];
 
-        // IGM (10), mIGM (-10), IGMH (11) ask for fragment definitions first
+        // IGM (10), mIGM (-10), IGMH (11) ask: "How many fragments will be defined?"
         if matches!(submenu, "10" | "-10" | "11") {
-            let frag = fragment_atoms.unwrap_or("").trim();
-            if frag.is_empty() {
+            let frags: Vec<String> = fragment_atoms
+                .unwrap_or("")
+                .split([';', '|', '\n'])
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .collect();
+            if frags.is_empty() {
                 // Single fragment (whole system)
                 cmds.extend(["1".into(), "a".into()]);
-            } else if let Some((f1, f2)) = frag.split_once(';') {
-                cmds.extend(["2".into(), f1.trim().into(), f2.trim().into()]);
-            } else {
+            } else if frags.len() == 1 {
                 // Two fragments: user-supplied fragment 1 + complementary set 'c'
-                cmds.extend(["2".into(), frag.into(), "c".into()]);
+                cmds.extend(["2".into(), frags[0].clone(), "c".into()]);
+            } else {
+                // Arbitrary N >= 2 fragments (supports atom ranges & trailing 'c')
+                cmds.push(frags.len().to_string());
+                cmds.extend(frags);
             }
         }
 
@@ -377,13 +385,10 @@ impl CommandGenerator {
             _ => cmds.push("2".into()), // scatter -> output.txt
         }
 
-        // Per Multiwfn 3.8 behavior (EXPERIENCE E12), stop after exiting post-processing ('0')
-        // for IGM/IGMH or exit cleanly for NCI/IRI/DORI
+        // Return cleanly from sub-menu -> Menu 20 -> Main menu -> quit (exit code 0 on Multiwfn 3.8)
         cmds.push("0".into());
-        if !matches!(submenu, "10" | "-10" | "11") {
-            cmds.push("0".into());
-            cmds.push("q".into());
-        }
+        cmds.push("0".into());
+        cmds.push("q".into());
         cmds
     }
 
@@ -544,5 +549,45 @@ impl CommandGenerator {
 
     pub fn multipole_commands() -> Vec<String> {
         vec!["300".into(), "5".into(), "0".into(), "q".into()]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_igmh_multi_fragment_command_generation() {
+        // 1 fragment (whole system)
+        let c1 = CommandGenerator::weak_interaction_commands("IGMH", "Coarse", "both", None);
+        assert_eq!(c1, vec!["20", "11", "1", "a", "1", "2", "3", "0", "0", "q"]);
+
+        // 2 fragments via single fragment + auto complementary 'c'
+        let c2 = CommandGenerator::weak_interaction_commands("IGMH", "Coarse", "both", Some("1-3"));
+        assert_eq!(c2, vec!["20", "11", "2", "1-3", "c", "1", "2", "3", "0", "0", "q"]);
+
+        // 3 fragments via semicolon separation
+        let c3 = CommandGenerator::weak_interaction_commands(
+            "IGMH",
+            "Medium",
+            "scatter",
+            Some("1-3; 4-6; 7-9"),
+        );
+        assert_eq!(
+            c3,
+            vec!["20", "11", "3", "1-3", "4-6", "7-9", "2", "2", "0", "0", "q"]
+        );
+
+        // 4 fragments with trailing complementary 'c'
+        let c4 = CommandGenerator::weak_interaction_commands(
+            "mIGM",
+            "Coarse",
+            "cube",
+            Some("1-2; 3-4; 5-6; c"),
+        );
+        assert_eq!(
+            c4,
+            vec!["20", "-10", "4", "1-2", "3-4", "5-6", "c", "1", "3", "0", "0", "q"]
+        );
     }
 }

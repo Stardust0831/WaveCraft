@@ -806,6 +806,7 @@ export const NciScatterChart: React.FC<{ points: NciPoint[]; method: string }> =
   method,
 }) => {
   const [customMaxY, setCustomMaxY] = useState<number | 'auto'>('auto');
+  const [xBound, setXBound] = useState<0.05 | 0.08>(0.05);
   const [isMaximized, setIsMaximized] = useState(false);
   const svgRef = useRef<SVGSVGElement | null>(null);
 
@@ -819,12 +820,26 @@ export const NciScatterChart: React.FC<{ points: NciPoint[]; method: string }> =
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isMaximized]);
 
+  useEffect(() => {
+    setCustomMaxY('auto');
+  }, [method]);
+
+  const isIgm =
+    method.toUpperCase().includes('IGM') ||
+    points.some((p) => p.dg_intra !== undefined && p.dg_intra !== null);
+
+  const visiblePoints = useMemo(
+    () => points.filter((p) => p.sign_lambda2_rho >= -xBound && p.sign_lambda2_rho <= xBound),
+    [points, xBound]
+  );
+
   const maxPoints = 3000;
   const sampledPoints = useMemo(() => {
-    if (points.length <= maxPoints) return points;
-    const step = Math.ceil(points.length / maxPoints);
-    return points.filter((_, idx) => idx % step === 0);
-  }, [points]);
+    const src = visiblePoints.length > 0 ? visiblePoints : points;
+    if (src.length <= maxPoints) return src;
+    const step = Math.ceil(src.length / maxPoints);
+    return src.filter((_, idx) => idx % step === 0);
+  }, [visiblePoints, points]);
 
   const exportSvg = () => {
     downloadSvg(svgRef.current, `wavecraft_igmh_scatter_${method}.svg`);
@@ -835,20 +850,28 @@ export const NciScatterChart: React.FC<{ points: NciPoint[]; method: string }> =
   };
 
   const w = isMaximized ? 1100 : 720;
-  const h = isMaximized ? 560 : 340;
-  const padL = 60;
+  const h = isMaximized ? 560 : 360;
+  const padL = 66;
   const padR = 24;
-  const padT = 32;
-  const padB = 44;
+  const padT = 24;
+  const padB = 48;
   const plotW = w - padL - padR;
   const plotH = h - padT - padB;
 
-  const minX = -0.05;
-  const maxX = 0.05;
-  const maxY = customMaxY === 'auto' ? Math.max(0.6, ...points.map((p) => p.rdg)) : customMaxY;
+  const minX = -xBound;
+  const maxX = xBound;
+  const rawMaxY = visiblePoints.reduce((acc, p) => (p.rdg > acc ? p.rdg : acc), 0);
+  const autoMaxY = isIgm
+    ? Math.max(0.02, rawMaxY * 1.15)
+    : Math.min(2.0, Math.max(0.5, rawMaxY * 1.05));
+  const maxY = customMaxY === 'auto' ? autoMaxY : Math.max(1e-4, customMaxY);
 
   const xOf = (x: number) => padL + ((x - minX) / (maxX - minX)) * plotW;
   const yOf = (y: number) => padT + (1 - Math.min(maxY, Math.max(0, y)) / maxY) * plotH;
+
+  const xTicks = [-xBound, -xBound / 2, 0, xBound / 2, xBound];
+  const yTicks = [0, 0.25 * maxY, 0.5 * maxY, 0.75 * maxY, maxY];
+  const clipId = `nci-clip-${method.replace(/[^a-zA-Z0-9_-]/g, '')}`;
 
   return (
     <div
@@ -868,7 +891,35 @@ export const NciScatterChart: React.FC<{ points: NciPoint[]; method: string }> =
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <div className="flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-lg px-2 py-0.5 text-[10px] font-mono text-slate-300">
+            <span className="text-slate-400">Y上限:</span>
+            <select
+              value={customMaxY === 'auto' ? 'auto' : String(customMaxY)}
+              onChange={(e) =>
+                setCustomMaxY(e.target.value === 'auto' ? 'auto' : Number(e.target.value))
+              }
+              className="bg-transparent text-sky-300 focus:outline-none cursor-pointer"
+            >
+              <option value="auto" className="bg-slate-900">
+                自动 ({autoMaxY.toFixed(isIgm ? 3 : 2)})
+              </option>
+              {(isIgm ? [0.05, 0.1, 0.2, 0.4, 0.8] : [0.5, 1.0, 1.5, 2.0]).map((v) => (
+                <option key={v} value={String(v)} className="bg-slate-900">
+                  {v.toFixed(2)}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <button
+            onClick={() => setXBound((b) => (b === 0.05 ? 0.08 : 0.05))}
+            className="px-2 py-0.5 rounded-lg bg-slate-900 border border-slate-800 text-[10px] font-mono text-slate-300 hover:border-sky-400 cursor-pointer"
+            title="切换横轴 sign(λ₂)ρ 显示范围"
+          >
+            X: ±{xBound.toFixed(2)}
+          </button>
+
           <Tooltip content="导出矢量 SVG 格式">
             <button
               onClick={exportSvg}
@@ -912,22 +963,91 @@ export const NciScatterChart: React.FC<{ points: NciPoint[]; method: string }> =
           viewBox={`0 0 ${w} ${h}`}
           className="w-full h-auto rounded-xl bg-[#090e17] border border-slate-800"
         >
-          {/* Reference lines */}
-          <line x1={xOf(0)} y1={padT} x2={xOf(0)} y2={padT + plotH} stroke="#475569" strokeDasharray="3 3" />
-          <line x1={padL} y1={padT + plotH} x2={padL + plotW} y2={padT + plotH} stroke="#475569" />
-          <line x1={padL} y1={padT} x2={padL} y2={padT + plotH} stroke="#475569" />
+          <defs>
+            <clipPath id={clipId}>
+              <rect x={padL} y={padT} width={plotW} height={plotH} />
+            </clipPath>
+          </defs>
 
-          {/* Scatter points with BGR colormap */}
-          {sampledPoints.map((p, idx) => {
-            const cx = xOf(p.sign_lambda2_rho);
-            const cy = yOf(p.rdg);
-            let fill = '#10b981'; // Green: vdW
-            if (p.sign_lambda2_rho < -0.012) fill = '#0ea5e9'; // Blue: H-bond
-            else if (p.sign_lambda2_rho > 0.012) fill = '#f43f5e'; // Red: steric
-            return <circle key={idx} cx={cx} cy={cy} r={isMaximized ? 2.5 : 1.75} fill={fill} fillOpacity={0.7} />;
+          {/* Subtle Gridlines & Tick Labels */}
+          {xTicks.map((xt) => {
+            const x = xOf(xt);
+            return (
+              <g key={`xt-${xt}`}>
+                <line
+                  x1={x}
+                  y1={padT}
+                  x2={x}
+                  y2={padT + plotH}
+                  stroke={xt === 0 ? '#475569' : '#1e293b'}
+                  strokeDasharray={xt === 0 ? '4 3' : '2 3'}
+                />
+                <text
+                  x={x}
+                  y={padT + plotH + 16}
+                  textAnchor="middle"
+                  fill="#94a3b8"
+                  fontSize="11"
+                  fontFamily="monospace"
+                >
+                  {xt === 0 ? '0.000' : xt.toFixed(3)}
+                </text>
+              </g>
+            );
           })}
 
-          <text x={padL + plotW / 2} y={h - 6} textAnchor="middle" fill="#cbd5e1" fontSize="11">
+          {yTicks.map((yt) => {
+            const y = yOf(yt);
+            return (
+              <g key={`yt-${yt}`}>
+                <line
+                  x1={padL}
+                  y1={y}
+                  x2={padL + plotW}
+                  y2={y}
+                  stroke={yt === 0 ? '#475569' : '#1e293b'}
+                  strokeDasharray={yt === 0 ? undefined : '2 3'}
+                />
+                <text
+                  x={padL - 8}
+                  y={y + 4}
+                  textAnchor="end"
+                  fill="#94a3b8"
+                  fontSize="11"
+                  fontFamily="monospace"
+                >
+                  {maxY < 0.1 ? yt.toFixed(3) : yt.toFixed(2)}
+                </text>
+              </g>
+            );
+          })}
+
+          {/* Axes border */}
+          <line x1={padL} y1={padT + plotH} x2={padL + plotW} y2={padT + plotH} stroke="#64748b" />
+          <line x1={padL} y1={padT} x2={padL} y2={padT + plotH} stroke="#64748b" />
+
+          {/* Scatter points with BGR colormap (clipped cleanly to plot box) */}
+          <g clipPath={`url(#${clipId})`}>
+            {sampledPoints.map((p, idx) => {
+              const cx = xOf(p.sign_lambda2_rho);
+              const cy = yOf(p.rdg);
+              let fill = '#10b981'; // Green: vdW
+              if (p.sign_lambda2_rho < -0.012) fill = '#0ea5e9'; // Blue: H-bond
+              else if (p.sign_lambda2_rho > 0.012) fill = '#f43f5e'; // Red: steric
+              return (
+                <circle
+                  key={idx}
+                  cx={cx}
+                  cy={cy}
+                  r={isMaximized ? 2.6 : 1.9}
+                  fill={fill}
+                  fillOpacity={0.78}
+                />
+              );
+            })}
+          </g>
+
+          <text x={padL + plotW / 2} y={h - 8} textAnchor="middle" fill="#cbd5e1" fontSize="12">
             sign(λ₂)ρ (a.u.)
           </text>
           <text
@@ -935,10 +1055,10 @@ export const NciScatterChart: React.FC<{ points: NciPoint[]; method: string }> =
             y={padT + plotH / 2}
             textAnchor="middle"
             fill="#cbd5e1"
-            fontSize="11"
+            fontSize="12"
             transform={`rotate(-90 16 ${padT + plotH / 2})`}
           >
-            δg_inter / RDG (a.u.)
+            {isIgm ? 'δg_inter (a.u.)' : 'RDG / 指示函数 (a.u.)'}
           </text>
         </svg>
       </div>

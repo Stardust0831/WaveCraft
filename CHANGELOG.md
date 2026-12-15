@@ -2,6 +2,11 @@
 
 All notable changes to **WaveCraft** are documented in this file.
 
+## [v4.0.16] - 2026-12-15
+
+- **IGM / IGMH / mIGM Multi-Fragment Support (2, 3, 4+ Fragments)**: Updated `weak_interaction_commands` and the Weak Interactions toolbar with a dedicated multi-fragment editor (`+ 多片段` / `+ 添加片段` / `末尾设为互补集 (c)` or semicolon-separated input like `1-3; 4-6; 7-9`), plus clean Multiwfn exit code `0`.
+- **IGMH / NCI 2D Scatter Plot Fix**: Removed the hardcoded `0.6` Y-axis floor that flattened IGMH `δg_inter` spikes (`~0.02–0.12 a.u.`) to the bottom of the plot, added adaptive auto-scaling (`1.15×` data max for IGMH), interactive `Y上限` / `X: ±0.05 | ±0.08` controls, numeric tick labels, gridlines, and SVG `<clipPath>`.
+
 ## [v4.0.15] - 2026-12-15
 
 - **ORCA `.gbw` & Gaussian `.chk` Format Support**: Added `.gbw` and `.chk` across backend inspection (`engine.rs`), examples discovery (`config.rs`), Windows native file dialog (`main.rs`), upload/drag-and-drop UI (`FileHubWorkspace.tsx`, `TopBar.tsx`), and remote SSH filters (`LinuxServerWorkspace.tsx`). Multiwfn's `settings.ini` (`orca_2mklpath=` / `formchkpath=`) is preserved per run, and missing converter configuration now surfaces clear diagnostic guidance instead of failing silently.
