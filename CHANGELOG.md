@@ -2,6 +2,11 @@
 
 All notable changes to **WaveCraft** are documented in this file.
 
+## [v4.0.17] - 2026-12-15
+
+- **IGM / mIGM Wavefunction Density Prompt Fix (P1)**: Added `CommandGenerator::path_likely_has_wavefunction` and `weak_interaction_commands_for_wfn` so `IGM` (`10`) and `mIGM` (`-10`) automatically select actual electron-density `sign(λ2)ρ` (`"1"`) when run on wavefunction files (`.fch`/`.fchk`/`.wfn`/`.wfx`/`.mwfn`/`.molden`/`.gbw`/`.chk`), fixing empty scatter plots and missing 3D isosurfaces.
+- **Weak-Interaction Fragment & File-Type Validation (P2)**: Added `validate_weak_fragments` and `weak_interaction_requires_wavefunction` across Rust backend and `WeakInteractionWorkspace` frontend to reject out-of-range atom indices (e.g., `1-999; c`), inverted ranges, exhausted `c` complements, and wavefunction-only methods on coordinate-only files (`.xyz`/`.pdb`) with clear HTTP `400` messages instead of `500` errors or Multiwfn timeouts.
+
 ## [v4.0.16] - 2026-12-15
 
 - **IGM / IGMH / mIGM Multi-Fragment Support (2, 3, 4+ Fragments)**: Updated `weak_interaction_commands` and the Weak Interactions toolbar with a dedicated multi-fragment editor (`+ 多片段` / `+ 添加片段` / `末尾设为互补集 (c)` or semicolon-separated input like `1-3; 4-6; 7-9`), plus clean Multiwfn exit code `0`.

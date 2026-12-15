@@ -405,6 +405,48 @@ export const WeakInteractionWorkspace: React.FC<{
 
   const runWeak = async () => {
     if (!inspection) return;
+    const totalAtoms = inspection.atoms.length;
+    if (activeFragments.length > 0) {
+      for (let i = 0; i < activeFragments.length; i++) {
+        const frag = activeFragments[i];
+        if (frag.toLowerCase() === 'c') {
+          if (i === 0) {
+            setError('互补集 c 不能作为第 1 个片段，请先指定具体原子范围（例如 1-14; c）');
+            return;
+          }
+          continue;
+        }
+        if (frag.toLowerCase() === 'a') {
+          if (activeFragments.length > 1) {
+            setError('多片段模式下不能使用全体原子通配符 a，请填写具体原子序号或范围');
+            return;
+          }
+          continue;
+        }
+        const tokens = frag.split(/[\s,]+/).filter(Boolean);
+        for (const tok of tokens) {
+          const mRange = /^(\d+)-(\d+)$/.exec(tok);
+          const mSingle = /^(\d+)$/.exec(tok);
+          if (mRange) {
+            const a = Number(mRange[1]);
+            const b = Number(mRange[2]);
+            if (a < 1 || b < 1 || a > b || (totalAtoms > 0 && b > totalAtoms)) {
+              setError(`片段原子范围 "${tok}" 无效或超出当前分子总原子数 (${totalAtoms})`);
+              return;
+            }
+          } else if (mSingle) {
+            const a = Number(mSingle[1]);
+            if (a < 1 || (totalAtoms > 0 && a > totalAtoms)) {
+              setError(`片段原子序号 ${a} 无效或超出当前分子总原子数 (${totalAtoms})`);
+              return;
+            }
+          } else {
+            setError(`片段格式无效 "${tok}"（示例: 1-14 或 1,3,5-8；末尾可用 c 表示互补集）`);
+            return;
+          }
+        }
+      }
+    }
     setBusy(true);
     setError(null);
     try {

@@ -683,6 +683,42 @@ mod tests {
         let nci_pts = crate::parser::parse_nci_points(&fs::read_to_string(nci_file).unwrap(), 1000);
         assert!(!nci_pts.is_empty());
 
+        for method in ["IGM", "mIGM"] {
+            let igm_res = engine
+                .run_multiwfn(
+                    example_path,
+                    &CommandGenerator::weak_interaction_commands_for_wfn(
+                        method,
+                        "Coarse",
+                        "both",
+                        Some("1-2"),
+                        true,
+                    ),
+                    &format!("test_{method}_wfn"),
+                    60,
+                )
+                .await
+                .unwrap_or_else(|e| panic!("{method} on CH3Cl.fchk should succeed: {e}"));
+            let igm_out = igm_res
+                .generated_files
+                .iter()
+                .find(|f| f.to_lowercase().ends_with("output.txt"))
+                .unwrap_or_else(|| panic!("{method} should produce output.txt"));
+            let igm_pts = crate::parser::parse_nci_points(&fs::read_to_string(igm_out).unwrap(), 1000);
+            assert!(
+                !igm_pts.is_empty(),
+                "{method} scatter_points must not be empty on wavefunction files"
+            );
+            assert!(
+                igm_res.cube_id.is_some(),
+                "{method} must produce dg_inter/dg cube"
+            );
+            assert!(
+                igm_res.color_cube_id.is_some(),
+                "{method} must produce sl2r color cube"
+            );
+        }
+
         let (exp_cmds, exp_name) = CommandGenerator::export_commands("xyz").unwrap();
         let exp_res = engine
             .run_multiwfn(example_path, &exp_cmds, "test_export_xyz", 60)

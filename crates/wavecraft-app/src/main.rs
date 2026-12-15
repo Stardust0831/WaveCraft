@@ -1048,6 +1048,37 @@ async fn weak_interaction_handler(
     State(state): State<AppState>,
     Json(req): Json<WeakReq>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
+    let clean_path = strip_matching_outer_quotes(&req.file_path);
+    let clean_path = clean_path.strip_prefix(r"\\?\").unwrap_or(clean_path);
+    let path_obj = Path::new(clean_path);
+    if !path_obj.is_file() {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            format!("输入文件不存在或不可读: {clean_path}"),
+        ));
+    }
+
+    let (quick_atoms, quick_summary, quick_orbitals) = quick_inspect_file(path_obj);
+    let num_atoms = quick_summary
+        .num_atoms
+        .or((!quick_atoms.is_empty()).then_some(quick_atoms.len()));
+    let has_wavefunction = CommandGenerator::path_likely_has_wavefunction(clean_path)
+        || !quick_orbitals.is_empty()
+        || quick_summary.num_basis_functions.is_some();
+
+    if !has_wavefunction && CommandGenerator::weak_interaction_requires_wavefunction(&req.method) {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "当前文件不含波函数信息，{} 分析需要 .fchk/.fch/.wfn/.wfx/.molden 等波函数文件；纯坐标文件请改用 IGM、mIGM 或 Promolecular NCI",
+                req.method
+            ),
+        ));
+    }
+
+    CommandGenerator::validate_weak_fragments(req.fragment_atoms.as_deref(), num_atoms)
+        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
+
     let grid = req.grid_quality.unwrap_or_else(|| "Coarse".to_string());
     let mode = req.output_mode.unwrap_or_else(|| "scatter".to_string());
     let iso = req.isovalue.unwrap_or_else(|| {
@@ -1058,17 +1089,18 @@ async fn weak_interaction_handler(
             0.5
         }
     });
-    let cmds = CommandGenerator::weak_interaction_commands(
+    let cmds = CommandGenerator::weak_interaction_commands_for_wfn(
         &req.method,
         &grid,
         &mode,
         req.fragment_atoms.as_deref(),
+        has_wavefunction,
     );
 
     let res = state
         .engine
         .run_multiwfn(
-            &req.file_path,
+            clean_path,
             &cmds,
             &format!("弱相互作用 {} ({})", req.method, mode),
             600,
@@ -2442,11 +2474,12 @@ async fn agent_chat_handler(
                     "title": "启动 Multiwfn 3.8 执行 IGMH 计算",
                     "detail": format!("Method=IGMH, Grid=Coarse, Fragment1={}", frag.as_deref().unwrap_or("whole"))
                 }));
-                let cmds = CommandGenerator::weak_interaction_commands(
+                let cmds = CommandGenerator::weak_interaction_commands_for_wfn(
                     "IGMH",
                     "Coarse",
                     "both",
                     frag.as_deref(),
+                    CommandGenerator::path_likely_has_wavefunction(fp),
                 );
                 match state
                     .engine

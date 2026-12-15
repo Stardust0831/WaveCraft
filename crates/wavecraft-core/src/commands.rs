@@ -330,11 +330,164 @@ impl CommandGenerator {
         ]
     }
 
+    pub fn path_likely_has_wavefunction(file_path: &str) -> bool {
+        let lower = file_path.trim().to_ascii_lowercase();
+        if lower.ends_with(".molden.input") {
+            return true;
+        }
+        let ext = std::path::Path::new(&lower)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("");
+        matches!(
+            ext,
+            "fch" | "fchk" | "wfn" | "wfx" | "mwfn" | "molden" | "gbw" | "chk" | "47" | "gms"
+        )
+    }
+
+    pub fn weak_interaction_requires_wavefunction(method: &str) -> bool {
+        !matches!(
+            method.trim().to_uppercase().as_str(),
+            "IGM" | "MIGM" | "PROMOL_NCI"
+        )
+    }
+
+    pub fn validate_weak_fragments(
+        fragment_atoms: Option<&str>,
+        num_atoms: Option<usize>,
+    ) -> Result<(), String> {
+        let frags: Vec<&str> = fragment_atoms
+            .unwrap_or("")
+            .split([';', '|', '\n'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if frags.is_empty() {
+            return Ok(());
+        }
+
+        let max_track = num_atoms.filter(|&n| n > 0 && n <= 200_000);
+        let mut covered = max_track.map(|n| vec![false; n + 1]);
+        let mut has_all_wildcard = false;
+
+        for (idx, frag) in frags.iter().enumerate() {
+            if frag.eq_ignore_ascii_case("c") {
+                if idx == 0 {
+                    return Err(
+                        "互补集 c 不能作为第 1 个片段，请先指定具体原子范围（例如 1-14; c）"
+                            .to_string(),
+                    );
+                }
+                if let Some(ref cov) = covered {
+                    let remaining = cov[1..].iter().filter(|&&used| !used).count();
+                    if remaining == 0 {
+                        return Err(format!(
+                            "前面的片段已覆盖全部 {} 个原子，互补集 c 为空，无法划分多片段",
+                            cov.len() - 1
+                        ));
+                    }
+                }
+                continue;
+            }
+            if frag.eq_ignore_ascii_case("a") {
+                if frags.len() > 1 {
+                    return Err("多片段模式下不能使用全体原子通配符 a，请填写具体原子序号或范围（例如 1-14; c）".to_string());
+                }
+                has_all_wildcard = true;
+                continue;
+            }
+
+            let tokens: Vec<&str> = frag
+                .split([',', ' ', '\t'])
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
+            if tokens.is_empty() {
+                return Err(format!("片段 {} 为空，请检查分号分隔格式", idx + 1));
+            }
+
+            for tok in tokens {
+                if let Some((a_str, b_str)) = tok.split_once('-') {
+                    let a = a_str.trim().parse::<usize>().map_err(|_| {
+                        format!("片段原子范围格式无效: '{tok}'（示例: 1-14 或 1,3,5-8）")
+                    })?;
+                    let b = b_str.trim().parse::<usize>().map_err(|_| {
+                        format!("片段原子范围格式无效: '{tok}'（示例: 1-14 或 1,3,5-8）")
+                    })?;
+                    if a == 0 || b == 0 {
+                        return Err(format!("原子序号必须从 1 开始，不能为 0: '{tok}'"));
+                    }
+                    if a > b {
+                        return Err(format!("原子范围起始序号不能大于结束序号: '{tok}'"));
+                    }
+                    if let Some(max_n) = num_atoms {
+                        if b > max_n {
+                            return Err(format!(
+                                "片段原子范围 '{tok}' 超出当前分子总原子数 ({max_n})"
+                            ));
+                        }
+                    }
+                    if let Some(ref mut cov) = covered {
+                        cov[a..=b].fill(true);
+                    }
+                } else {
+                    let a = tok.parse::<usize>().map_err(|_| {
+                        format!("片段原子序号格式无效: '{tok}'（示例: 1-14 或 1,3,5-8；末尾可用 c 表示互补集）")
+                    })?;
+                    if a == 0 {
+                        return Err("原子序号必须从 1 开始，不能为 0".to_string());
+                    }
+                    if let Some(max_n) = num_atoms {
+                        if a > max_n {
+                            return Err(format!(
+                                "片段原子序号 {a} 超出当前分子总原子数 ({max_n})"
+                            ));
+                        }
+                    }
+                    if let Some(ref mut cov) = covered {
+                        cov[a] = true;
+                    }
+                }
+            }
+        }
+
+        if frags.len() == 1 && !has_all_wildcard {
+            if let Some(ref cov) = covered {
+                let remaining = cov[1..].iter().filter(|&&used| !used).count();
+                if remaining == 0 {
+                    return Err(format!(
+                        "单片段已包含全部 {} 个原子，自动互补集 c 为空；若分析单分子内作用请留空片段框，双片段请仅填写部分原子（如 1-{}）",
+                        cov.len() - 1,
+                        (cov.len() - 1) / 2
+                    ));
+                }
+            }
+        }
+
+        Ok(())
+    }
+
     pub fn weak_interaction_commands(
         method: &str,
         grid_quality: &str,
         output_mode: &str,
         fragment_atoms: Option<&str>,
+    ) -> Vec<String> {
+        Self::weak_interaction_commands_for_wfn(
+            method,
+            grid_quality,
+            output_mode,
+            fragment_atoms,
+            false,
+        )
+    }
+
+    pub fn weak_interaction_commands_for_wfn(
+        method: &str,
+        grid_quality: &str,
+        output_mode: &str,
+        fragment_atoms: Option<&str>,
+        has_wavefunction: bool,
     ) -> Vec<String> {
         let upper = method.trim().to_uppercase();
         let submenu = match upper.as_str() {
@@ -372,6 +525,13 @@ impl CommandGenerator {
                 cmds.push(frags.len().to_string());
                 cmds.extend(frags);
             }
+        }
+
+        // Multiwfn 3.8 Menu 20 -> 10 (IGM) / -10 (mIGM) asks an extra question
+        // when the input file contains wavefunction information:
+        // "which kind of sign(lambda2)rho would you like to use? (1: actual electron density)"
+        if has_wavefunction && matches!(submenu, "10" | "-10") {
+            cmds.push("1".into());
         }
 
         cmds.push(grid.into());
@@ -578,7 +738,7 @@ mod tests {
             vec!["20", "11", "3", "1-3", "4-6", "7-9", "2", "2", "0", "0", "q"]
         );
 
-        // 4 fragments with trailing complementary 'c'
+        // 4 fragments with trailing complementary 'c' (promolecular / no wavefunction)
         let c4 = CommandGenerator::weak_interaction_commands(
             "mIGM",
             "Coarse",
@@ -589,5 +749,67 @@ mod tests {
             c4,
             vec!["20", "-10", "4", "1-2", "3-4", "5-6", "c", "1", "3", "0", "0", "q"]
         );
+
+        // IGM / mIGM on wavefunction files (.wfn/.fchk) inserts "1" before grid for actual density sign(lambda2)rho
+        let c5 = CommandGenerator::weak_interaction_commands_for_wfn(
+            "IGM",
+            "Coarse",
+            "both",
+            Some("1-14"),
+            true,
+        );
+        assert_eq!(
+            c5,
+            vec!["20", "10", "2", "1-14", "c", "1", "1", "2", "3", "0", "0", "q"]
+        );
+        let c6 = CommandGenerator::weak_interaction_commands_for_wfn(
+            "mIGM",
+            "Medium",
+            "both",
+            None,
+            true,
+        );
+        assert_eq!(
+            c6,
+            vec!["20", "-10", "1", "a", "1", "2", "2", "3", "0", "0", "q"]
+        );
+        // IGMH does NOT insert extra "1" even when wavefunction is present
+        let c7 = CommandGenerator::weak_interaction_commands_for_wfn(
+            "IGMH",
+            "Coarse",
+            "both",
+            Some("1-14"),
+            true,
+        );
+        assert_eq!(
+            c7,
+            vec!["20", "11", "2", "1-14", "c", "1", "2", "3", "0", "0", "q"]
+        );
+    }
+
+    #[test]
+    fn test_weak_fragment_validation_and_wfn_detection() {
+        assert!(CommandGenerator::path_likely_has_wavefunction("dimer.wfn"));
+        assert!(CommandGenerator::path_likely_has_wavefunction("mol.fchk"));
+        assert!(CommandGenerator::path_likely_has_wavefunction("orca.molden.input"));
+        assert!(!CommandGenerator::path_likely_has_wavefunction("coord.xyz"));
+        assert!(!CommandGenerator::path_likely_has_wavefunction("protein.pdb"));
+
+        assert!(CommandGenerator::weak_interaction_requires_wavefunction("IGMH"));
+        assert!(CommandGenerator::weak_interaction_requires_wavefunction("NCI"));
+        assert!(!CommandGenerator::weak_interaction_requires_wavefunction("IGM"));
+        assert!(!CommandGenerator::weak_interaction_requires_wavefunction("mIGM"));
+        assert!(!CommandGenerator::weak_interaction_requires_wavefunction("PROMOL_NCI"));
+
+        assert!(CommandGenerator::validate_weak_fragments(None, Some(25)).is_ok());
+        assert!(CommandGenerator::validate_weak_fragments(Some("1-14"), Some(25)).is_ok());
+        assert!(CommandGenerator::validate_weak_fragments(Some("1-5; 6-14; c"), Some(25)).is_ok());
+        assert!(CommandGenerator::validate_weak_fragments(Some("1-999; c"), Some(25)).is_err());
+        assert!(CommandGenerator::validate_weak_fragments(Some("1-25; c"), Some(25)).is_err());
+        assert!(CommandGenerator::validate_weak_fragments(Some("1-25"), Some(25)).is_err());
+        assert!(CommandGenerator::validate_weak_fragments(Some("c; 1-5"), Some(25)).is_err());
+        assert!(CommandGenerator::validate_weak_fragments(Some("10-5"), Some(25)).is_err());
+        assert!(CommandGenerator::validate_weak_fragments(Some("0-3"), Some(25)).is_err());
+        assert!(CommandGenerator::validate_weak_fragments(Some("foo"), Some(25)).is_err());
     }
 }
