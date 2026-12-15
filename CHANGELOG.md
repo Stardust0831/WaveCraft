@@ -2,6 +2,11 @@
 
 All notable changes to **WaveCraft** are documented in this file.
 
+## [v4.0.14] - 2026-12-15
+
+- **Automatic Surface ESP Range Detection**: `POST /api/realspace/esp-mapped` now automatically detects the exact minimum and maximum ESP values across the $\rho = 0.001\text{ a.u.}$ molecular surface (`auto_range: true` by default), so charged ions (cations/anions) render with full blue–white–red contrast instead of saturating to solid red or solid blue.
+- **Accessible Dual-Unit ESP Colorbar Controls**: Moved the interactive ESP Min/Max range editor directly beneath the 3D viewport with `kcal/mol` ↔ `a.u.` unit switching, zero-safe numeric parsing, one-click `自动识别表面极值`, and `OPV 标准` / `对称 (±0.040)` presets.
+
 ## [v4.0.13] - 2026-12-14
 
 - **Responsive Split-Pane & Narrow-Viewport Layout Fix**: Replaced inline `width`/`flex` styles in `ResizableSplitPane` with responsive CSS custom properties (`lg:w-[var(--split-left)]` / `lg:w-[var(--split-right)]`) so panes expand to 100% width with vertical spacing when stacked on `< 1024px` half-screen viewports instead of staying squeezed to 46%.

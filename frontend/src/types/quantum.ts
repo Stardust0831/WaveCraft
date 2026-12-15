@@ -219,6 +219,7 @@ export interface DualIsosurfaceResult {
   metadata: CubeMetadata;
   color_scale?: string;
   color_range?: [number, number];
+  surface_value_range?: [number, number];
 }
 
 export interface DosPoint {

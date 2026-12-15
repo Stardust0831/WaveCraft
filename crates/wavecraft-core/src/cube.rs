@@ -139,6 +139,8 @@ pub struct DualIsosurfaceResult {
     pub color_scale: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color_range: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface_value_range: Option<[f64; 2]>,
 }
 
 #[derive(Debug, Clone)]
@@ -752,22 +754,17 @@ impl CubeData {
         } else {
             0.03
         };
-        let effective_range = if color_cube.is_some() {
-            if let Some([lo, hi]) = custom_range.filter(|r| r[0].is_finite() && r[1].is_finite() && r[1] > r[0]) {
-                Some([lo, hi])
-            } else if color_mode.eq_ignore_ascii_case("bwr") {
-                Some([-0.04, 0.04])
-            } else {
-                Some([-0.04, 0.02])
-            }
+        let explicit_range = if color_cube.is_some() {
+            custom_range.filter(|r| r[0].is_finite() && r[1].is_finite() && r[1] > r[0])
         } else {
             None
         };
 
-        let positive = self.marching_cubes(iso, false, color_cube, Some(color_mode), effective_range);
+        let (positive, surface_value_range, applied_range) =
+            self.marching_cubes_with_stats(iso, false, color_cube, Some(color_mode), explicit_range);
         let has_negative = color_cube.is_none() && self.min_value <= -iso;
         let negative = if has_negative {
-            let neg_mesh = self.marching_cubes(iso, true, None, None, None);
+            let (neg_mesh, _, _) = self.marching_cubes_with_stats(iso, true, None, None, None);
             if neg_mesh.triangle_count > 0 {
                 Some(neg_mesh)
             } else {
@@ -794,7 +791,8 @@ impl CubeData {
             negative,
             metadata: self.metadata(),
             color_scale: scale_str,
-            color_range: effective_range,
+            color_range: applied_range,
+            surface_value_range,
         }
     }
 
@@ -841,24 +839,28 @@ impl CubeData {
         }
     }
 
-    fn marching_cubes(
+    fn marching_cubes_with_stats(
         &self,
         isovalue: f64,
         negate: bool,
         color_cube: Option<&CubeData>,
         color_mode: Option<&str>,
         color_range: Option<[f64; 2]>,
-    ) -> IsosurfaceMesh {
+    ) -> (IsosurfaceMesh, Option<[f64; 2]>, Option<[f64; 2]>) {
         let [nx, ny, nz] = self.dims;
         if nx < 2 || ny < 2 || nz < 2 {
-            return IsosurfaceMesh {
-                positions: Vec::new(),
-                normals: Vec::new(),
-                colors: None,
-                indices: Vec::new(),
-                vertex_count: 0,
-                triangle_count: 0,
-            };
+            return (
+                IsosurfaceMesh {
+                    positions: Vec::new(),
+                    normals: Vec::new(),
+                    colors: None,
+                    indices: Vec::new(),
+                    vertex_count: 0,
+                    triangle_count: 0,
+                },
+                None,
+                color_range,
+            );
         }
 
         // Stride down large grids (> 160 on any axis) for ultra-responsive WebGL meshes
@@ -868,8 +870,10 @@ impl CubeData {
 
         let mut positions: Vec<f32> = Vec::new();
         let mut normals: Vec<f32> = Vec::new();
-        let mut colors: Vec<f32> = Vec::new();
+        let mut sampled_vals: Vec<f64> = Vec::new();
         let mut indices: Vec<u32> = Vec::new();
+        let mut surf_min = f64::INFINITY;
+        let mut surf_max = f64::NEG_INFINITY;
 
         // Corner offsets in (ix, iy, iz) following Paul Bourke convention
         const CORNER_OFFSETS: [[usize; 3]; 8] = [
@@ -899,7 +903,6 @@ impl CubeData {
         ];
 
         let sign = if negate { -1.0f64 } else { 1.0f64 };
-        let bwr_bounds = color_range.unwrap_or([-0.04, 0.04]);
 
         let mut ix = 0;
         while ix + stride < nx {
@@ -1008,11 +1011,17 @@ impl CubeData {
                             normals.extend_from_slice(&[vn[0] as f32, vn[1] as f32, vn[2] as f32]);
                             if let Some(cc) = color_cube {
                                 let val = cc.sample_at(vp[0], vp[1], vp[2]);
-                                let rgb = match color_mode {
-                                    Some("bwr") => bwr_color_map_range(val, bwr_bounds[0], bwr_bounds[1]),
-                                    _ => bgr_color_map(val),
-                                };
-                                colors.extend_from_slice(&rgb);
+                                if val.is_finite() {
+                                    if val < surf_min {
+                                        surf_min = val;
+                                    }
+                                    if val > surf_max {
+                                        surf_max = val;
+                                    }
+                                    sampled_vals.push(val);
+                                } else {
+                                    sampled_vals.push(0.0);
+                                }
                             }
                         }
                         indices.push(base);
@@ -1032,14 +1041,64 @@ impl CubeData {
         let vertex_count = positions.len() / 3;
         let triangle_count = indices.len() / 3;
 
-        IsosurfaceMesh {
-            positions,
-            normals,
-            colors: if color_cube.is_some() { Some(colors) } else { None },
-            indices,
-            vertex_count,
-            triangle_count,
-        }
+        let surface_value_range =
+            if color_cube.is_some() && surf_min.is_finite() && surf_max.is_finite() {
+                Some([surf_min, surf_max])
+            } else {
+                None
+            };
+
+        let applied_range = if color_cube.is_some() {
+            if let Some([lo, hi]) =
+                color_range.filter(|r| r[0].is_finite() && r[1].is_finite() && r[1] > r[0])
+            {
+                Some([lo, hi])
+            } else if color_mode.is_some_and(|m| m.eq_ignore_ascii_case("bwr")) {
+                if let Some([smin, smax]) = surface_value_range {
+                    if (smax - smin) > 1e-9 {
+                        Some([smin, smax])
+                    } else {
+                        Some([smin - 0.01, smax + 0.01])
+                    }
+                } else {
+                    Some([-0.04, 0.04])
+                }
+            } else {
+                Some([-0.04, 0.02])
+            }
+        } else {
+            None
+        };
+
+        let colors = if color_cube.is_some() {
+            let bwr_bounds = applied_range.unwrap_or([-0.04, 0.04]);
+            let is_bwr = color_mode.is_some_and(|m| m.eq_ignore_ascii_case("bwr"));
+            let mut rgb_buf = Vec::with_capacity(sampled_vals.len() * 3);
+            for val in sampled_vals {
+                let rgb = if is_bwr {
+                    bwr_color_map_range(val, bwr_bounds[0], bwr_bounds[1])
+                } else {
+                    bgr_color_map(val)
+                };
+                rgb_buf.extend_from_slice(&rgb);
+            }
+            Some(rgb_buf)
+        } else {
+            None
+        };
+
+        (
+            IsosurfaceMesh {
+                positions,
+                normals,
+                colors,
+                indices,
+                vertex_count,
+                triangle_count,
+            },
+            surface_value_range,
+            applied_range,
+        )
     }
 }
 
@@ -1385,5 +1444,57 @@ mod tests {
         assert_eq!(dual.positive.normals.len(), dual.positive.vertex_count * 3);
         assert!(dual.has_negative);
         assert!(dual.negative.as_ref().unwrap().triangle_count > 0);
+    }
+
+    #[test]
+    fn test_cation_esp_auto_surface_range_avoids_solid_red() {
+        // Synthetic electron density sphere + strictly positive cation ESP (+0.08 to +0.22 a.u.)
+        let make_cube = |f: &dyn Fn(f64, f64, f64) -> f64| -> CubeData {
+            let mut s = String::from(
+                "Cation Test\nSynthetic field\n\
+                 1 -2.0 -2.0 -2.0\n\
+                 7 0.666667 0.0 0.0\n\
+                 7 0.0 0.666667 0.0\n\
+                 7 0.0 0.0 0.666667\n\
+                 7 7.0 0.0 0.0 0.0\n",
+            );
+            for ix in 0..7 {
+                for iy in 0..7 {
+                    for iz in 0..7 {
+                        let x = -2.0 + (ix as f64) * 0.666667;
+                        let y = -2.0 + (iy as f64) * 0.666667;
+                        let z = -2.0 + (iz as f64) * 0.666667;
+                        s.push_str(&format!("{:.6} ", f(x, y, z)));
+                    }
+                    s.push('\n');
+                }
+            }
+            CubeData::parse(&s).unwrap()
+        };
+
+        let density = make_cube(&|x, y, z| (-0.5 * (x * x + y * y + z * z)).exp());
+        // Strictly positive ESP gradient along x (+0.08 at x=-2 to +0.22 at x=+2)
+        let cation_esp = make_cube(&|x, _y, _z| 0.15 + 0.035 * x);
+
+        let res = density.extract_mapped_isosurface_with_range(0.25, Some(&cation_esp), "bwr", None);
+        assert!(res.positive.triangle_count > 0);
+        let surf = res.surface_value_range.expect("surface_value_range should be populated");
+        let applied = res.color_range.expect("color_range should be populated");
+        assert!(surf[0] > 0.08 && surf[1] < 0.22 && surf[1] > surf[0] + 0.05);
+        assert!((applied[0] - surf[0]).abs() < 1e-12);
+        assert!((applied[1] - surf[1]).abs() < 1e-12);
+
+        let colors = res.positive.colors.as_ref().expect("vertex colors present");
+        let mut has_blue = false;
+        let mut has_red = false;
+        for rgb in colors.as_chunks::<3>().0 {
+            if rgb[2] > rgb[0] + 0.2 {
+                has_blue = true;
+            }
+            if rgb[0] > rgb[2] + 0.2 {
+                has_red = true;
+            }
+        }
+        assert!(has_blue && has_red, "Cation ESP auto-range should span blue to red, not solid red");
     }
 }

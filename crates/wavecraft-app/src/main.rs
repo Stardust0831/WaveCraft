@@ -309,6 +309,7 @@ struct EspMappedReq {
     isovalue: Option<f64>,
     color_min_au: Option<f64>,
     color_max_au: Option<f64>,
+    auto_range: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -895,8 +896,15 @@ async fn esp_mapped_surface_handler(
 ) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
     let grid = req.grid_quality.unwrap_or_else(|| "Medium".to_string());
     let iso = req.isovalue.unwrap_or(0.001);
-    let min_au = req.color_min_au.unwrap_or(-0.042);
-    let max_au = req.color_max_au.unwrap_or(0.028);
+    let use_auto = req.auto_range.unwrap_or(true);
+    let custom_range = if use_auto {
+        None
+    } else {
+        match (req.color_min_au, req.color_max_au) {
+            (Some(lo), Some(hi)) if lo.is_finite() && hi.is_finite() && hi > lo => Some([lo, hi]),
+            _ => None,
+        }
+    };
     let cmds = CommandGenerator::esp_mapped_surface_commands(&grid);
 
     let res = state
@@ -912,6 +920,8 @@ async fn esp_mapped_surface_handler(
 
     let mut isosurface = None;
     let mut slice_2d = None;
+    let mut applied_range = [-0.042, 0.028];
+    let mut surface_range: Option<[f64; 2]> = None;
     if let Some(ref cid) = res.cube_id {
         if let Some(density_cube) = state.engine.get_cached_cube(cid).await {
             let esp_cube = if let Some(ref ccid) = res.color_cube_id {
@@ -924,12 +934,17 @@ async fn esp_mapped_surface_handler(
             } else {
                 slice_2d = Some(density_cube.extract_slice("xy", None));
             }
-            isosurface = Some(density_cube.extract_mapped_isosurface_with_range(
+            let iso_res = density_cube.extract_mapped_isosurface_with_range(
                 iso,
                 esp_cube.as_deref(),
                 "bwr",
-                Some([min_au, max_au]),
-            ));
+                custom_range,
+            );
+            if let Some(r) = iso_res.color_range {
+                applied_range = r;
+            }
+            surface_range = iso_res.surface_value_range;
+            isosurface = Some(iso_res);
         }
     }
 
@@ -939,7 +954,8 @@ async fn esp_mapped_surface_handler(
         "color_cube_id": res.color_cube_id,
         "slice_2d": slice_2d,
         "isosurface": isosurface,
-        "color_range_au": [min_au, max_au],
+        "color_range_au": applied_range,
+        "surface_range_au": surface_range,
         "duration_ms": res.duration_ms,
         "stdout": res.stdout,
     })))

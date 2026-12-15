@@ -238,6 +238,7 @@ export const api = {
     isovalue?: number;
     color_min_au?: number;
     color_max_au?: number;
+    auto_range?: boolean;
   }) =>
     reqJson<{
       task_id: string;
@@ -246,6 +247,7 @@ export const api = {
       slice_2d: Slice2DData | null;
       isosurface: DualIsosurfaceResult | null;
       color_range_au: [number, number];
+      surface_range_au?: [number, number] | null;
       duration_ms: number;
       stdout: string;
     }>('/realspace/esp-mapped', {

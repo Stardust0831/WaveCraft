@@ -19,6 +19,8 @@ interface Props {
   functions: RealspaceFunctionDef[];
 }
 
+const HARTREE_TO_KCAL = 627.509474;
+
 export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) => {
   const [funcId, setFuncId] = useState<string>('density');
   const [gridQuality, setGridQuality] = useState<string>('Coarse');
@@ -33,6 +35,10 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
   const [colorCubeId, setColorCubeId] = useState<string | null>(null);
   const [espMinAu, setEspMinAu] = useState<number>(-0.042);
   const [espMaxAu, setEspMaxAu] = useState<number>(0.028);
+  const [espSurfaceRangeAu, setEspSurfaceRangeAu] = useState<[number, number] | null>(null);
+  const [espUnit, setEspUnit] = useState<'kcal' | 'au'>('kcal');
+  const [espMinInput, setEspMinInput] = useState<string>('-26.4');
+  const [espMaxInput, setEspMaxInput] = useState<string>('17.6');
   const [slice, setSlice] = useState<Slice2DData | null>(null);
   const [isosurface, setIsosurface] = useState<DualIsosurfaceResult | null>(null);
   const [busy, setBusy] = useState(false);
@@ -78,6 +84,7 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
       });
       setCubeId(res.cube_id);
       setColorCubeId(null);
+      setEspSurfaceRangeAu(null);
       setSlice(res.slice_2d);
       setIsosurface(res.isosurface);
       setDurationMs(res.duration_ms);
@@ -91,6 +98,16 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
     }
   };
 
+  const formatEspInput = (au: number, unit: 'kcal' | 'au') =>
+    unit === 'kcal' ? (au * HARTREE_TO_KCAL).toFixed(1) : au.toFixed(4);
+
+  const syncEspInputs = (minAu: number, maxAu: number, unit: 'kcal' | 'au' = espUnit) => {
+    setEspMinAu(minAu);
+    setEspMaxAu(maxAu);
+    setEspMinInput(formatEspInput(minAu, unit));
+    setEspMaxInput(formatEspInput(maxAu, unit));
+  };
+
   const handleComputeEspSurface = async () => {
     if (!inspection) return;
     setBusy(true);
@@ -100,8 +117,7 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
         file_path: inspection.file_path,
         grid_quality: gridQuality,
         isovalue: 0.001,
-        color_min_au: espMinAu,
-        color_max_au: espMaxAu,
+        auto_range: true,
       });
       setCubeId(res.cube_id);
       setColorCubeId(res.color_cube_id);
@@ -110,6 +126,10 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
       setIsosurface(res.isosurface);
       setColormap('rdbu');
       setDurationMs(res.duration_ms);
+      const detected = res.surface_range_au ?? res.isosurface?.surface_value_range ?? null;
+      setEspSurfaceRangeAu(detected);
+      const applied = res.color_range_au ?? res.isosurface?.color_range ?? [-0.042, 0.028];
+      syncEspInputs(applied[0], applied[1], espUnit);
     } catch (e: any) {
       setError(e.message || 'ESP 映射表面计算失败');
     } finally {
@@ -117,20 +137,79 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
     }
   };
 
-  const handleEspRangeUpdate = async (newMin: number, newMax: number) => {
-    setEspMinAu(newMin);
-    setEspMaxAu(newMax);
-    if (!cubeId || !colorCubeId || newMax <= newMin) return;
+  const handleEspRangeUpdate = async (newMinAu: number, newMaxAu: number) => {
+    syncEspInputs(newMinAu, newMaxAu, espUnit);
+    if (!cubeId || !colorCubeId || !Number.isFinite(newMinAu) || !Number.isFinite(newMaxAu) || newMaxAu <= newMinAu) {
+      return;
+    }
     try {
       const iso = await api.getCubeIsosurface(cubeId, isovalue, {
         color_cube_id: colorCubeId,
         color_mode: 'bwr',
-        color_min: newMin,
-        color_max: newMax,
+        color_min: newMinAu,
+        color_max: newMaxAu,
       });
       setIsosurface(iso);
+      if (iso.surface_value_range) {
+        setEspSurfaceRangeAu(iso.surface_value_range);
+      }
     } catch {
       // ignore
+    }
+  };
+
+  const handleEspAutoRange = async () => {
+    if (!cubeId || !colorCubeId) return;
+    if (espSurfaceRangeAu && espSurfaceRangeAu[1] > espSurfaceRangeAu[0]) {
+      await handleEspRangeUpdate(espSurfaceRangeAu[0], espSurfaceRangeAu[1]);
+      return;
+    }
+    try {
+      const iso = await api.getCubeIsosurface(cubeId, isovalue, {
+        color_cube_id: colorCubeId,
+        color_mode: 'bwr',
+      });
+      setIsosurface(iso);
+      if (iso.surface_value_range) {
+        setEspSurfaceRangeAu(iso.surface_value_range);
+      }
+      if (iso.color_range) {
+        syncEspInputs(iso.color_range[0], iso.color_range[1], espUnit);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleEspUnitToggle = (nextUnit: 'kcal' | 'au') => {
+    setEspUnit(nextUnit);
+    setEspMinInput(formatEspInput(espMinAu, nextUnit));
+    setEspMaxInput(formatEspInput(espMaxAu, nextUnit));
+  };
+
+  const handleEspInputChange = (which: 'min' | 'max', raw: string) => {
+    if (which === 'min') {
+      setEspMinInput(raw);
+    } else {
+      setEspMaxInput(raw);
+    }
+    const parsed = parseFloat(raw);
+    if (!Number.isFinite(parsed)) return;
+    const valAu = espUnit === 'kcal' ? parsed / HARTREE_TO_KCAL : parsed;
+    const nextMin = which === 'min' ? valAu : espMinAu;
+    const nextMax = which === 'max' ? valAu : espMaxAu;
+    setEspMinAu(nextMin);
+    setEspMaxAu(nextMax);
+    if (cubeId && colorCubeId && nextMax > nextMin) {
+      api
+        .getCubeIsosurface(cubeId, isovalue, {
+          color_cube_id: colorCubeId,
+          color_mode: 'bwr',
+          color_min: nextMin,
+          color_max: nextMax,
+        })
+        .then((iso) => setIsosurface(iso))
+        .catch(() => {});
     }
   };
 
@@ -253,37 +332,17 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
           </button>
         </div>
 
-        {/* ESP Dual-Unit BWR Range Controls */}
-        {colorCubeId && (
-          <div className="w-full pt-2 mt-1 border-t border-slate-800/80 flex flex-wrap items-center gap-2 text-[11px] font-mono text-slate-300">
-            <span className="text-sky-300 font-semibold">ESP BWR 色标范围 (a.u.):</span>
-            <input
-              type="number"
-              step={0.002}
-              value={espMinAu}
-              onChange={(e) => handleEspRangeUpdate(parseFloat(e.target.value) || -0.042, espMaxAu)}
-              className="w-20 bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-blue-300"
-            />
-            <span>~</span>
-            <input
-              type="number"
-              step={0.002}
-              value={espMaxAu}
-              onChange={(e) => handleEspRangeUpdate(espMinAu, parseFloat(e.target.value) || 0.028)}
-              className="w-20 bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-rose-300"
-            />
-            <button
-              onClick={() => handleEspRangeUpdate(-0.042, 0.028)}
-              className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 hover:border-sky-400 text-[10px] cursor-pointer"
-            >
-              OPV 标准 (-0.042~+0.028)
-            </button>
-            <button
-              onClick={() => handleEspRangeUpdate(-0.04, 0.04)}
-              className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 hover:border-sky-400 text-[10px] cursor-pointer"
-            >
-              对称 (±0.040)
-            </button>
+        {/* Compact status notice in top bar when ESP mode active */}
+        {colorCubeId && espSurfaceRangeAu && (
+          <div className="w-full pt-2 mt-1 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-300">
+            <span className="text-sky-300">
+              已自动识别表面 ESP 极值：{(espSurfaceRangeAu[0] * HARTREE_TO_KCAL).toFixed(1)} ~{' '}
+              {(espSurfaceRangeAu[1] * HARTREE_TO_KCAL).toFixed(1)} kcal/mol ({espSurfaceRangeAu[0].toFixed(4)} ~{' '}
+              {espSurfaceRangeAu[1].toFixed(4)} a.u.)
+            </span>
+            <span className="text-[10px] text-slate-400">
+              可在右侧 3D 视口正下方随时手动微调或切换单位
+            </span>
           </div>
         )}
 
@@ -420,6 +479,84 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
                 {isovalue.toFixed(3)} a.u.
               </span>
             </div>
+
+            {colorCubeId && (
+              <div className="glass-panel rounded-xl px-4 py-3 space-y-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-sky-300">ESP 色标上下限调节</span>
+                  <div className="flex items-center gap-1 bg-slate-950 border border-slate-800 rounded-lg p-0.5 text-[10px] font-mono">
+                    <button
+                      onClick={() => handleEspUnitToggle('kcal')}
+                      className={`px-2 py-0.5 rounded-md cursor-pointer ${
+                        espUnit === 'kcal'
+                          ? 'bg-sky-500 text-slate-950 font-bold'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      kcal/mol
+                    </button>
+                    <button
+                      onClick={() => handleEspUnitToggle('au')}
+                      className={`px-2 py-0.5 rounded-md cursor-pointer ${
+                        espUnit === 'au'
+                          ? 'bg-sky-500 text-slate-950 font-bold'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      a.u.
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                  <label className="flex items-center gap-1.5 text-blue-300">
+                    <span>最小值</span>
+                    <input
+                      type="number"
+                      step={espUnit === 'kcal' ? 1 : 0.002}
+                      value={espMinInput}
+                      onChange={(e) => handleEspInputChange('min', e.target.value)}
+                      className="w-24 bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-blue-300"
+                    />
+                  </label>
+                  <span className="text-slate-500">~</span>
+                  <label className="flex items-center gap-1.5 text-rose-300">
+                    <span>最大值</span>
+                    <input
+                      type="number"
+                      step={espUnit === 'kcal' ? 1 : 0.002}
+                      value={espMaxInput}
+                      onChange={(e) => handleEspInputChange('max', e.target.value)}
+                      className="w-24 bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-rose-300"
+                    />
+                  </label>
+                  <span className="text-slate-400 text-[10px]">
+                    {espUnit === 'kcal' ? 'kcal/mol' : 'a.u.'}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
+                  <button
+                    onClick={handleEspAutoRange}
+                    className="px-2.5 py-1 rounded-lg bg-sky-500/20 border border-sky-400/40 text-sky-200 hover:bg-sky-500/30 font-semibold cursor-pointer"
+                  >
+                    自动识别表面极值
+                  </button>
+                  <button
+                    onClick={() => handleEspRangeUpdate(-0.042, 0.028)}
+                    className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 hover:border-sky-400 text-slate-300 cursor-pointer"
+                  >
+                    OPV 标准 (-0.042~+0.028 a.u.)
+                  </button>
+                  <button
+                    onClick={() => handleEspRangeUpdate(-0.04, 0.04)}
+                    className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 hover:border-sky-400 text-slate-300 cursor-pointer"
+                  >
+                    对称 (±0.040 a.u.)
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         }
       />
