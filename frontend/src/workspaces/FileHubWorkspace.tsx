@@ -173,7 +173,7 @@ export const FileHubWorkspace: React.FC<FileHubWorkspaceProps> = ({
             </button>
           </div>
 
-          <div className="mt-3 flex items-center gap-2">
+          <div className="mt-3 flex items-center gap-2 min-w-0">
             <input
               type="text"
               value={manualPath}
@@ -185,7 +185,7 @@ export const FileHubWorkspace: React.FC<FileHubWorkspaceProps> = ({
                 }
               }}
               placeholder="输入本地波函数路径 (如 /path/to/molecule.fchk 或 examples/CH3Cl.fchk)"
-              className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs font-mono text-slate-200 focus:outline-none focus:border-sky-500"
+              className="flex-1 min-w-0 bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs font-mono text-slate-200 focus:outline-none focus:border-sky-500"
             />
             <button
               disabled={loading || !manualPath.trim()}
@@ -193,32 +193,32 @@ export const FileHubWorkspace: React.FC<FileHubWorkspaceProps> = ({
                 const p = manualPath.trim().replace(/^["']|["']$/g, '');
                 if (p) onSelectFile(p);
               }}
-              className="px-3.5 py-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-xs cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              className="shrink-0 px-3.5 py-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-xs cursor-pointer disabled:opacity-50 whitespace-nowrap"
             >
               载入/解析
             </button>
           </div>
 
           {/* Engine Config */}
-          <div className="mt-4 pt-4 border-t border-slate-800/80 space-y-2.5">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-slate-300 flex items-center gap-1.5">
-                <Cpu className="w-3.5 h-3.5 text-cyan-400" /> Multiwfn 3.8 核心配置
+          <div className="mt-4 pt-4 border-t border-slate-800/80 space-y-2.5 min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-slate-300 flex items-center gap-1.5 whitespace-nowrap">
+                <Cpu className="w-3.5 h-3.5 text-cyan-400 shrink-0" /> Multiwfn 3.8 核心配置
               </span>
               <span
-                className={`text-[11px] ${
+                className={`text-[11px] whitespace-nowrap ${
                   health?.multiwfn_found ? 'text-emerald-400' : 'text-amber-400'
                 }`}
               >
                 {health?.multiwfn_found ? '● 可执行文件已连接' : '● 未检测到'}
               </span>
             </div>
-            <div className="flex gap-2">
+            <div className="flex items-center gap-2 min-w-0">
               <input
                 value={mwfnPathInput}
                 onChange={(e) => setMwfnPathInput(e.target.value)}
                 placeholder="Multiwfn.exe 完整路径"
-                className="flex-1 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-200 focus:outline-none focus:border-sky-500"
+                className="flex-1 min-w-0 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-200 focus:outline-none focus:border-sky-500"
               />
               <input
                 type="number"
@@ -226,12 +226,12 @@ export const FileHubWorkspace: React.FC<FileHubWorkspaceProps> = ({
                 max={64}
                 value={threadsInput}
                 onChange={(e) => setThreadsInput(Number(e.target.value))}
-                className="w-16 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs font-mono text-slate-200 text-center"
+                className="w-14 shrink-0 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs font-mono text-slate-200 text-center"
                 title="并发线程数"
               />
               <button
                 onClick={handleSaveSettings}
-                className="px-3 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-400/30 text-xs font-medium flex items-center gap-1 cursor-pointer"
+                className="shrink-0 whitespace-nowrap px-3 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-400/30 text-xs font-medium flex items-center gap-1 cursor-pointer"
               >
                 {savedNotice ? <Check className="w-3.5 h-3.5" /> : <Save className="w-3.5 h-3.5" />}
                 <span>{savedNotice ? '已保存' : '保存'}</span>
@@ -242,33 +242,43 @@ export const FileHubWorkspace: React.FC<FileHubWorkspaceProps> = ({
         }
         right={
           <div className="space-y-4">
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-              <div className="glass-card rounded-xl p-3">
-                <div className="text-[11px] text-slate-400">分子式 / 点群</div>
-                <div className="text-sm font-bold text-sky-300 mt-0.5 whitespace-nowrap">
+            <div className="grid grid-cols-2 xl:grid-cols-4 gap-2.5">
+              <div className="glass-card rounded-xl p-3 min-w-0 overflow-hidden">
+                <div className="text-[11px] text-slate-400 truncate">分子式 / 点群</div>
+                <div
+                  className="text-sm font-bold text-sky-300 mt-0.5 truncate"
+                  title={`${s?.formula || '—'}${s?.point_group ? ` (${s.point_group})` : ''}`}
+                >
                   {s?.formula || '—'}{' '}
                   <span className="text-xs font-mono text-slate-400">
                     {s?.point_group ? `(${s.point_group})` : ''}
                   </span>
                 </div>
               </div>
-              <div className="glass-card rounded-xl p-3">
-                <div className="text-[11px] text-slate-400">总能量 (Hartree)</div>
-                <div className="text-base font-bold font-mono text-emerald-300 mt-0.5 truncate">
+              <div className="glass-card rounded-xl p-3 min-w-0 overflow-hidden">
+                <div className="text-[11px] text-slate-400 truncate">总能量 (Hartree)</div>
+                <div
+                  className="text-base font-bold font-mono text-emerald-300 mt-0.5 truncate"
+                  title={
+                    s?.total_energy_hartree !== undefined && s?.total_energy_hartree !== null
+                      ? s.total_energy_hartree.toFixed(5)
+                      : '—'
+                  }
+                >
                   {s?.total_energy_hartree !== undefined && s?.total_energy_hartree !== null
                     ? s.total_energy_hartree.toFixed(5)
                     : '—'}
                 </div>
               </div>
-              <div className="glass-card rounded-xl p-3">
-                <div className="text-[11px] text-slate-400">基函数 / 电子数</div>
-                <div className="text-base font-bold font-mono text-cyan-300 mt-0.5">
+              <div className="glass-card rounded-xl p-3 min-w-0 overflow-hidden">
+                <div className="text-[11px] text-slate-400 truncate">基函数 / 电子数</div>
+                <div className="text-base font-bold font-mono text-cyan-300 mt-0.5 truncate">
                   {s?.num_basis_functions ?? '—'} / {s?.num_electrons ?? '—'}
                 </div>
               </div>
-              <div className="glass-card rounded-xl p-3">
-                <div className="text-[11px] text-slate-400">HOMO-LUMO Gap</div>
-                <div className="text-base font-bold font-mono text-violet-300 mt-0.5">
+              <div className="glass-card rounded-xl p-3 min-w-0 overflow-hidden">
+                <div className="text-[11px] text-slate-400 truncate">HOMO-LUMO Gap</div>
+                <div className="text-base font-bold font-mono text-violet-300 mt-0.5 truncate">
                   {s?.homo_lumo_gap_ev !== undefined && s?.homo_lumo_gap_ev !== null
                     ? `${s.homo_lumo_gap_ev.toFixed(3)} eV`
                     : '—'}

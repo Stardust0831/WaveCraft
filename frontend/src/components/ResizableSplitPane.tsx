@@ -168,7 +168,7 @@ export const ResizableSplitPane: React.FC<ResizableSplitPaneProps> = ({
       {/* Main Split Container */}
       <div
         ref={containerRef}
-        className={`relative w-full min-w-0 flex flex-col lg:flex-row items-stretch select-none ${
+        className={`relative w-full min-w-0 flex flex-col lg:flex-row gap-4 lg:gap-0 items-stretch select-none ${
           isDragging ? 'select-none pointer-events-none' : ''
         }`}
       >
@@ -179,12 +179,15 @@ export const ResizableSplitPane: React.FC<ResizableSplitPaneProps> = ({
               ? { width: '100%', flex: '1 1 100%' }
               : maximizedPane === 'right'
               ? { display: 'none' }
-              : {
-                  width: `calc(${splitRatio}% - 6px)`,
-                  flex: `0 0 calc(${splitRatio}% - 6px)`,
-                }
+              : ({
+                  '--split-left': `calc(${splitRatio}% - 6px)`,
+                } as React.CSSProperties)
           }
           className={`w-full min-w-0 transition-all ${
+            !maximizedPane
+              ? 'lg:w-[var(--split-left)] lg:basis-[var(--split-left)] lg:grow-0 lg:shrink-0'
+              : ''
+          } ${
             isDragging ? 'transition-none pointer-events-none' : ''
           } ${leftClassName}`}
         >
@@ -220,12 +223,15 @@ export const ResizableSplitPane: React.FC<ResizableSplitPaneProps> = ({
               ? { width: '100%', flex: '1 1 100%' }
               : maximizedPane === 'left'
               ? { display: 'none' }
-              : {
-                  width: `calc(${100 - splitRatio}% - 6px)`,
-                  flex: `0 0 calc(${100 - splitRatio}% - 6px)`,
-                }
+              : ({
+                  '--split-right': `calc(${100 - splitRatio}% - 6px)`,
+                } as React.CSSProperties)
           }
           className={`w-full min-w-0 transition-all ${
+            !maximizedPane
+              ? 'lg:w-[var(--split-right)] lg:basis-[var(--split-right)] lg:grow-0 lg:shrink-0'
+              : ''
+          } ${
             isDragging ? 'transition-none pointer-events-none' : ''
           } ${rightClassName}`}
         >

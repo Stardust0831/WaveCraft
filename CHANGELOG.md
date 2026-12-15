@@ -2,6 +2,11 @@
 
 All notable changes to **WaveCraft** are documented in this file.
 
+## [v4.0.13] - 2026-12-14
+
+- **Responsive Split-Pane & Narrow-Viewport Layout Fix**: Replaced inline `width`/`flex` styles in `ResizableSplitPane` with responsive CSS custom properties (`lg:w-[var(--split-left)]` / `lg:w-[var(--split-right)]`) so panes expand to 100% width with vertical spacing when stacked on `< 1024px` half-screen viewports instead of staying squeezed to 46%.
+- **File Hub Input & KPI Card Overflow Fix**: Added `min-w-0` to flex path inputs and `shrink-0 whitespace-nowrap` to action buttons (`载入/解析`, thread count, `保存`) so controls never overflow card boundaries, and switched the 4 KPI summary cards to `grid-cols-2 xl:grid-cols-4` with `overflow-hidden` and `truncate` to eliminate text overlap.
+
 ## [v4.0.12] - 2026-12-14
 
 - **Linux SSH Bridge Bundling & Resolution (P1-1)**: Resolved `scripts/linux_bridge.py` relative to `wavecraft-app` executable (`exe.parent()/scripts/linux_bridge.py`), `WAVECRAFT_LINUX_BRIDGE`, and workspace paths instead of user CWD, and bundled `scripts/linux_bridge.py` into the PyPI wheel so Remote Linux HPC SSH works from any working directory.
