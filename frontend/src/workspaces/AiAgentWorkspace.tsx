@@ -116,7 +116,7 @@ const DEFAULT_PRESET_MODELS: ModelItem[] = [
 
 export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }) => {
   // OpenAI-compatible LLM configuration (populated by user or backend env vars)
-  const [apiUrl, setApiUrl] = useState('http://127.0.0.1:8045/v1');
+  const [apiUrl, setApiUrl] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [model, setModel] = useState('gemini-3.8-flash');
   const [modelsList, setModelsList] = useState<ModelItem[]>(DEFAULT_PRESET_MODELS);
@@ -560,7 +560,7 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
                 value={apiUrl}
                 onChange={(e) => setApiUrl(e.target.value)}
                 className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 font-mono text-slate-200 text-xs"
-                placeholder="http://127.0.0.1:8045/v1"
+                placeholder="https://api.openai.com/v1 或 http://127.0.0.1:11434/v1"
               />
             </div>
             <div>

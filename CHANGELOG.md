@@ -2,6 +2,18 @@
 
 All notable changes to **WaveCraft** are documented in this file.
 
+## [v4.0.12] - 2026-12-14
+
+- **Linux SSH Bridge Bundling & Resolution (P1-1)**: Resolved `scripts/linux_bridge.py` relative to `wavecraft-app` executable (`exe.parent()/scripts/linux_bridge.py`), `WAVECRAFT_LINUX_BRIDGE`, and workspace paths instead of user CWD, and bundled `scripts/linux_bridge.py` into the PyPI wheel so Remote Linux HPC SSH works from any working directory.
+- **Zero Hardcoded AI Proxy Default (P1-2)**: Removed developer-local `http://127.0.0.1:8045/v1` fallback from both Rust backend and React `AiAgentWorkspace`; unconfigured requests to `/api/agent/models` and `/api/agent/chat` now fail closed with HTTP `400` and clear OpenAI/Ollama configuration guidance.
+- **CLI & Inspection Hardening (P2-1 / P2-2 / P2-3)**:
+  - Added `-h`/`--help` and `-V`/`--version` support to `wavecraft-app` binary (exits `0` without launching HTTP server or browser).
+  - `/api/inspect` now rejects 0-byte and corrupt/non-wavefunction files with HTTP `400` and never records invalid files in `recent_files`.
+  - Tightened `is_allowed_local_host` to enforce exact listening port matching (blocking mismatched local `Host` headers such as `127.0.0.1:9999`).
+- **Platform-Tagged Windows Wheel & UI Polish (P2-4 / P3)**:
+  - Published platform-tagged `py3-none-win_amd64.whl` alongside pure-Python `sdist` so Linux/macOS users no longer download Windows `.exe` binaries.
+  - Added SVG `/favicon.ico` route and `frontend/public/favicon.svg` (zero 404 network errors) and widened TopBar filename pill to prevent truncation of common wavefunction filenames.
+
 ## [v4.0.11] - 2026-12-14
 
 - **QTAIM CPprop Parser Fix**: Switched `parse_critical_points` to line-by-line state parsing for Multiwfn 3.8 `*_CPprop.txt` headers so `ρ(r)`, `∇²ρ(r)`, and `ELF` populate for all critical points (NCP/BCP/RCP/CCP).

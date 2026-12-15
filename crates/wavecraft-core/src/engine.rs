@@ -155,11 +155,8 @@ impl MultiwfnEngine {
             .unwrap_or("")
             .to_lowercase();
         let file_size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-
-        {
-            let mut cfg = self.config.write().await;
-            cfg.add_recent_file(clean_path);
-            let _ = cfg.save();
+        if file_size == 0 {
+            return Err(format!("文件为空 (0 字节)，无法解析: {file_name}"));
         }
 
         let (mut atoms, mut summary, mut orbitals) = quick_inspect_file(path);
@@ -207,6 +204,23 @@ impl MultiwfnEngine {
         }
         if summary.num_atoms.is_none() && !atoms.is_empty() {
             summary.num_atoms = Some(atoms.len());
+        }
+
+        let has_valid_data = !atoms.is_empty()
+            || !orbitals.is_empty()
+            || summary.num_atoms.unwrap_or(0) > 0
+            || summary.num_electrons.is_some()
+            || summary.total_energy_hartree.is_some();
+        if !has_valid_data {
+            return Err(format!(
+                "无法解析有效分子结构或波函数数据: {file_name}（文件可能已损坏、为空或不是受支持的量子化学格式）"
+            ));
+        }
+
+        {
+            let mut cfg = self.config.write().await;
+            cfg.add_recent_file(clean_path);
+            let _ = cfg.save();
         }
 
         let bonds = compute_bonds(&atoms);
@@ -746,5 +760,33 @@ mod tests {
         let cube = engine.get_cached_cube(&cid).await.expect("cube in cache");
         let iso = cube.extract_dual_isosurface(0.05);
         assert!(iso.positive.triangle_count > 100);
+    }
+
+    #[tokio::test]
+    async fn test_inspect_rejects_empty_and_corrupt_files_without_polluting_recent_files() {
+        let tmp = std::env::temp_dir().join(format!("wc_inspect_guard_{}", Uuid::new_v4().simple()));
+        fs::create_dir_all(&tmp).unwrap();
+        let empty_f = tmp.join("empty.fchk");
+        let corrupt_f = tmp.join("corrupt.fchk");
+        fs::write(&empty_f, b"").unwrap();
+        fs::write(&corrupt_f, [0x00u8, 0xFF, 0xFE, 0x01, 0x02, 0xAB, 0xCD]).unwrap();
+
+        let cfg = WaveCraftConfig {
+            multiwfn_path: None,
+            examples_dir: None,
+            work_dir_root: tmp.to_string_lossy().to_string(),
+            recent_files: Vec::new(),
+            ..WaveCraftConfig::default()
+        };
+        let engine = MultiwfnEngine::new(cfg);
+
+        assert!(engine.inspect_molecule(empty_f.to_str().unwrap()).await.is_err());
+        assert!(engine.inspect_molecule(corrupt_f.to_str().unwrap()).await.is_err());
+        assert!(
+            engine.get_config().await.recent_files.is_empty(),
+            "Invalid files must not be recorded in recent_files"
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

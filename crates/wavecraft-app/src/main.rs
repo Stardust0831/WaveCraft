@@ -81,14 +81,36 @@ fn validate_multiwfn_executable(path_str: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn is_allowed_local_host(host_hdr: &str) -> bool {
+fn is_allowed_local_host(host_hdr: &str, port: u16) -> bool {
     let h = host_hdr.trim().to_ascii_lowercase();
-    let host_only = if let Some(rest) = h.strip_prefix('[') {
-        rest.split(']').next().unwrap_or("")
+    let (host_only, port_opt) = if let Some(rest) = h.strip_prefix('[') {
+        let Some((ipv6, tail)) = rest.split_once(']') else {
+            return false;
+        };
+        let p = match tail.strip_prefix(':') {
+            Some(ps) => match ps.parse::<u16>() {
+                Ok(v) => Some(v),
+                Err(_) => return false,
+            },
+            None if tail.is_empty() => None,
+            None => return false,
+        };
+        (ipv6, p)
+    } else if let Some((host, ps)) = h.rsplit_once(':') {
+        match ps.parse::<u16>() {
+            Ok(v) => (host, Some(v)),
+            Err(_) => return false,
+        }
     } else {
-        h.split(':').next().unwrap_or("")
+        (h.as_str(), None)
     };
-    matches!(host_only, "127.0.0.1" | "localhost" | "::1")
+    if !matches!(host_only, "127.0.0.1" | "localhost" | "::1") {
+        return false;
+    }
+    match port_opt {
+        Some(p) => p == port || p == 5173,
+        None => port == 80,
+    }
 }
 
 fn is_allowed_local_origin(origin_hdr: &str, port: u16) -> bool {
@@ -122,7 +144,7 @@ async fn api_security_middleware(
     let Some(host_val) = req.headers().get(header::HOST).and_then(|v| v.to_str().ok()) else {
         return Err(err_resp(StatusCode::FORBIDDEN, "安全拦截: 缺少 Host 请求头"));
     };
-    if !is_allowed_local_host(host_val) {
+    if !is_allowed_local_host(host_val, state.port) {
         return Err(err_resp(
             StatusCode::FORBIDDEN,
             "安全拦截: 非本机回环 Host 请求已被拒绝",
@@ -1847,7 +1869,7 @@ fn resolve_llm_defaults(
     } else {
         env::var("WAVECRAFT_LLM_BASE_URL")
             .or_else(|_| env::var("OPENAI_BASE_URL"))
-            .unwrap_or_else(|_| "http://127.0.0.1:8045/v1".to_string())
+            .unwrap_or_default()
     };
 
     let caller_url = req_url.unwrap_or("").trim();
@@ -1997,6 +2019,13 @@ async fn agent_models_handler(
     let (api_url, api_key, _) =
         resolve_llm_defaults(req.api_url.as_deref(), req.api_key.as_deref(), None);
 
+    if api_url.is_empty() {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "未配置 AI 模型接口地址 (api_url)。请在设置中填写 OpenAI 兼容 API 地址（如 https://api.openai.com/v1 或本地 Ollama http://127.0.0.1:11434/v1），或设置环境变量 WAVECRAFT_LLM_BASE_URL / OPENAI_BASE_URL。",
+        ));
+    }
+
     let endpoint = if api_url.ends_with("/models") {
         api_url.to_string()
     } else {
@@ -2032,8 +2061,36 @@ async fn agent_models_handler(
     }
 }
 
+fn find_linux_bridge_script() -> Result<PathBuf, String> {
+    let mut candidates = Vec::new();
+    if let Ok(env_path) = env::var("WAVECRAFT_LINUX_BRIDGE") {
+        let trimmed = env_path.trim();
+        if !trimmed.is_empty() {
+            candidates.push(PathBuf::from(trimmed));
+        }
+    }
+    if let Ok(exe) = env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("scripts").join("linux_bridge.py"));
+            candidates.push(dir.join("linux_bridge.py"));
+            if let Some(repo_root) = dir.parent().and_then(|p| p.parent()) {
+                candidates.push(repo_root.join("scripts").join("linux_bridge.py"));
+            }
+        }
+    }
+    if let Ok(cwd) = env::current_dir() {
+        candidates.push(cwd.join("scripts").join("linux_bridge.py"));
+    }
+    candidates
+        .into_iter()
+        .find(|p| p.is_file())
+        .ok_or_else(|| {
+            "未找到 scripts/linux_bridge.py 桥接脚本；请重新安装 wavecraft-gui 或设置环境变量 WAVECRAFT_LINUX_BRIDGE".to_string()
+        })
+}
+
 async fn call_linux_bridge(payload: &serde_json::Value) -> Result<serde_json::Value, String> {
-    let py_script = PathBuf::from("scripts").join("linux_bridge.py");
+    let py_script = find_linux_bridge_script()?;
     let payload_bytes = serde_json::to_vec(payload).map_err(|e| e.to_string())?;
 
     let py_bins: &[&str] = if cfg!(windows) {
@@ -2272,6 +2329,13 @@ async fn agent_chat_handler(
         req.api_key.as_deref(),
         req.model.as_deref(),
     );
+
+    if api_url.is_empty() {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "未配置 AI 模型接口地址 (api_url)。请在设置中填写 OpenAI 兼容 API 地址（如 https://api.openai.com/v1 或本地 Ollama http://127.0.0.1:11434/v1），或设置环境变量 WAVECRAFT_LLM_BASE_URL / OPENAI_BASE_URL。",
+        ));
+    }
 
     let mut steps = Vec::new();
 
@@ -2569,15 +2633,46 @@ fn launch_desktop_browser(url: &str) {
     }
 }
 
+const FAVICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#38bdf8"/><stop offset="100%" stop-color="#818cf8"/></linearGradient></defs><rect width="64" height="64" rx="14" fill="#0f172a"/><path d="M12 36c6-16 12-16 18 0s12 16 22-8" fill="none" stroke="url(#g)" stroke-width="5.5" stroke-linecap="round"/><circle cx="21" cy="24" r="4" fill="#38bdf8"/><circle cx="44" cy="40" r="4" fill="#a78bfa"/></svg>"##;
+
+async fn favicon_handler() -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "image/svg+xml"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        FAVICON_SVG,
+    )
+}
+
 #[tokio::main]
 async fn main() {
+    let args: Vec<String> = env::args().collect();
+    if args.iter().any(|a| a == "-V" || a == "--version") {
+        println!("wavecraft-app {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!(
+            "WaveCraft {} - Quantum Chemistry Wavefunction Analysis Workbench\n\n\
+             Usage: wavecraft-app [OPTIONS]\n\n\
+             Options:\n  \
+             --port <PORT>   HTTP server port (default: 18420)\n  \
+             --no-open       Do not auto-open desktop browser window\n  \
+             -V, --version   Print version and exit\n  \
+             -h, --help      Print help and exit",
+            env!("CARGO_PKG_VERSION")
+        );
+        return;
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             env::var("RUST_LOG").unwrap_or_else(|_| "wavecraft_app=info,wavecraft_core=info".into()),
         )
         .init();
 
-    let args: Vec<String> = env::args().collect();
     let no_open = args.iter().any(|a| a == "--no-open");
     let mut port: u16 = 18420;
     for window in args.windows(2) {
@@ -2679,6 +2774,7 @@ async fn main() {
         ));
 
     let mut app = Router::new()
+        .route("/favicon.ico", get(favicon_handler))
         .nest("/api", api_routes)
         .with_state(state);
 
@@ -2719,15 +2815,18 @@ mod tests {
 
     #[test]
     fn test_local_host_and_origin_guards() {
-        assert!(is_allowed_local_host("127.0.0.1:18420"));
-        assert!(is_allowed_local_host("localhost:18420"));
-        assert!(is_allowed_local_host("[::1]:18420"));
-        assert!(is_allowed_local_host("127.0.0.1"));
-        assert!(!is_allowed_local_host("evil-rebind.example.com:18420"));
-        assert!(!is_allowed_local_host(&format!(
-            "{}:18420",
-            IpAddr::from([192, 168, 1, 50])
-        )));
+        assert!(is_allowed_local_host("127.0.0.1:18420", 18420));
+        assert!(is_allowed_local_host("localhost:18420", 18420));
+        assert!(is_allowed_local_host("[::1]:18420", 18420));
+        assert!(is_allowed_local_host("127.0.0.1:5173", 18420));
+        assert!(is_allowed_local_host("127.0.0.1", 80));
+        assert!(!is_allowed_local_host("127.0.0.1:9999", 18420));
+        assert!(!is_allowed_local_host("127.0.0.1", 18420));
+        assert!(!is_allowed_local_host("evil-rebind.example.com:18420", 18420));
+        assert!(!is_allowed_local_host(
+            &format!("{}:18420", IpAddr::from([192, 168, 1, 50])),
+            18420
+        ));
 
         assert!(is_allowed_local_origin("http://127.0.0.1:18420", 18420));
         assert!(is_allowed_local_origin("http://localhost:5173", 18420));
@@ -2803,15 +2902,22 @@ mod tests {
         assert!(build_safe_llm_client("http://invalid.nonexistent.internal/v1/models", 5)
             .await
             .is_err());
-        assert!(build_safe_llm_client("http://127.0.0.1:8045/v1/models", 5)
+        assert!(build_safe_llm_client("http://127.0.0.1:11434/v1/models", 5)
             .await
             .is_ok());
 
-        // 2. Custom api_url must NEVER receive fallback server env API key
+        // 2. Unconfigured default URL must be empty (zero hardcoded developer proxy)
+        env::remove_var("WAVECRAFT_LLM_CONFIG");
+        env::remove_var("WAVECRAFT_LLM_BASE_URL");
+        env::remove_var("OPENAI_BASE_URL");
+        let (empty_url, _, _) = resolve_llm_defaults(None, None, None);
+        assert_eq!(empty_url, "");
+
+        // 3. Custom api_url must NEVER receive fallback server env API key
         let cfg_file = env::temp_dir().join(format!("wc_llm_cfg_{}.json", Uuid::new_v4().simple()));
         fs::write(
             &cfg_file,
-            r#"{"base_url":"http://127.0.0.1:8045/v1","api_key":"server-secret-token"}"#,
+            r#"{"base_url":"http://127.0.0.1:11434/v1","api_key":"server-secret-token"}"#,
         )
         .unwrap();
         env::set_var("WAVECRAFT_LLM_CONFIG", &cfg_file);
