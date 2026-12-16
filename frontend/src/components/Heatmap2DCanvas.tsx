@@ -1,6 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Camera, Download, Maximize2, Minimize2 } from 'lucide-react';
+import { Maximize2, Minimize2 } from 'lucide-react';
 import { Tooltip } from './Tooltip';
+import { ChartStyleToolbar } from './ChartStyleToolbar';
+import { useChartStyle } from '../utils/chartTheme';
+import { exportCanvasFigure, type ExportFigureFormat } from '../utils/figureExport';
 import type { Slice2DData } from '../types/quantum';
 
 export type ColormapName = 'viridis' | 'plasma' | 'inferno' | 'coolwarm' | 'rdbu';
@@ -81,6 +84,7 @@ export const Heatmap2DCanvas: React.FC<Heatmap2DCanvasProps> = ({
     value: number;
   } | null>(null);
   const [isMaximized, setIsMaximized] = useState(false);
+  const { style, updateStyle, applyToAll } = useChartStyle();
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -92,14 +96,10 @@ export const Heatmap2DCanvas: React.FC<Heatmap2DCanvasProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isMaximized]);
 
-  const exportPng = () => {
+  const handleExport = (format: ExportFigureFormat) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const url = canvas.toDataURL('image/png');
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `wavecraft_2d_slice_${colormap}.png`;
-    a.click();
+    exportCanvasFigure(canvas, `wavecraft_2d_slice_${colormap}`, format, style.bgKind === 'transparent');
   };
 
   useEffect(() => {
@@ -118,8 +118,10 @@ export const Heatmap2DCanvas: React.FC<Heatmap2DCanvasProps> = ({
     const plotH = H - padT - padB;
 
     ctx.clearRect(0, 0, W, H);
-    ctx.fillStyle = '#090e17';
-    ctx.fillRect(0, 0, W, H);
+    if (style.bgKind === 'solid') {
+      ctx.fillStyle = style.bgColor;
+      ctx.fillRect(0, 0, W, H);
+    }
 
     // Value range (symmetric if signed or coolwarm/rdbu with negative values)
     let vmin = slice.slice_min;
@@ -194,8 +196,8 @@ export const Heatmap2DCanvas: React.FC<Heatmap2DCanvasProps> = ({
     }
 
     // Plot border
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = style.borderColor;
+    ctx.lineWidth = 1.6;
     ctx.strokeRect(padL, padT, plotW, plotH);
 
     // Projected Atoms (with automatic label stagger when multiple atoms share similar 2D projections)
@@ -231,20 +233,24 @@ export const Heatmap2DCanvas: React.FC<Heatmap2DCanvasProps> = ({
     }
 
     // Axes ticks
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = '11px ui-monospace, monospace';
+    const tickFs = Math.round(12 * style.fontScale);
+    const titleFs = Math.round(13.5 * style.fontScale);
+    ctx.fillStyle = style.textColor;
+    ctx.font = `${style.fontWeight} ${tickFs}px ${style.fontFamily}`;
     ctx.textAlign = 'center';
     for (let i = 0; i <= 4; i++) {
       const f = i / 4;
       const uVal = lerp(uMin, uMax, f);
       const px = padL + f * plotW;
-      ctx.fillText(uVal.toFixed(1), px, padT + plotH + 16);
+      ctx.fillText(uVal.toFixed(1), px, padT + plotH + 17);
     }
-    ctx.fillStyle = '#cbd5e1';
-    ctx.fillText(slice.u_label, padL + plotW / 2, padT + plotH + 34);
+    ctx.font = `${style.fontWeight} ${titleFs}px ${style.fontFamily}`;
+    ctx.fillStyle = style.textColor;
+    ctx.fillText(slice.u_label, padL + plotW / 2, padT + plotH + 36);
 
     ctx.textAlign = 'right';
-    ctx.fillStyle = '#94a3b8';
+    ctx.font = `${style.fontWeight} ${tickFs}px ${style.fontFamily}`;
+    ctx.fillStyle = style.textColor;
     for (let i = 0; i <= 4; i++) {
       const f = i / 4;
       const vVal = lerp(vMin, vMax, f);
@@ -254,23 +260,24 @@ export const Heatmap2DCanvas: React.FC<Heatmap2DCanvasProps> = ({
 
     // Colorbar
     const cbX = padL + plotW + 14;
-    const cbW = 12;
+    const cbW = 14;
     for (let py = 0; py < plotH; py++) {
       const norm = 1 - py / Math.max(1, plotH - 1);
       const [r, g, b] = sampleStops(stops, norm);
       ctx.fillStyle = `rgb(${r},${g},${b})`;
       ctx.fillRect(cbX, padT + py, cbW, 1);
     }
-    ctx.strokeStyle = 'rgba(148,163,184,0.4)';
+    ctx.strokeStyle = style.borderColor;
+    ctx.lineWidth = 1.4;
     ctx.strokeRect(cbX, padT, cbW, plotH);
 
     ctx.textAlign = 'left';
-    ctx.fillStyle = '#cbd5e1';
-    ctx.font = '10px ui-monospace, monospace';
-    ctx.fillText(vmax.toExponential(1), cbX + cbW + 4, padT + 9);
-    ctx.fillText(((vmax + vmin) * 0.5).toExponential(1), cbX + cbW + 4, padT + plotH / 2 + 3);
-    ctx.fillText(vmin.toExponential(1), cbX + cbW + 4, padT + plotH);
-  }, [slice, colormap, showAtoms, showContours, isMaximized]);
+    ctx.fillStyle = style.subTextColor;
+    ctx.font = `${style.fontWeight} ${Math.round(11 * style.fontScale)}px ${style.fontFamily}`;
+    ctx.fillText(vmax.toExponential(1), cbX + cbW + 5, padT + 10);
+    ctx.fillText(((vmax + vmin) * 0.5).toExponential(1), cbX + cbW + 5, padT + plotH / 2 + 4);
+    ctx.fillText(vmin.toExponential(1), cbX + cbW + 5, padT + plotH);
+  }, [slice, colormap, showAtoms, showContours, isMaximized, style]);
 
   const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
@@ -318,14 +325,12 @@ export const Heatmap2DCanvas: React.FC<Heatmap2DCanvasProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5">
-          <Tooltip content="导出当前 2D 实空间切面为高分辨率 PNG 图像" title="导出图像" shortcut="[PNG]">
-            <button
-              onClick={exportPng}
-              className="p-1 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-sky-300 transition cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-            </button>
-          </Tooltip>
+          <ChartStyleToolbar
+            style={style}
+            onChange={updateStyle}
+            onApplyAll={applyToAll}
+            onExport={handleExport}
+          />
 
           <Tooltip
             content={isMaximized ? '退出全屏模式' : '全屏沉浸高分辨率查看 2D 切面图'}
@@ -353,7 +358,18 @@ export const Heatmap2DCanvas: React.FC<Heatmap2DCanvasProps> = ({
           height={isMaximized ? 620 : 460}
           onMouseMove={handleMouseMove}
           onMouseLeave={() => setHoverInfo(null)}
-          className="w-full h-auto rounded-xl border border-slate-800 bg-[#090e17]"
+          style={
+            style.bgKind === 'transparent'
+              ? {
+                  backgroundImage:
+                    'linear-gradient(45deg, rgba(148,163,184,0.22) 25%, transparent 25%), linear-gradient(-45deg, rgba(148,163,184,0.22) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, rgba(148,163,184,0.22) 75%), linear-gradient(-45deg, transparent 75%, rgba(148,163,184,0.22) 75%)',
+                  backgroundSize: '14px 14px',
+                  backgroundPosition: '0 0, 0 7px, 7px -7px, -7px 0px',
+                  backgroundColor: '#f8fafc',
+                }
+              : { backgroundColor: style.bgColor }
+          }
+          className="w-full h-auto rounded-xl border border-slate-300/60"
         />
         {hoverInfo && (
           <div className="mt-2 w-full px-3 py-1.5 rounded-lg bg-slate-900/90 border border-slate-700/80 text-xs font-mono text-slate-200 flex items-center justify-between">

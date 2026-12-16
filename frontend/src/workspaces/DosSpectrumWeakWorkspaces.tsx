@@ -368,6 +368,10 @@ export const WeakInteractionWorkspace: React.FC<{
   const [isovalue, setIsovalue] = useState(0.005);
   const [layoutMode, setLayoutMode] = useState<'side-by-side' | 'stacked' | '3d-focus' | 'scatter-focus'>('side-by-side');
   const [points, setPoints] = useState<NciPoint[]>([]);
+  const [packedXyB64, setPackedXyB64] = useState<string>('');
+  const [rawScatterCount, setRawScatterCount] = useState<number>(0);
+  const [isIntraScatter, setIsIntraScatter] = useState<boolean>(false);
+  const [lastTaskId, setLastTaskId] = useState<string>('');
   const [isosurface, setIsosurface] = useState<DualIsosurfaceResult | null>(null);
   const [isoOpacity, setIsoOpacity] = useState(0.65);
   const [stdout, setStdout] = useState('');
@@ -459,6 +463,10 @@ export const WeakInteractionWorkspace: React.FC<{
         isovalue,
       });
       setPoints(res.scatter_points);
+      setPackedXyB64(res.scatter_packed_b64 || '');
+      setRawScatterCount(res.scatter_raw_count || res.scatter_points.length);
+      setIsIntraScatter(Boolean(res.scatter_is_intra));
+      setLastTaskId(res.task_id || '');
       setIsosurface(res.isosurface || null);
       setStdout(res.stdout);
     } catch (e: any) {
@@ -822,7 +830,14 @@ export const WeakInteractionWorkspace: React.FC<{
             <div className="space-y-4">
               {outputMode !== 'cube' &&
                 (points.length > 0 ? (
-                  <NciScatterChart points={points} method={method} />
+                  <NciScatterChart
+                    points={points}
+                    method={method}
+                    packedXyB64={packedXyB64}
+                    rawCount={rawScatterCount}
+                    isIntra={isIntraScatter}
+                    taskId={lastTaskId}
+                  />
                 ) : (
                   <div className="h-[340px] flex flex-col items-center justify-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-2xl p-6 bg-slate-950/40">
                     <Sparkles className="w-8 h-8 text-slate-600 mb-2" />
@@ -888,7 +903,14 @@ export const WeakInteractionWorkspace: React.FC<{
 
           {outputMode !== 'cube' &&
             (points.length > 0 ? (
-              <NciScatterChart points={points} method={method} />
+              <NciScatterChart
+                points={points}
+                method={method}
+                packedXyB64={packedXyB64}
+                rawCount={rawScatterCount}
+                isIntra={isIntraScatter}
+                taskId={lastTaskId}
+              />
             ) : (
               <div className="h-[280px] flex items-center justify-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-2xl">
                 点击上方「计算弱相互作用」生成交互式散点图
@@ -920,7 +942,14 @@ export const WeakInteractionWorkspace: React.FC<{
             />
           )}
           {outputMode !== 'cube' && points.length > 0 && (
-            <NciScatterChart points={points} method={method} />
+            <NciScatterChart
+              points={points}
+              method={method}
+              packedXyB64={packedXyB64}
+              rawCount={rawScatterCount}
+              isIntra={isIntraScatter}
+              taskId={lastTaskId}
+            />
           )}
         </div>
       )}
@@ -929,7 +958,14 @@ export const WeakInteractionWorkspace: React.FC<{
         <div className="space-y-4">
           {outputMode !== 'cube' &&
             (points.length > 0 ? (
-              <NciScatterChart points={points} method={method} />
+              <NciScatterChart
+                points={points}
+                method={method}
+                packedXyB64={packedXyB64}
+                rawCount={rawScatterCount}
+                isIntra={isIntraScatter}
+                taskId={lastTaskId}
+              />
             ) : (
               <div className="h-[360px] flex items-center justify-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-2xl">
                 点击上方「计算弱相互作用」生成精细散点图

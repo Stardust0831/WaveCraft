@@ -323,6 +323,10 @@ export const api = {
       method: string;
       mode: string;
       scatter_points: NciPoint[];
+      scatter_packed_b64?: string;
+      scatter_packed_count?: number;
+      scatter_raw_count?: number;
+      scatter_is_intra?: boolean;
       cube_id?: string | null;
       color_cube_id?: string | null;
       slice_2d?: Slice2DData | null;
@@ -333,6 +337,32 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(params),
     }),
+
+  fetchWeakInteractionRawScatter: async (
+    taskId: string
+  ): Promise<{ xy: Float32Array; count: number; isIntra: boolean }> => {
+    const token = await ensureSessionToken();
+    const res = await fetch(`${BASE}/weak-interaction/${encodeURIComponent(taskId)}/raw-scatter`, {
+      method: 'GET',
+      headers: token ? { 'X-WaveCraft-Token': token } : {},
+      cache: 'no-store',
+    });
+    if (!res.ok) {
+      let msg = `读取全量原始点失败 (${res.status})`;
+      try {
+        const j = await res.json();
+        if (j?.error) msg = j.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(msg);
+    }
+    const buf = await res.arrayBuffer();
+    const xy = new Float32Array(buf);
+    const count = Number(res.headers.get('x-wavecraft-point-count') || Math.floor(xy.length / 2));
+    const isIntra = res.headers.get('x-wavecraft-is-intra') === '1';
+    return { xy, count, isIntra };
+  },
 
   calculateAim: (file_path: string) =>
     reqJson<{

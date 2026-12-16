@@ -30,6 +30,7 @@ use wavecraft_core::parser::{
     build_dos_curve, build_spectrum_curve, enrich_homo_lumo, parse_aromaticity, parse_bond_orders,
     parse_cdft_fukui, parse_charges, parse_chg_file, parse_critical_points, parse_esp_surface,
     parse_fuzzy_lidi, parse_line_txt, parse_mpp_planarity, parse_multipole, parse_nci_points,
+    parse_nci_points_packed, parse_nci_points_raw_xy,
     parse_orbital_composition, parse_orbitals, parse_spectrum_peaks, parse_thermochemistry,
     quick_inspect_file, WavefunctionSummary,
 };
@@ -1108,12 +1109,51 @@ async fn weak_interaction_handler(
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
+fn encode_base64_f32_le(vals: &[f32]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut bytes = Vec::with_capacity(vals.len() * 4);
+    for &v in vals {
+        bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
     let mut scatter_points = Vec::new();
+    let mut scatter_packed_b64 = String::new();
+    let mut scatter_packed_count = 0usize;
+    let mut scatter_raw_count = 0usize;
+    let mut scatter_is_intra = false;
     for gf in &res.generated_files {
         let lower = gf.to_lowercase();
         if lower.ends_with("output.txt") {
             if let Ok(txt) = fs::read_to_string(gf) {
-                scatter_points = parse_nci_points(&txt, 24000);
+                let packed = parse_nci_points_packed(&txt, 12_000, 120_000);
+                scatter_points = packed.points;
+                scatter_packed_count = packed.packed_xy.len() / 2;
+                scatter_raw_count = packed.raw_count;
+                scatter_is_intra = packed.is_intra;
+                if !packed.packed_xy.is_empty() {
+                    scatter_packed_b64 = encode_base64_f32_le(&packed.packed_xy);
+                }
                 break;
             }
         }
@@ -1138,6 +1178,10 @@ async fn weak_interaction_handler(
         "method": req.method,
         "mode": mode,
         "scatter_points": scatter_points,
+        "scatter_packed_b64": scatter_packed_b64,
+        "scatter_packed_count": scatter_packed_count,
+        "scatter_raw_count": scatter_raw_count,
+        "scatter_is_intra": scatter_is_intra,
         "cube_id": res.cube_id,
         "color_cube_id": res.color_cube_id,
         "slice_2d": slice_2d,
@@ -1145,6 +1189,80 @@ async fn weak_interaction_handler(
         "duration_ms": res.duration_ms,
         "stdout": res.stdout,
     })))
+}
+
+async fn weak_interaction_raw_scatter_handler(
+    State(state): State<AppState>,
+    axum::extract::Path(task_id): axum::extract::Path<String>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
+    if task_id.is_empty()
+        || task_id.len() > 64
+        || !task_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ApiError {
+                error: "无效的任务 ID".to_string(),
+            }),
+        ));
+    }
+    let cfg = state.engine.get_config().await;
+    let output_path = PathBuf::from(&cfg.work_dir_root)
+        .join(format!("run_{task_id}"))
+        .join("output.txt");
+    if !output_path.is_file() {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(ApiError {
+                error: "未找到该任务的原始散点输出文件 (output.txt)".to_string(),
+            }),
+        ));
+    }
+    let (xy_f32, is_intra) = tokio::task::spawn_blocking(move || {
+        let txt = fs::read_to_string(&output_path).map_err(|e| e.to_string())?;
+        Ok::<(Vec<f32>, bool), String>(parse_nci_points_raw_xy(&txt))
+    })
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiError {
+                error: format!("任务线程异常: {e}"),
+            }),
+        )
+    })?
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiError {
+                error: format!("读取原始散点失败: {e}"),
+            }),
+        )
+    })?;
+
+    let point_count = xy_f32.len() / 2;
+    let mut bytes = Vec::with_capacity(xy_f32.len() * 4);
+    for v in xy_f32 {
+        bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    let mut resp_headers = axum::http::HeaderMap::new();
+    resp_headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    if let Ok(v) = HeaderValue::from_str(&point_count.to_string()) {
+        resp_headers.insert(
+            axum::http::header::HeaderName::from_static("x-wavecraft-point-count"),
+            v,
+        );
+    }
+    resp_headers.insert(
+        axum::http::header::HeaderName::from_static("x-wavecraft-is-intra"),
+        HeaderValue::from_static(if is_intra { "1" } else { "0" }),
+    );
+    Ok((resp_headers, bytes))
 }
 
 async fn aim_handler(
@@ -2810,6 +2928,10 @@ async fn main() {
         .route("/dos", post(dos_handler))
         .route("/spectrum", post(spectrum_handler))
         .route("/weak-interaction", post(weak_interaction_handler))
+        .route(
+            "/weak-interaction/{task_id}/raw-scatter",
+            get(weak_interaction_raw_scatter_handler),
+        )
         .route("/aim", post(aim_handler))
         .route("/aromaticity", post(aromaticity_handler))
         .route("/line", post(line_handler))

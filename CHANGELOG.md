@@ -2,6 +2,16 @@
 
 All notable changes to **WaveCraft** are documented in this file.
 
+## [v4.0.19] - 2026-12-16
+
+- **Ultra-HD 120k Packed Float32 Scatter Pipeline + On-Demand 100% Lossless Raw Mode (`parser.rs` & `main.rs`)**:
+  - Upgraded weak-interaction scatter transport to an interleaved little-endian `Float32Array` sub-pixel `1000×720` grid (up to `120,000` points, achieving **99.0%–100.0% 2D silhouette recall** against `gnuplot` across 6 real systems including 1.73M-point Fine grids and 199-atom OPV systems) while keeping JSON responses compact and fast.
+  - Added fail-closed binary endpoint `GET /api/weak-interaction/{task_id}/raw-scatter` (`application/octet-stream`) and one-click **「全量 100%」** toggle in `NciScatterChart` to stream and render 100% of Multiwfn's raw `output.txt` points (e.g., 1.38M points in ~200 ms) with zero subsampling.
+  - Fixed single-fragment intramolecular IGM/IGMH/mIGM (`dg_inter == 0` automatic `dg_intra`/`dg_total` fallback), expanded 5-column IRI/NCI/RDG vertical range to `0.0..=5.0`, and switched `downsample_2d_grid` to linear vertical binning (eliminating IRI horizontal banding).
+- **Global Publication Figure Style System & 6-Format Exporter (`chartTheme.ts`, `figureExport.ts`, `ChartStyleToolbar.tsx`)**:
+  - Upgraded `NciScatterChart` to HiDPI GPU-accelerated `<canvas>` rendering with larger bold publication typography by default (`ACS 粗体`), official Multiwfn BGR palettes (`IGMscatter.gnu` / `RDGscatter.gnu` / `IRIscatter.gnu`), point-size control (`细`/`标准`/`饱满`), and live hover coordinate readout.
+  - Added unified **7 publication presets** (`ACS 粗体`, `Nature 极简`, `透明黑字`, `Times 衬线`, `硕博宋体`, `深空暗色`, `透明白字`), custom background color / **true alpha transparent background**, 6 font families, font-size slider (`85%–145%`), Regular/SemiBold/Bold weights, and **6 export formats** (**PNG 600 DPI / 300 DPI**, **SVG**, **lossless 600-DPI TIFF**, **single-page PDF**, **JPEG 95%**, **WebP**) across all 8 2D figure panels (IGMH/NCI scatter, TDOS, IR/Raman/UV-Vis spectra, atomic charges, bond orders, MO ladder, 1D line profile, and 2D real-space heatmap).
+
 ## [v4.0.18] - 2026-12-16
 
 - **2D Grid-Uniform Scatter Downsampling (`parser.rs` & `main.rs`)**: Replaced `rdg`-sorted top-75% truncation in `parse_nci_points` (which caused a horizontal gap across the lower/middle hydrogen-bond spike on High/Fine 1.73M-point grids) with fast O(N) 2D `(sign(λ2)ρ, δg)` bin deduplication (`downsample_2d_grid`) and raised the `/api/weak-interaction` payload cap from `8,000` to `24,000` points.

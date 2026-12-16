@@ -1,6 +1,14 @@
 import React, { useMemo, useRef, useState, useEffect } from 'react';
-import { Camera, Download, Maximize2, Minimize2, Image as ImageIcon } from 'lucide-react';
+import { Maximize2, Minimize2, Sparkles } from 'lucide-react';
 import { Tooltip } from './Tooltip';
+import { ChartStyleToolbar } from './ChartStyleToolbar';
+import { api } from '../api/client';
+import { isDarkStyle, useChartStyle, type ChartStyleConfig } from '../utils/chartTheme';
+import {
+  exportCanvasFigure,
+  exportSvgFigure,
+  type ExportFigureFormat,
+} from '../utils/figureExport';
 import type {
   BondOrderEntry,
   ChargeEntry,
@@ -11,53 +19,39 @@ import type {
   SpectrumCurve,
 } from '../types/quantum';
 
-function downloadSvg(svgElement: SVGSVGElement | null, filename: string) {
-  if (!svgElement) return;
-  const svgData = new XMLSerializer().serializeToString(svgElement);
-  const blob = new Blob([svgData], { type: 'image/svg+xml;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+const TRANSPARENT_CHECKER_STYLE: React.CSSProperties = {
+  backgroundImage:
+    'linear-gradient(45deg, rgba(148,163,184,0.22) 25%, transparent 25%), linear-gradient(-45deg, rgba(148,163,184,0.22) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, rgba(148,163,184,0.22) 75%), linear-gradient(-45deg, transparent 75%, rgba(148,163,184,0.22) 75%)',
+  backgroundSize: '14px 14px',
+  backgroundPosition: '0 0, 0 7px, 7px -7px, -7px 0px',
+  backgroundColor: '#f8fafc',
+};
+
+function chartContainerCss(style: ChartStyleConfig): React.CSSProperties {
+  if (style.bgKind === 'transparent') {
+    return TRANSPARENT_CHECKER_STYLE;
+  }
+  return { backgroundColor: style.bgColor };
 }
 
-function downloadPng(svgElement: SVGSVGElement | null, filename: string, width = 1200, height = 700) {
-  if (!svgElement) return;
-  const svgData = new XMLSerializer().serializeToString(svgElement);
-  const blob = new Blob([svgData], { type: 'image/svg+xml;charset=utf-8' });
-  const blobUrl = URL.createObjectURL(blob);
-  const canvas = document.createElement('canvas');
-  canvas.width = width * 2;
-  canvas.height = height * 2;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    URL.revokeObjectURL(blobUrl);
-    return;
-  }
-  const img = new Image();
-  img.onload = () => {
-    ctx.fillStyle = '#090e17';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    URL.revokeObjectURL(blobUrl);
-    const url = canvas.toDataURL('image/png');
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  };
-  img.onerror = () => {
-    URL.revokeObjectURL(blobUrl);
-  };
-  img.src = blobUrl;
-}
+/** Injects live publication font/color/grid overrides into any SVG chart for WYSIWYG preview. */
+const SvgThemeScope: React.FC<{ style: ChartStyleConfig; scopeId: string }> = ({ style, scopeId }) => {
+  const dark = isDarkStyle(style);
+  const css = `
+    #${scopeId} text {
+      font-family: ${style.fontFamily} !important;
+      font-weight: ${style.fontWeight} !important;
+      fill: ${style.textColor};
+    }
+    ${
+      !dark
+        ? `#${scopeId} line[stroke="#334155"], #${scopeId} line[stroke="#475569"], #${scopeId} line[stroke="#1e293b"] { stroke: ${style.borderColor}; }
+           #${scopeId} line[stroke-dasharray] { stroke: ${style.showGrid ? style.gridColor : 'transparent'}; }`
+        : `#${scopeId} line[stroke-dasharray] { stroke: ${style.showGrid ? style.gridColor : 'transparent'}; }`
+    }
+  `;
+  return <style>{css}</style>;
+};
 
 // 1. ChargeBarChart: Atom Net Charge Distribution
 export const ChargeBarChart: React.FC<{ charges: ChargeEntry[]; method: string }> = ({
@@ -67,6 +61,7 @@ export const ChargeBarChart: React.FC<{ charges: ChargeEntry[]; method: string }
   if (charges.length === 0) return null;
   const [isMaximized, setIsMaximized] = useState(false);
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const { style, updateStyle, applyToAll } = useChartStyle();
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -108,22 +103,12 @@ export const ChargeBarChart: React.FC<{ charges: ChargeEntry[]; method: string }
         </div>
 
         <div className="flex items-center gap-1.5">
-          <Tooltip content="导出出版级矢量 SVG 格式">
-            <button
-              onClick={() => downloadSvg(svgRef.current, `wavecraft_charges_${method}.svg`)}
-              className="p-1 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-sky-300 transition cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-            </button>
-          </Tooltip>
-          <Tooltip content="导出高保真位图 PNG 格式">
-            <button
-              onClick={() => downloadPng(svgRef.current, `wavecraft_charges_${method}.png`, w, h)}
-              className="p-1 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-sky-300 transition cursor-pointer"
-            >
-              <Camera className="w-3.5 h-3.5" />
-            </button>
-          </Tooltip>
+          <ChartStyleToolbar
+            style={style}
+            onChange={updateStyle}
+            onApplyAll={applyToAll}
+            onExport={(fmt) => exportSvgFigure(svgRef.current, `wavecraft_charges_${method}`, fmt, style, w, h)}
+          />
           <Tooltip content={isMaximized ? '退出全屏 (Esc)' : '全屏放大图表'}>
             <button
               onClick={() => setIsMaximized(!isMaximized)}
@@ -141,10 +126,13 @@ export const ChargeBarChart: React.FC<{ charges: ChargeEntry[]; method: string }
 
       <div className="relative w-full flex items-center justify-center overflow-hidden">
         <svg
+          id="wc-svg-charges"
           ref={svgRef}
           viewBox={`0 0 ${w} ${h}`}
-          className="w-full h-auto rounded-xl bg-[#090e17] border border-slate-800"
+          style={chartContainerCss(style)}
+          className="w-full h-auto rounded-xl border border-slate-300/60"
         >
+          <SvgThemeScope style={style} scopeId="wc-svg-charges" />
           <line x1={padL} y1={zeroY} x2={w - padR} y2={zeroY} stroke="#475569" strokeDasharray="4 3" />
           {[-maxAbs, -maxAbs / 2, 0, maxAbs / 2, maxAbs].map((val, i) => {
             const y = zeroY - (val / maxAbs) * (plotH / 2);
@@ -213,6 +201,7 @@ export const BondOrderBarChart: React.FC<{ bonds: BondOrderEntry[]; method: stri
   if (top.length === 0) return null;
   const [isMaximized, setIsMaximized] = useState(false);
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const { style, updateStyle, applyToAll } = useChartStyle();
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -249,22 +238,12 @@ export const BondOrderBarChart: React.FC<{ bonds: BondOrderEntry[]; method: stri
         </div>
 
         <div className="flex items-center gap-1.5">
-          <Tooltip content="导出矢量 SVG 格式">
-            <button
-              onClick={() => downloadSvg(svgRef.current, `wavecraft_bond_orders_${method}.svg`)}
-              className="p-1 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-sky-300 transition cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-            </button>
-          </Tooltip>
-          <Tooltip content="导出高保真位图 PNG 格式">
-            <button
-              onClick={() => downloadPng(svgRef.current, `wavecraft_bond_orders_${method}.png`, w, h)}
-              className="p-1 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-sky-300 transition cursor-pointer"
-            >
-              <Camera className="w-3.5 h-3.5" />
-            </button>
-          </Tooltip>
+          <ChartStyleToolbar
+            style={style}
+            onChange={updateStyle}
+            onApplyAll={applyToAll}
+            onExport={(fmt) => exportSvgFigure(svgRef.current, `wavecraft_bond_orders_${method}`, fmt, style, w, h)}
+          />
           <Tooltip content={isMaximized ? '退出全屏 (Esc)' : '全屏放大图表'}>
             <button
               onClick={() => setIsMaximized(!isMaximized)}
@@ -282,10 +261,13 @@ export const BondOrderBarChart: React.FC<{ bonds: BondOrderEntry[]; method: stri
 
       <div className="relative w-full flex items-center justify-center overflow-hidden">
         <svg
+          id="wc-svg-bonds"
           ref={svgRef}
           viewBox={`0 0 ${w} ${h}`}
-          className="w-full h-auto rounded-xl bg-[#090e17] border border-slate-800"
+          style={chartContainerCss(style)}
+          className="w-full h-auto rounded-xl border border-slate-300/60"
         >
+          <SvgThemeScope style={style} scopeId="wc-svg-bonds" />
           {top.map((b, i) => {
             const stepY = isMaximized ? 32 : 26;
             const y = padT + i * stepY;
@@ -319,6 +301,7 @@ export const OrbitalLadderChart: React.FC<{
   if (orbitals.length === 0) return null;
   const [isMaximized, setIsMaximized] = useState(false);
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const { style, updateStyle, applyToAll } = useChartStyle();
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -360,22 +343,12 @@ export const OrbitalLadderChart: React.FC<{
         </div>
 
         <div className="flex items-center gap-1.5">
-          <Tooltip content="导出矢量 SVG 格式">
-            <button
-              onClick={() => downloadSvg(svgRef.current, `wavecraft_mo_ladder.svg`)}
-              className="p-1 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-sky-300 transition cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-            </button>
-          </Tooltip>
-          <Tooltip content="导出高保真位图 PNG 格式">
-            <button
-              onClick={() => downloadPng(svgRef.current, `wavecraft_mo_ladder.png`, w, h)}
-              className="p-1 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-sky-300 transition cursor-pointer"
-            >
-              <Camera className="w-3.5 h-3.5" />
-            </button>
-          </Tooltip>
+          <ChartStyleToolbar
+            style={style}
+            onChange={updateStyle}
+            onApplyAll={applyToAll}
+            onExport={(fmt) => exportSvgFigure(svgRef.current, 'wavecraft_mo_ladder', fmt, style, w, h)}
+          />
           <Tooltip content={isMaximized ? '退出全屏 (Esc)' : '全屏放大图表'}>
             <button
               onClick={() => setIsMaximized(!isMaximized)}
@@ -393,10 +366,13 @@ export const OrbitalLadderChart: React.FC<{
 
       <div className="relative w-full flex items-center justify-center overflow-hidden">
         <svg
+          id="wc-svg-mo-ladder"
           ref={svgRef}
           viewBox={`0 0 ${w} ${h}`}
-          className="w-full h-auto rounded-xl bg-[#090e17] border border-slate-800"
+          style={chartContainerCss(style)}
+          className="w-full h-auto rounded-xl border border-slate-300/60"
         >
+          <SvgThemeScope style={style} scopeId="wc-svg-mo-ladder" />
           {windowOrbs.map((orb, rowIdx) => {
             const y = padT + rowIdx * rowStep + 10;
             const isOcc = orb.occupancy > 0.01;
@@ -459,12 +435,10 @@ export const DosChart: React.FC<{ curve: DosCurve }> = ({ curve }) => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isMaximized]);
 
-  const exportSvg = () => {
-    downloadSvg(svgRef.current, `wavecraft_tdos_${curve.broadening}.svg`);
-  };
+  const { style, updateStyle, applyToAll } = useChartStyle();
 
-  const exportPng = () => {
-    downloadPng(svgRef.current, `wavecraft_tdos_${curve.broadening}.png`, w, h);
+  const handleExport = (fmt: ExportFigureFormat) => {
+    exportSvgFigure(svgRef.current, `wavecraft_tdos_${curve.broadening}`, fmt, style, w, h);
   };
 
   const w = isMaximized ? 1100 : 720;
@@ -518,23 +492,12 @@ export const DosChart: React.FC<{ curve: DosCurve }> = ({ curve }) => {
         </div>
 
         <div className="flex items-center gap-1.5">
-          <Tooltip content="导出出版级矢量 SVG 态密度谱图" title="导出图表" shortcut="[SVG]">
-            <button
-              onClick={exportSvg}
-              className="p-1 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-sky-300 transition cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-            </button>
-          </Tooltip>
-
-          <Tooltip content="导出高保真位图 PNG 格式">
-            <button
-              onClick={exportPng}
-              className="p-1 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-sky-300 transition cursor-pointer"
-            >
-              <Camera className="w-3.5 h-3.5" />
-            </button>
-          </Tooltip>
+          <ChartStyleToolbar
+            style={style}
+            onChange={updateStyle}
+            onApplyAll={applyToAll}
+            onExport={handleExport}
+          />
 
           <Tooltip
             content={isMaximized ? "退出全屏模式 (Esc)" : "全屏沉浸高分辨率查看态密度谱图"}
@@ -557,10 +520,13 @@ export const DosChart: React.FC<{ curve: DosCurve }> = ({ curve }) => {
 
       <div className="relative w-full flex items-center justify-center overflow-hidden">
         <svg
+          id="wc-svg-tdos"
           ref={svgRef}
           viewBox={`0 0 ${w} ${h}`}
-          className="w-full h-auto rounded-xl bg-[#090e17] border border-slate-800"
+          style={chartContainerCss(style)}
+          className="w-full h-auto rounded-xl border border-slate-300/60"
         >
+          <SvgThemeScope style={style} scopeId="wc-svg-tdos" />
           <defs>
             <linearGradient id="tdosFill" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.45" />
@@ -636,14 +602,12 @@ export const SpectrumChart: React.FC<{ curve: SpectrumCurve }> = ({ curve }) => 
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isMaximized]);
 
+  const { style, updateStyle, applyToAll } = useChartStyle();
+
   if (!curve || curve.x_values.length === 0) return null;
 
-  const exportSvg = () => {
-    downloadSvg(svgRef.current, `wavecraft_spectrum_${curve.spectrum_type || 'spec'}.svg`);
-  };
-
-  const exportPng = () => {
-    downloadPng(svgRef.current, `wavecraft_spectrum_${curve.spectrum_type || 'spec'}.png`, w, h);
+  const handleExport = (fmt: ExportFigureFormat) => {
+    exportSvgFigure(svgRef.current, `wavecraft_spectrum_${curve.spectrum_type || 'spec'}`, fmt, style, w, h);
   };
 
   const w = isMaximized ? 1100 : 720;
@@ -686,23 +650,12 @@ export const SpectrumChart: React.FC<{ curve: SpectrumCurve }> = ({ curve }) => 
         </div>
 
         <div className="flex items-center gap-1.5">
-          <Tooltip content="导出出版级矢量 SVG 光谱图" title="导出图表" shortcut="[SVG]">
-            <button
-              onClick={exportSvg}
-              className="p-1 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-sky-300 transition cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-            </button>
-          </Tooltip>
-
-          <Tooltip content="导出高保真位图 PNG 格式">
-            <button
-              onClick={exportPng}
-              className="p-1 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-sky-300 transition cursor-pointer"
-            >
-              <Camera className="w-3.5 h-3.5" />
-            </button>
-          </Tooltip>
+          <ChartStyleToolbar
+            style={style}
+            onChange={updateStyle}
+            onApplyAll={applyToAll}
+            onExport={handleExport}
+          />
 
           <Tooltip
             content={isMaximized ? '退出全屏模式 (Esc)' : '全屏沉浸高分辨率查看光谱图与跃迁棒'}
@@ -725,10 +678,13 @@ export const SpectrumChart: React.FC<{ curve: SpectrumCurve }> = ({ curve }) => 
 
       <div className="relative w-full flex items-center justify-center overflow-hidden">
         <svg
+          id="wc-svg-spectrum"
           ref={svgRef}
           viewBox={`0 0 ${w} ${h}`}
-          className="w-full h-auto rounded-xl bg-[#090e17] border border-slate-800"
+          style={chartContainerCss(style)}
+          className="w-full h-auto rounded-xl border border-slate-300/60"
         >
+          <SvgThemeScope style={style} scopeId="wc-svg-spectrum" />
           <defs>
             <linearGradient id="spectFill" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor="#a78bfa" stopOpacity="0.4" />
@@ -800,42 +756,74 @@ export const SpectrumChart: React.FC<{ curve: SpectrumCurve }> = ({ curve }) => 
   );
 };
 
-// Continuous Multiwfn-style BGR color interpolation for 2D scatter:
-// -xBound (Blue) -> 0 (Emerald Green) -> +xBound (Red)
-function bgrScatterColor(val: number, xBound: number): string {
-  const t = Math.max(-1, Math.min(1, val / Math.max(1e-6, xBound)));
-  let r: number;
-  let g: number;
-  let b: number;
-  if (t < 0) {
-    const u = t + 1; // 0 at -xBound (blue), 1 at 0 (green)
-    r = Math.round(28 * (1 - u) + 16 * u);
-    g = Math.round(108 * (1 - u) + 225 * u);
-    b = Math.round(255 * (1 - u) + 96 * u);
-  } else {
-    const u = t; // 0 at 0 (green), 1 at +xBound (red)
-    r = Math.round(16 * (1 - u) + 245 * u);
-    g = Math.round(225 * (1 - u) + 52 * u);
-    b = Math.round(96 * (1 - u) + 64 * u);
-  }
-  return `rgb(${r},${g},${b})`;
+// Official Multiwfn BGR palette presets matching IGMscatter.gnu / RDGscatter.gnu / IRIscatter.gnu
+function bgrPaletteRange(method: string, xBound: number): [number, number, number] {
+  const m = method.toUpperCase();
+  if (m.includes('IGM')) return [-xBound, 0, xBound];
+  if (m.includes('IRI') || m.includes('DORI')) return [-0.04, 0, 0.02];
+  return [-0.035, -0.0075, 0.02]; // NCI / RDG
 }
 
-// 6. NciScatterChart: IGMH/RDG 2D Scatter Chart
-export const NciScatterChart: React.FC<{ points: NciPoint[]; method: string }> = ({
-  points,
-  method,
-}) => {
+function bgrScatterRgb(val: number, cMin: number, cMid: number, cMax: number, darkMode: boolean): [number, number, number] {
+  const blue: [number, number, number] = darkMode ? [28, 108, 255] : [0, 32, 235];
+  const green: [number, number, number] = darkMode ? [16, 224, 96] : [0, 196, 48];
+  const red: [number, number, number] = darkMode ? [245, 52, 64] : [230, 16, 16];
+  if (val <= cMin) return blue;
+  if (val >= cMax) return red;
+  if (val < cMid) {
+    const u = (val - cMin) / Math.max(1e-6, cMid - cMin);
+    return [
+      Math.round(blue[0] * (1 - u) + green[0] * u),
+      Math.round(blue[1] * (1 - u) + green[1] * u),
+      Math.round(blue[2] * (1 - u) + green[2] * u),
+    ];
+  }
+  const u = (val - cMid) / Math.max(1e-6, cMax - cMid);
+  return [
+    Math.round(green[0] * (1 - u) + red[0] * u),
+    Math.round(green[1] * (1 - u) + red[1] * u),
+    Math.round(green[2] * (1 - u) + red[2] * u),
+  ];
+}
+
+function decodePackedXy(b64?: string): Float32Array | null {
+  if (!b64) return null;
+  try {
+    const bin = atob(b64);
+    const len = bin.length;
+    if (len < 8 || len % 8 !== 0) return null;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) bytes[i] = bin.charCodeAt(i);
+    return new Float32Array(bytes.buffer);
+  } catch {
+    return null;
+  }
+}
+
+// 6. NciScatterChart: Publication-Grade HiDPI GPU Canvas IGMH/RDG/IRI 2D Scatter Chart
+export const NciScatterChart: React.FC<{
+  points: NciPoint[];
+  method: string;
+  packedXyB64?: string;
+  rawCount?: number;
+  isIntra?: boolean;
+  taskId?: string;
+}> = ({ points, method, packedXyB64, rawCount, isIntra, taskId }) => {
   const [customMaxY, setCustomMaxY] = useState<number | 'auto'>('auto');
   const [xBound, setXBound] = useState<0.05 | 0.08>(0.05);
+  const [pointSize, setPointSize] = useState<'fine' | 'std' | 'bold'>('std');
   const [isMaximized, setIsMaximized] = useState(false);
-  const svgRef = useRef<SVGSVGElement | null>(null);
+  const [hoverCoord, setHoverCoord] = useState<{ x: number; y: number } | null>(null);
+  const [useFullRaw, setUseFullRaw] = useState(false);
+  const [fullRawXy, setFullRawXy] = useState<Float32Array | null>(null);
+  const [loadingFullRaw, setLoadingFullRaw] = useState(false);
+  const [fullRawError, setFullRawError] = useState<string>('');
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const { style, updateStyle, applyToAll } = useChartStyle();
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isMaximized) {
-        setIsMaximized(false);
-      }
+      if (e.key === 'Escape' && isMaximized) setIsMaximized(false);
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
@@ -845,90 +833,324 @@ export const NciScatterChart: React.FC<{ points: NciPoint[]; method: string }> =
     setCustomMaxY('auto');
   }, [method]);
 
+  // Reset cached full-raw buffer whenever a new calculation finishes
+  useEffect(() => {
+    setUseFullRaw(false);
+    setFullRawXy(null);
+    setFullRawError('');
+  }, [taskId, packedXyB64]);
+
+  const toggleFullRawMode = async () => {
+    if (useFullRaw) {
+      setUseFullRaw(false);
+      return;
+    }
+    if (fullRawXy && fullRawXy.length > 0) {
+      setUseFullRaw(true);
+      return;
+    }
+    if (!taskId) return;
+    setLoadingFullRaw(true);
+    setFullRawError('');
+    try {
+      const res = await api.fetchWeakInteractionRawScatter(taskId);
+      setFullRawXy(res.xy);
+      setUseFullRaw(true);
+    } catch (e: any) {
+      setFullRawError(e?.message || '全量原始点加载失败');
+    } finally {
+      setLoadingFullRaw(false);
+    }
+  };
+
   const isIgm =
     method.toUpperCase().includes('IGM') ||
     points.some((p) => p.dg_intra !== undefined && p.dg_intra !== null);
+  const isIri = method.toUpperCase().includes('IRI');
+  const isIntraIgm =
+    Boolean(isIntra) ||
+    (isIgm &&
+      points.length > 0 &&
+      points.every((p) => p.dg_intra != null && Math.abs(p.rdg - p.dg_intra) < 1e-9));
 
-  const visiblePoints = useMemo(
-    () => points.filter((p) => p.sign_lambda2_rho >= -xBound && p.sign_lambda2_rho <= xBound),
-    [points, xBound]
-  );
+  // Decode ultra-HD Float32Array (up to 120,000 points); fallback cleanly to JSON points
+  const packedXyData = useMemo(() => {
+    const decoded = decodePackedXy(packedXyB64);
+    if (decoded && decoded.length >= 2) return decoded;
+    const arr = new Float32Array(points.length * 2);
+    for (let i = 0; i < points.length; i++) {
+      arr[i * 2] = points[i].sign_lambda2_rho;
+      arr[i * 2 + 1] = points[i].rdg;
+    }
+    return arr;
+  }, [packedXyB64, points]);
 
-  const exportSvg = () => {
-    downloadSvg(svgRef.current, `wavecraft_igmh_scatter_${method}.svg`);
-  };
+  const xyData = useFullRaw && fullRawXy && fullRawXy.length >= 2 ? fullRawXy : packedXyData;
+  const renderedPts = xyData.length / 2;
 
-  const exportPng = () => {
-    downloadPng(svgRef.current, `wavecraft_igmh_scatter_${method}.png`, w, h);
-  };
+  const rawMaxY = useMemo(() => {
+    let m = 0;
+    for (let i = 0; i < xyData.length; i += 2) {
+      const x = xyData[i];
+      const y = xyData[i + 1];
+      if (x >= -xBound && x <= xBound && y > m) m = y;
+    }
+    return m;
+  }, [xyData, xBound]);
 
-  const w = isMaximized ? 1100 : 740;
-  const h = isMaximized ? 560 : 360;
-  const padL = 64;
-  const padR = 76;
-  const padT = 22;
-  const padB = 48;
-  const plotW = w - padL - padR;
-  const plotH = h - padT - padB;
-
-  const minX = -xBound;
-  const maxX = xBound;
-  const rawMaxY = visiblePoints.reduce((acc, p) => (p.rdg > acc ? p.rdg : acc), 0);
   const autoMaxY = isIgm
     ? Math.max(0.02, rawMaxY * 1.15)
+    : isIri
+    ? Math.min(5.0, Math.max(1.0, rawMaxY * 1.05))
     : Math.min(2.0, Math.max(0.5, rawMaxY * 1.05));
   const maxY = customMaxY === 'auto' ? autoMaxY : Math.max(1e-4, customMaxY);
 
-  const xOf = (x: number) => padL + ((x - minX) / (maxX - minX)) * plotW;
-  const yOf = (y: number) => padT + (1 - Math.min(maxY, Math.max(0, y)) / maxY) * plotH;
+  const w = isMaximized ? 1140 : 780;
+  const h = isMaximized ? 640 : 465;
+  const padL = Math.round(78 + (style.fontScale - 1) * 34);
+  const padR = Math.round(98 + (style.fontScale - 1) * 36);
+  const padT = 24;
+  const padB = Math.round(62 + (style.fontScale - 1) * 28);
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+  const minX = -xBound;
+  const maxX = xBound;
+  const yAxisLabel = isIntraIgm
+    ? 'δg_intra (a.u.)'
+    : isIgm
+    ? 'δg_inter (a.u.)'
+    : isIri
+    ? 'IRI (a.u.)'
+    : 'RDG';
 
-  // Sub-pixel 2D deduplication + color-bucketed SVG <path> batching:
-  // preserves 100% of populated (x, y) shapes without stride gaps or DOM lag.
-  const { colorBuckets, renderedCount } = useMemo(() => {
-    const src = visiblePoints.length > 0 ? visiblePoints : points;
-    const cols = isMaximized ? 680 : 460;
-    const rows = isMaximized ? 380 : 250;
-    const seen = new Uint8Array(cols * rows);
-    const numBuckets = 33;
-    const paths: string[][] = Array.from({ length: numBuckets }, () => []);
-    let kept = 0;
+  const drawChartToCanvas = (canvas: HTMLCanvasElement, scale: number) => {
+    canvas.width = Math.round(w * scale);
+    canvas.height = Math.round(h * scale);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
 
-    for (let i = 0; i < src.length; i++) {
-      const p = src[i];
-      if (p.rdg > maxY || p.sign_lambda2_rho < minX || p.sign_lambda2_rho > maxX) continue;
-      const ux = Math.min(0.999999, Math.max(0, (p.sign_lambda2_rho - minX) / (maxX - minX)));
-      const uy = Math.min(0.999999, Math.max(0, p.rdg / maxY));
-      const bx = Math.floor(ux * cols);
-      const by = Math.floor(uy * rows);
-      const cell = by * cols + bx;
-      if (seen[cell]) continue;
-      seen[cell] = 1;
-      kept++;
+    ctx.save();
+    ctx.scale(scale, scale);
 
-      const px = (padL + ux * plotW).toFixed(1);
-      const py = (padT + (1 - uy) * plotH).toFixed(1);
-      const tNorm = (p.sign_lambda2_rho / Math.max(1e-6, xBound) + 1) * 0.5;
-      const bIdx = Math.min(numBuckets - 1, Math.max(0, Math.round(tNorm * (numBuckets - 1))));
-      paths[bIdx].push(`M${px},${py}h0.01`);
+    const dark = isDarkStyle(style);
+    const fg = style.textColor;
+    const muted = style.subTextColor;
+    const borderCol = style.borderColor;
+    const gridCol = style.gridColor;
+    const zeroCol = dark ? 'rgba(148,163,184,0.36)' : 'rgba(15,23,42,0.26)';
+    const fw = style.fontWeight;
+    const ff = style.fontFamily;
+    const tickFs = Math.round(13.5 * style.fontScale * 10) / 10;
+    const titleFs = Math.round(16 * style.fontScale * 10) / 10;
+    const cbFs = Math.round(12.5 * style.fontScale * 10) / 10;
+
+    // Background (clear for true Alpha transparent mode)
+    ctx.clearRect(0, 0, w, h);
+    if (style.bgKind === 'solid') {
+      ctx.fillStyle = style.bgColor;
+      ctx.fillRect(0, 0, w, h);
     }
 
-    const buckets: Array<{ color: string; d: string }> = [];
+    // Optional subtle gridlines inside plot area
+    const xTicks = [-xBound, -xBound * 0.5, 0, xBound * 0.5, xBound];
+    const yTicks = [0, 0.25 * maxY, 0.5 * maxY, 0.75 * maxY, maxY];
+
+    if (style.showGrid) {
+      ctx.lineWidth = 0.85;
+      for (const xt of xTicks) {
+        const px = padL + ((xt - minX) / (maxX - minX)) * plotW;
+        ctx.strokeStyle = xt === 0 ? zeroCol : gridCol;
+        ctx.setLineDash(xt === 0 ? [4, 3] : [2, 3]);
+        ctx.beginPath();
+        ctx.moveTo(px, padT);
+        ctx.lineTo(px, padT + plotH);
+        ctx.stroke();
+      }
+      for (const yt of yTicks) {
+        const py = padT + (1 - yt / maxY) * plotH;
+        ctx.strokeStyle = gridCol;
+        ctx.setLineDash([2, 3]);
+        ctx.beginPath();
+        ctx.moveTo(padL, py);
+        ctx.lineTo(padL + plotW, py);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    }
+
+    // Clip to plot box & render ALL active points (sub-pixel 120k OR lossless 100% raw) via 65 BGR buckets
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(padL, padT, plotW, plotH);
+    ctx.clip();
+
+    const [cMin, cMid, cMax] = bgrPaletteRange(method, xBound);
+    const numBuckets = 65;
+    const bucketColors: string[] = new Array(numBuckets);
+    const buckets: number[][] = Array.from({ length: numBuckets }, () => []);
     for (let b = 0; b < numBuckets; b++) {
-      if (paths[b].length > 0) {
-        const val = (-1 + (2 * b) / (numBuckets - 1)) * xBound;
-        buckets.push({
-          color: bgrScatterColor(val, xBound),
-          d: paths[b].join(''),
-        });
+      const val = cMin + (b / (numBuckets - 1)) * (cMax - cMin);
+      const [r, g, bl] = bgrScatterRgb(val, cMin, cMid, cMax, dark);
+      bucketColors[b] = `rgb(${r},${g},${bl})`;
+    }
+
+    const invX = plotW / (maxX - minX);
+    const invY = plotH / maxY;
+    const baseR = pointSize === 'fine' ? 0.95 : pointSize === 'bold' ? 1.85 : 1.35;
+    const radius = isMaximized ? baseR * 1.2 : baseR;
+    const diam = radius * 2;
+    const fastRectMode = radius <= 1.1 || renderedPts > 200_000;
+
+    for (let i = 0; i < xyData.length; i += 2) {
+      const x = xyData[i];
+      const y = xyData[i + 1];
+      if (x < minX || x > maxX || y < 0 || y > maxY) continue;
+      const px = padL + (x - minX) * invX;
+      const py = padT + plotH - y * invY;
+      const t = Math.max(0, Math.min(1, (x - cMin) / Math.max(1e-6, cMax - cMin)));
+      const bIdx = Math.round(t * (numBuckets - 1));
+      buckets[bIdx].push(px, py);
+    }
+
+    // Draw filled pixel-crisp squares/circles per bucket (fast GPU batching, solid continuous density)
+    for (let b = 0; b < numBuckets; b++) {
+      const arr = buckets[b];
+      if (arr.length === 0) continue;
+      ctx.fillStyle = bucketColors[b];
+      if (fastRectMode) {
+        for (let k = 0; k < arr.length; k += 2) {
+          ctx.fillRect(arr[k] - radius, arr[k + 1] - radius, diam, diam);
+        }
+      } else {
+        ctx.beginPath();
+        for (let k = 0; k < arr.length; k += 2) {
+          const cx = arr[k];
+          const cy = arr[k + 1];
+          ctx.moveTo(cx + radius, cy);
+          ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+        }
+        ctx.fill();
       }
     }
-    return { colorBuckets: buckets, renderedCount: kept };
-  }, [visiblePoints, points, maxY, customMaxY, minX, maxX, xBound, plotW, plotH, padL, padT, isMaximized]);
+    ctx.restore();
 
-  const xTicks = [-xBound, -xBound / 2, 0, xBound / 2, xBound];
-  const yTicks = [0, 0.25 * maxY, 0.5 * maxY, 0.75 * maxY, maxY];
-  const clipId = `nci-clip-${method.replace(/[^a-zA-Z0-9_-]/g, '')}`;
-  const gradId = `nci-bgr-${method.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+    // 4-sided publication frame border + inward tick marks
+    ctx.strokeStyle = borderCol;
+    ctx.lineWidth = 2.0;
+    ctx.strokeRect(padL, padT, plotW, plotH);
+
+    ctx.font = `${fw} ${tickFs}px ${ff}`;
+    ctx.fillStyle = fg;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    for (const xt of xTicks) {
+      const px = padL + ((xt - minX) / (maxX - minX)) * plotW;
+      ctx.beginPath();
+      ctx.moveTo(px, padT + plotH);
+      ctx.lineTo(px, padT + plotH - 7);
+      ctx.moveTo(px, padT);
+      ctx.lineTo(px, padT + 7);
+      ctx.stroke();
+      ctx.fillText(xt === 0 ? '0.00' : xt.toFixed(3).replace(/0$/, ''), px, padT + plotH + 8);
+    }
+
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    for (const yt of yTicks) {
+      const py = padT + (1 - yt / maxY) * plotH;
+      ctx.beginPath();
+      ctx.moveTo(padL, py);
+      ctx.lineTo(padL + 7, py);
+      ctx.moveTo(padL + plotW, py);
+      ctx.lineTo(padL + plotW - 7, py);
+      ctx.stroke();
+      const label = maxY < 0.1 ? yt.toFixed(3) : maxY < 1.0 ? yt.toFixed(2) : yt.toFixed(1);
+      ctx.fillText(label, padL - 9, py);
+    }
+
+    // Axis Titles (larger & bold by default for publication clarity)
+    ctx.font = `${fw} ${titleFs}px ${ff}`;
+    ctx.fillStyle = fg;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText('sign(λ₂)ρ (a.u.)', padL + plotW / 2, h - 8);
+
+    ctx.save();
+    ctx.translate(14, padT + plotH / 2);
+    ctx.rotate(-Math.PI / 2);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillText(yAxisLabel, 0, 0);
+    ctx.restore();
+
+    // Right-hand framed BGR Colorbar (matching gnuplot IGMscatter.gnu / RDGscatter.gnu)
+    const cbX = padL + plotW + 18;
+    const cbW = 16;
+    const grad = ctx.createLinearGradient(0, padT + plotH, 0, padT);
+    const [r0, g0, b0] = bgrScatterRgb(cMin, cMin, cMid, cMax, dark);
+    const [r1, g1, b1] = bgrScatterRgb(cMid, cMin, cMid, cMax, dark);
+    const [r2, g2, b2] = bgrScatterRgb(cMax, cMin, cMid, cMax, dark);
+    const midStop = Math.max(0.05, Math.min(0.95, (cMid - cMin) / Math.max(1e-6, cMax - cMin)));
+    grad.addColorStop(0, `rgb(${r0},${g0},${b0})`);
+    grad.addColorStop(midStop, `rgb(${r1},${g1},${b1})`);
+    grad.addColorStop(1, `rgb(${r2},${g2},${b2})`);
+    ctx.fillStyle = grad;
+    ctx.fillRect(cbX, padT, cbW, plotH);
+    ctx.strokeStyle = borderCol;
+    ctx.lineWidth = 1.6;
+    ctx.strokeRect(cbX, padT, cbW, plotH);
+
+    ctx.font = `${fw} ${cbFs}px ${ff}`;
+    ctx.fillStyle = muted;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    const cbVals = [cMax, (cMax + cMid) / 2, cMid, (cMid + cMin) / 2, cMin];
+    for (const cv of cbVals) {
+      const frac = 1 - (cv - cMin) / Math.max(1e-6, cMax - cMin);
+      const cy = padT + frac * plotH;
+      ctx.beginPath();
+      ctx.moveTo(cbX + cbW, cy);
+      ctx.lineTo(cbX + cbW + 5, cy);
+      ctx.stroke();
+      const txt = cv >= 0 ? `+${cv.toFixed(3)}` : cv.toFixed(3);
+      ctx.fillText(txt, cbX + cbW + 8, Math.min(padT + plotH - 6, Math.max(padT + 7, cy)));
+    }
+
+    ctx.restore();
+  };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const dpr = Math.max(2, window.devicePixelRatio || 2);
+    drawChartToCanvas(canvas, dpr);
+  });
+
+  const handleExport = (format: ExportFigureFormat) => {
+    const scale = format === 'png-600' || format === 'tiff-600' || format === 'pdf' ? 3.5 : 2.0;
+    const off = document.createElement('canvas');
+    drawChartToCanvas(off, scale);
+    const suffix = useFullRaw ? 'fullraw' : 'hd';
+    exportCanvasFigure(
+      off,
+      `wavecraft_${method.toLowerCase()}_scatter_${suffix}`,
+      format,
+      style.bgKind === 'transparent'
+    );
+  };
+
+  const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const mx = ((e.clientX - rect.left) / rect.width) * w;
+    const my = ((e.clientY - rect.top) / rect.height) * h;
+    if (mx >= padL && mx <= padL + plotW && my >= padT && my <= padT + plotH) {
+      const x = minX + ((mx - padL) / plotW) * (maxX - minX);
+      const y = (1 - (my - padT) / plotH) * maxY;
+      setHoverCoord({ x, y });
+    } else {
+      setHoverCoord(null);
+    }
+  };
 
   return (
     <div
@@ -939,16 +1161,58 @@ export const NciScatterChart: React.FC<{ points: NciPoint[]; method: string }> =
       }`}
     >
       <div className="flex items-center justify-between flex-wrap gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <span className="text-xs font-bold text-slate-200">
             {method} 弱相互作用二维散点图
           </span>
           <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 text-sky-300">
-            {points.length} 采样点 · 渲染 {renderedCount} 像素点
+            {useFullRaw
+              ? `全量无损 ${renderedPts.toLocaleString()} / ${(rawCount || renderedPts).toLocaleString()} 点 (100%)`
+              : rawCount && rawCount > renderedPts
+              ? `原始 ${rawCount.toLocaleString()} 点 · 亚像素 ${renderedPts.toLocaleString()} 点`
+              : `GPU 渲染 ${renderedPts.toLocaleString()} 点`}
           </span>
+          {taskId && rawCount && rawCount > packedXyData.length / 2 && (
+            <button
+              type="button"
+              disabled={loadingFullRaw}
+              onClick={toggleFullRawMode}
+              className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded border font-semibold transition cursor-pointer ${
+                useFullRaw
+                  ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/50'
+                  : 'bg-slate-900 text-slate-300 border-slate-700 hover:border-emerald-400/50 hover:text-emerald-200'
+              }`}
+              title="一键直读 Multiwfn output.txt 全部原始网格点（0 降采样，与 gnuplot 100% 完全一致）"
+            >
+              <Sparkles className="w-3 h-3" />
+              <span>{loadingFullRaw ? '加载全量点...' : useFullRaw ? '已启用全量 100%' : '全量 100%'}</span>
+            </button>
+          )}
+          {fullRawError && (
+            <span className="text-[10px] text-rose-400">{fullRawError}</span>
+          )}
+          {hoverCoord && (
+            <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/30 text-emerald-300">
+              sign(λ₂)ρ = {hoverCoord.x.toFixed(4)} · {yAxisLabel.split(' ')[0]} = {hoverCoord.y.toFixed(4)}
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5 flex-wrap">
+          <div className="flex items-center rounded-lg bg-slate-900 border border-slate-800 p-0.5 text-[10px]">
+            {([['fine', '细'], ['std', '标准'], ['bold', '饱满']] as const).map(([k, lbl]) => (
+              <button
+                key={k}
+                onClick={() => setPointSize(k)}
+                className={`px-1.5 py-0.5 rounded cursor-pointer transition ${
+                  pointSize === k ? 'bg-sky-500/25 text-sky-300 font-semibold' : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+
           <div className="flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-lg px-2 py-0.5 text-[10px] font-mono text-slate-300">
             <span className="text-slate-400">Y上限:</span>
             <select
@@ -961,7 +1225,7 @@ export const NciScatterChart: React.FC<{ points: NciPoint[]; method: string }> =
               <option value="auto" className="bg-slate-900">
                 自动 ({autoMaxY.toFixed(isIgm ? 3 : 2)})
               </option>
-              {(isIgm ? [0.05, 0.1, 0.2, 0.4, 0.8] : [0.5, 1.0, 1.5, 2.0]).map((v) => (
+              {(isIgm ? [0.05, 0.08, 0.1, 0.2, 0.4, 0.8] : isIri ? [1.0, 2.0, 3.0, 5.0] : [0.5, 1.0, 1.5, 2.0]).map((v) => (
                 <option key={v} value={String(v)} className="bg-slate-900">
                   {v.toFixed(2)}
                 </option>
@@ -977,26 +1241,15 @@ export const NciScatterChart: React.FC<{ points: NciPoint[]; method: string }> =
             X: ±{xBound.toFixed(2)}
           </button>
 
-          <Tooltip content="导出矢量 SVG 格式">
-            <button
-              onClick={exportSvg}
-              className="p-1 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-sky-300 transition cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-            </button>
-          </Tooltip>
-
-          <Tooltip content="导出高保真位图 PNG 格式">
-            <button
-              onClick={exportPng}
-              className="p-1 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-sky-300 transition cursor-pointer"
-            >
-              <Camera className="w-3.5 h-3.5" />
-            </button>
-          </Tooltip>
+          <ChartStyleToolbar
+            style={style}
+            onChange={updateStyle}
+            onApplyAll={applyToAll}
+            onExport={handleExport}
+          />
 
           <Tooltip
-            content={isMaximized ? "退出全屏模式 (Esc)" : "全屏放大散点图"}
+            content={isMaximized ? '退出全屏模式 (Esc)' : '全屏放大散点图'}
             title="视口模式"
             shortcut="[F]"
           >
@@ -1015,138 +1268,13 @@ export const NciScatterChart: React.FC<{ points: NciPoint[]; method: string }> =
       </div>
 
       <div className="relative w-full flex items-center justify-center overflow-hidden">
-        <svg
-          ref={svgRef}
-          viewBox={`0 0 ${w} ${h}`}
-          className="w-full h-auto rounded-xl bg-[#090e17] border border-slate-800"
-        >
-          <defs>
-            <clipPath id={clipId}>
-              <rect x={padL} y={padT} width={plotW} height={plotH} />
-            </clipPath>
-            <linearGradient id={gradId} x1="0" y1="1" x2="0" y2="0">
-              <stop offset="0%" stopColor={bgrScatterColor(-xBound, xBound)} />
-              <stop offset="50%" stopColor={bgrScatterColor(0, xBound)} />
-              <stop offset="100%" stopColor={bgrScatterColor(xBound, xBound)} />
-            </linearGradient>
-          </defs>
-
-          {/* Subtle Gridlines & Tick Labels */}
-          {xTicks.map((xt) => {
-            const x = xOf(xt);
-            return (
-              <g key={`xt-${xt}`}>
-                <line
-                  x1={x}
-                  y1={padT}
-                  x2={x}
-                  y2={padT + plotH}
-                  stroke={xt === 0 ? '#475569' : '#1e293b'}
-                  strokeDasharray={xt === 0 ? '4 3' : '2 3'}
-                />
-                <text
-                  x={x}
-                  y={padT + plotH + 16}
-                  textAnchor="middle"
-                  fill="#94a3b8"
-                  fontSize="11"
-                  fontFamily="monospace"
-                >
-                  {xt === 0 ? '0.000' : xt.toFixed(3)}
-                </text>
-              </g>
-            );
-          })}
-
-          {yTicks.map((yt) => {
-            const y = yOf(yt);
-            return (
-              <g key={`yt-${yt}`}>
-                <line
-                  x1={padL}
-                  y1={y}
-                  x2={padL + plotW}
-                  y2={y}
-                  stroke={yt === 0 ? '#475569' : '#1e293b'}
-                  strokeDasharray={yt === 0 ? undefined : '2 3'}
-                />
-                <text
-                  x={padL - 8}
-                  y={y + 4}
-                  textAnchor="end"
-                  fill="#94a3b8"
-                  fontSize="11"
-                  fontFamily="monospace"
-                >
-                  {maxY < 0.1 ? yt.toFixed(3) : yt.toFixed(2)}
-                </text>
-              </g>
-            );
-          })}
-
-          {/* Axes border */}
-          <line x1={padL} y1={padT + plotH} x2={padL + plotW} y2={padT + plotH} stroke="#64748b" />
-          <line x1={padL} y1={padT} x2={padL} y2={padT + plotH} stroke="#64748b" />
-
-          {/* Scatter points with continuous Multiwfn BGR colormap */}
-          <g clipPath={`url(#${clipId})`}>
-            {colorBuckets.map((b) => (
-              <path
-                key={b.color}
-                d={b.d}
-                fill="none"
-                stroke={b.color}
-                strokeWidth={isMaximized ? 3.2 : 2.6}
-                strokeLinecap="round"
-                strokeOpacity={0.88}
-              />
-            ))}
-          </g>
-
-          {/* Right-side BGR Colorbar matching gnuplot IGMscatter.gnu */}
-          <g>
-            <rect
-              x={padL + plotW + 14}
-              y={padT}
-              width={12}
-              height={plotH}
-              rx={3}
-              fill={`url(#${gradId})`}
-              stroke="#334155"
-              strokeWidth={0.8}
-            />
-            {[
-              { frac: 0, label: `+${xBound.toFixed(2)}` },
-              { frac: 0.5, label: ' 0.00' },
-              { frac: 1, label: `-${xBound.toFixed(2)}` },
-            ].map((cb) => (
-              <text
-                key={cb.label}
-                x={padL + plotW + 30}
-                y={padT + cb.frac * plotH + (cb.frac === 0 ? 8 : cb.frac === 1 ? -2 : 4)}
-                fill="#94a3b8"
-                fontSize="10"
-                fontFamily="monospace"
-              >
-                {cb.label}
-              </text>
-            ))}
-          </g>
-
-          <text x={padL + plotW / 2} y={h - 8} textAnchor="middle" fill="#cbd5e1" fontSize="12">
-            sign(λ₂)ρ (a.u.)
-          </text>
-          <text
-            x={16}
-            y={padT + plotH / 2}
-            textAnchor="middle"
-            fill="#cbd5e1"
-            fontSize="12"
-            transform={`rotate(-90 16 ${padT + plotH / 2})`}
-          >
-            {isIgm ? 'δg_inter (a.u.)' : 'RDG / 指示函数 (a.u.)'}
-          </text>
-        </svg>
+        <canvas
+          ref={canvasRef}
+          onMouseMove={handleMouseMove}
+          onMouseLeave={() => setHoverCoord(null)}
+          style={{ aspectRatio: `${w} / ${h}`, ...chartContainerCss(style) }}
+          className="w-full h-auto rounded-xl border border-slate-300/80 cursor-crosshair"
+        />
       </div>
     </div>
   );
@@ -1160,6 +1288,7 @@ export const LineProfileChart: React.FC<{
   if (points.length === 0) return null;
   const [isMaximized, setIsMaximized] = useState(false);
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const { style, updateStyle, applyToAll } = useChartStyle();
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -1207,22 +1336,12 @@ export const LineProfileChart: React.FC<{
         </div>
 
         <div className="flex items-center gap-1.5">
-          <Tooltip content="导出矢量 SVG 格式">
-            <button
-              onClick={() => downloadSvg(svgRef.current, `wavecraft_line_profile.svg`)}
-              className="p-1 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-sky-300 transition cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-            </button>
-          </Tooltip>
-          <Tooltip content="导出高保真位图 PNG 格式">
-            <button
-              onClick={() => downloadPng(svgRef.current, `wavecraft_line_profile.png`, w, h)}
-              className="p-1 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-sky-300 transition cursor-pointer"
-            >
-              <Camera className="w-3.5 h-3.5" />
-            </button>
-          </Tooltip>
+          <ChartStyleToolbar
+            style={style}
+            onChange={updateStyle}
+            onApplyAll={applyToAll}
+            onExport={(fmt) => exportSvgFigure(svgRef.current, 'wavecraft_line_profile', fmt, style, w, h)}
+          />
           <Tooltip content={isMaximized ? '退出全屏 (Esc)' : '全屏放大图表'}>
             <button
               onClick={() => setIsMaximized(!isMaximized)}
@@ -1240,10 +1359,13 @@ export const LineProfileChart: React.FC<{
 
       <div className="relative w-full flex items-center justify-center overflow-hidden">
         <svg
+          id="wc-svg-line-profile"
           ref={svgRef}
           viewBox={`0 0 ${w} ${h}`}
-          className="w-full h-auto rounded-xl bg-[#090e17] border border-slate-800"
+          style={chartContainerCss(style)}
+          className="w-full h-auto rounded-xl border border-slate-300/60"
         >
+          <SvgThemeScope style={style} scopeId="wc-svg-line-profile" />
           <path d={linePath} fill="none" stroke="#22d3ee" strokeWidth="2.2" />
           <line x1={padL} y1={padT + plotH} x2={padL + plotW} y2={padT + plotH} stroke="#475569" />
           <line x1={padL} y1={padT} x2={padL} y2={padT + plotH} stroke="#475569" />
