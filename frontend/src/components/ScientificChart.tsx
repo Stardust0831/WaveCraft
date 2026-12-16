@@ -800,6 +800,27 @@ export const SpectrumChart: React.FC<{ curve: SpectrumCurve }> = ({ curve }) => 
   );
 };
 
+// Continuous Multiwfn-style BGR color interpolation for 2D scatter:
+// -xBound (Blue) -> 0 (Emerald Green) -> +xBound (Red)
+function bgrScatterColor(val: number, xBound: number): string {
+  const t = Math.max(-1, Math.min(1, val / Math.max(1e-6, xBound)));
+  let r: number;
+  let g: number;
+  let b: number;
+  if (t < 0) {
+    const u = t + 1; // 0 at -xBound (blue), 1 at 0 (green)
+    r = Math.round(28 * (1 - u) + 16 * u);
+    g = Math.round(108 * (1 - u) + 225 * u);
+    b = Math.round(255 * (1 - u) + 96 * u);
+  } else {
+    const u = t; // 0 at 0 (green), 1 at +xBound (red)
+    r = Math.round(16 * (1 - u) + 245 * u);
+    g = Math.round(225 * (1 - u) + 52 * u);
+    b = Math.round(96 * (1 - u) + 64 * u);
+  }
+  return `rgb(${r},${g},${b})`;
+}
+
 // 6. NciScatterChart: IGMH/RDG 2D Scatter Chart
 export const NciScatterChart: React.FC<{ points: NciPoint[]; method: string }> = ({
   points,
@@ -833,14 +854,6 @@ export const NciScatterChart: React.FC<{ points: NciPoint[]; method: string }> =
     [points, xBound]
   );
 
-  const maxPoints = 3000;
-  const sampledPoints = useMemo(() => {
-    const src = visiblePoints.length > 0 ? visiblePoints : points;
-    if (src.length <= maxPoints) return src;
-    const step = Math.ceil(src.length / maxPoints);
-    return src.filter((_, idx) => idx % step === 0);
-  }, [visiblePoints, points]);
-
   const exportSvg = () => {
     downloadSvg(svgRef.current, `wavecraft_igmh_scatter_${method}.svg`);
   };
@@ -849,11 +862,11 @@ export const NciScatterChart: React.FC<{ points: NciPoint[]; method: string }> =
     downloadPng(svgRef.current, `wavecraft_igmh_scatter_${method}.png`, w, h);
   };
 
-  const w = isMaximized ? 1100 : 720;
+  const w = isMaximized ? 1100 : 740;
   const h = isMaximized ? 560 : 360;
-  const padL = 66;
-  const padR = 24;
-  const padT = 24;
+  const padL = 64;
+  const padR = 76;
+  const padT = 22;
   const padB = 48;
   const plotW = w - padL - padR;
   const plotH = h - padT - padB;
@@ -869,9 +882,53 @@ export const NciScatterChart: React.FC<{ points: NciPoint[]; method: string }> =
   const xOf = (x: number) => padL + ((x - minX) / (maxX - minX)) * plotW;
   const yOf = (y: number) => padT + (1 - Math.min(maxY, Math.max(0, y)) / maxY) * plotH;
 
+  // Sub-pixel 2D deduplication + color-bucketed SVG <path> batching:
+  // preserves 100% of populated (x, y) shapes without stride gaps or DOM lag.
+  const { colorBuckets, renderedCount } = useMemo(() => {
+    const src = visiblePoints.length > 0 ? visiblePoints : points;
+    const cols = isMaximized ? 680 : 460;
+    const rows = isMaximized ? 380 : 250;
+    const seen = new Uint8Array(cols * rows);
+    const numBuckets = 33;
+    const paths: string[][] = Array.from({ length: numBuckets }, () => []);
+    let kept = 0;
+
+    for (let i = 0; i < src.length; i++) {
+      const p = src[i];
+      if (p.rdg > maxY || p.sign_lambda2_rho < minX || p.sign_lambda2_rho > maxX) continue;
+      const ux = Math.min(0.999999, Math.max(0, (p.sign_lambda2_rho - minX) / (maxX - minX)));
+      const uy = Math.min(0.999999, Math.max(0, p.rdg / maxY));
+      const bx = Math.floor(ux * cols);
+      const by = Math.floor(uy * rows);
+      const cell = by * cols + bx;
+      if (seen[cell]) continue;
+      seen[cell] = 1;
+      kept++;
+
+      const px = (padL + ux * plotW).toFixed(1);
+      const py = (padT + (1 - uy) * plotH).toFixed(1);
+      const tNorm = (p.sign_lambda2_rho / Math.max(1e-6, xBound) + 1) * 0.5;
+      const bIdx = Math.min(numBuckets - 1, Math.max(0, Math.round(tNorm * (numBuckets - 1))));
+      paths[bIdx].push(`M${px},${py}h0.01`);
+    }
+
+    const buckets: Array<{ color: string; d: string }> = [];
+    for (let b = 0; b < numBuckets; b++) {
+      if (paths[b].length > 0) {
+        const val = (-1 + (2 * b) / (numBuckets - 1)) * xBound;
+        buckets.push({
+          color: bgrScatterColor(val, xBound),
+          d: paths[b].join(''),
+        });
+      }
+    }
+    return { colorBuckets: buckets, renderedCount: kept };
+  }, [visiblePoints, points, maxY, customMaxY, minX, maxX, xBound, plotW, plotH, padL, padT, isMaximized]);
+
   const xTicks = [-xBound, -xBound / 2, 0, xBound / 2, xBound];
   const yTicks = [0, 0.25 * maxY, 0.5 * maxY, 0.75 * maxY, maxY];
   const clipId = `nci-clip-${method.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+  const gradId = `nci-bgr-${method.replace(/[^a-zA-Z0-9_-]/g, '')}`;
 
   return (
     <div
@@ -887,7 +944,7 @@ export const NciScatterChart: React.FC<{ points: NciPoint[]; method: string }> =
             {method} 弱相互作用二维散点图
           </span>
           <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 text-sky-300">
-            {points.length} 数据点 · 渲染 {sampledPoints.length} 点
+            {points.length} 采样点 · 渲染 {renderedCount} 像素点
           </span>
         </div>
 
@@ -967,6 +1024,11 @@ export const NciScatterChart: React.FC<{ points: NciPoint[]; method: string }> =
             <clipPath id={clipId}>
               <rect x={padL} y={padT} width={plotW} height={plotH} />
             </clipPath>
+            <linearGradient id={gradId} x1="0" y1="1" x2="0" y2="0">
+              <stop offset="0%" stopColor={bgrScatterColor(-xBound, xBound)} />
+              <stop offset="50%" stopColor={bgrScatterColor(0, xBound)} />
+              <stop offset="100%" stopColor={bgrScatterColor(xBound, xBound)} />
+            </linearGradient>
           </defs>
 
           {/* Subtle Gridlines & Tick Labels */}
@@ -1026,25 +1088,49 @@ export const NciScatterChart: React.FC<{ points: NciPoint[]; method: string }> =
           <line x1={padL} y1={padT + plotH} x2={padL + plotW} y2={padT + plotH} stroke="#64748b" />
           <line x1={padL} y1={padT} x2={padL} y2={padT + plotH} stroke="#64748b" />
 
-          {/* Scatter points with BGR colormap (clipped cleanly to plot box) */}
+          {/* Scatter points with continuous Multiwfn BGR colormap */}
           <g clipPath={`url(#${clipId})`}>
-            {sampledPoints.map((p, idx) => {
-              const cx = xOf(p.sign_lambda2_rho);
-              const cy = yOf(p.rdg);
-              let fill = '#10b981'; // Green: vdW
-              if (p.sign_lambda2_rho < -0.012) fill = '#0ea5e9'; // Blue: H-bond
-              else if (p.sign_lambda2_rho > 0.012) fill = '#f43f5e'; // Red: steric
-              return (
-                <circle
-                  key={idx}
-                  cx={cx}
-                  cy={cy}
-                  r={isMaximized ? 2.6 : 1.9}
-                  fill={fill}
-                  fillOpacity={0.78}
-                />
-              );
-            })}
+            {colorBuckets.map((b) => (
+              <path
+                key={b.color}
+                d={b.d}
+                fill="none"
+                stroke={b.color}
+                strokeWidth={isMaximized ? 3.2 : 2.6}
+                strokeLinecap="round"
+                strokeOpacity={0.88}
+              />
+            ))}
+          </g>
+
+          {/* Right-side BGR Colorbar matching gnuplot IGMscatter.gnu */}
+          <g>
+            <rect
+              x={padL + plotW + 14}
+              y={padT}
+              width={12}
+              height={plotH}
+              rx={3}
+              fill={`url(#${gradId})`}
+              stroke="#334155"
+              strokeWidth={0.8}
+            />
+            {[
+              { frac: 0, label: `+${xBound.toFixed(2)}` },
+              { frac: 0.5, label: ' 0.00' },
+              { frac: 1, label: `-${xBound.toFixed(2)}` },
+            ].map((cb) => (
+              <text
+                key={cb.label}
+                x={padL + plotW + 30}
+                y={padT + cb.frac * plotH + (cb.frac === 0 ? 8 : cb.frac === 1 ? -2 : 4)}
+                fill="#94a3b8"
+                fontSize="10"
+                fontFamily="monospace"
+              >
+                {cb.label}
+              </text>
+            ))}
           </g>
 
           <text x={padL + plotW / 2} y={h - 8} textAnchor="middle" fill="#cbd5e1" fontSize="12">

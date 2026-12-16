@@ -1113,7 +1113,7 @@ async fn weak_interaction_handler(
         let lower = gf.to_lowercase();
         if lower.ends_with("output.txt") {
             if let Ok(txt) = fs::read_to_string(gf) {
-                scatter_points = parse_nci_points(&txt, 8000);
+                scatter_points = parse_nci_points(&txt, 24000);
                 break;
             }
         }

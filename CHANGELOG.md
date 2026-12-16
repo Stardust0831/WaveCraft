@@ -2,6 +2,11 @@
 
 All notable changes to **WaveCraft** are documented in this file.
 
+## [v4.0.18] - 2026-12-16
+
+- **2D Grid-Uniform Scatter Downsampling (`parser.rs` & `main.rs`)**: Replaced `rdg`-sorted top-75% truncation in `parse_nci_points` (which caused a horizontal gap across the lower/middle hydrogen-bond spike on High/Fine 1.73M-point grids) with fast O(N) 2D `(sign(λ2)ρ, δg)` bin deduplication (`downsample_2d_grid`) and raised the `/api/weak-interaction` payload cap from `8,000` to `24,000` points.
+- **Pixel-Faithful Continuous BGR Scatter Chart (`ScientificChart.tsx`)**: Removed the frontend `step = Math.ceil(len / 3000)` stride drop in `NciScatterChart`, replaced 3,000 individual `<circle>` nodes with sub-pixel 2D-deduplicated, 33-bucket color-grouped `<path>` rendering, switched from the 3-step `±0.012` cutoff to a smooth Multiwfn/gnuplot-style BGR gradient (`-xBound` Blue → `0` Green → `+xBound` Red), and added a matching right-hand `sign(λ₂)ρ` colorbar.
+
 ## [v4.0.17] - 2026-12-15
 
 - **IGM / mIGM Wavefunction Density Prompt Fix (P1)**: Added `CommandGenerator::path_likely_has_wavefunction` and `weak_interaction_commands_for_wfn` so `IGM` (`10`) and `mIGM` (`-10`) automatically select actual electron-density `sign(λ2)ρ` (`"1"`) when run on wavefunction files (`.fch`/`.fchk`/`.wfn`/`.wfx`/`.mwfn`/`.molden`/`.gbw`/`.chk`), fixing empty scatter plots and missing 3D isosurfaces.

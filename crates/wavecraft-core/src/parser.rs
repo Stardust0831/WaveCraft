@@ -2031,18 +2031,73 @@ pub fn parse_critical_points(
     cps
 }
 
+fn downsample_2d_grid(
+    mut pts: Vec<NciPoint>,
+    max_points: usize,
+    is_igm_format: bool,
+) -> Vec<NciPoint> {
+    if max_points == 0 || pts.len() <= max_points {
+        return pts;
+    }
+
+    let x_min = -0.08_f64;
+    let x_span = 0.16_f64;
+    let y_pivot = if is_igm_format { 0.04_f64 } else { 0.50_f64 };
+
+    let target = max_points as f64;
+    let mut nx = ((target * 8.0).sqrt() * 1.18).round().clamp(40.0, 480.0) as usize;
+    let mut ny = ((target * 8.0).sqrt() * 0.85).round().clamp(30.0, 340.0) as usize;
+
+    for _ in 0..6 {
+        let mut seen = vec![false; nx * ny];
+        let mut out = Vec::with_capacity(max_points.min(pts.len()));
+        for p in &pts {
+            let ux = ((p.sign_lambda2_rho - x_min) / x_span).clamp(0.0, 0.999_999);
+            let y_pos = p.rdg.max(0.0);
+            let uy = (y_pos / (y_pos + y_pivot)).clamp(0.0, 0.999_999);
+            let bx = (ux * nx as f64) as usize;
+            let by = (uy * ny as f64) as usize;
+            let idx = by * nx + bx;
+            if !seen[idx] {
+                seen[idx] = true;
+                out.push(p.clone());
+            }
+        }
+        if out.len() <= max_points {
+            return out;
+        }
+        let scale = ((max_points as f64 / out.len() as f64).sqrt() * 0.94).min(0.88);
+        let next_nx = ((nx as f64 * scale).floor() as usize).max(16);
+        let next_ny = ((ny as f64 * scale).floor() as usize).max(12);
+        if next_nx == nx && next_ny == ny {
+            out.truncate(max_points);
+            return out;
+        }
+        nx = next_nx;
+        ny = next_ny;
+        pts = out;
+    }
+
+    pts.truncate(max_points);
+    pts
+}
+
 pub fn parse_nci_points(content: &str, max_points: usize) -> Vec<NciPoint> {
     let mut pts = Vec::new();
     let mut is_igm_format = false;
     for line in content.lines() {
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() >= 5 {
+        let mut it = line.split_whitespace();
+        let Some(s0) = it.next() else { continue };
+        let Some(s1) = it.next() else { continue };
+        let Some(s2) = it.next() else { continue };
+        let Some(s3) = it.next() else { continue };
+        if let Some(s4) = it.next() {
             if let (Ok(x), Ok(y), Ok(z), Ok(sign_rho), Ok(rdg)) = (
-                parts[0].parse::<f64>(),
-                parts[1].parse::<f64>(),
-                parts[2].parse::<f64>(),
-                parts[3].parse::<f64>(),
-                parts[4].parse::<f64>(),
+                s0.parse::<f64>(),
+                s1.parse::<f64>(),
+                s2.parse::<f64>(),
+                s3.parse::<f64>(),
+                s4.parse::<f64>(),
             ) {
                 if rdg.is_finite() && sign_rho.is_finite() && rdg <= 3.0 {
                     pts.push(NciPoint {
@@ -2056,13 +2111,13 @@ pub fn parse_nci_points(content: &str, max_points: usize) -> Vec<NciPoint> {
                     });
                 }
             }
-        } else if parts.len() == 4 {
+        } else {
             // IGM / IGMH output.txt: dg_inter, dg_intra, dg_total, sign(lambda2)rho
             if let (Ok(dg_inter), Ok(dg_intra), Ok(dg_total), Ok(sign_rho)) = (
-                parts[0].parse::<f64>(),
-                parts[1].parse::<f64>(),
-                parts[2].parse::<f64>(),
-                parts[3].parse::<f64>(),
+                s0.parse::<f64>(),
+                s1.parse::<f64>(),
+                s2.parse::<f64>(),
+                s3.parse::<f64>(),
             ) {
                 is_igm_format = true;
                 if dg_inter.is_finite()
@@ -2085,45 +2140,7 @@ pub fn parse_nci_points(content: &str, max_points: usize) -> Vec<NciPoint> {
     }
 
     if pts.len() > max_points && max_points > 0 {
-        if is_igm_format {
-            // For IGM/IGMH, prioritize strong intermolecular interaction spikes
-            pts.sort_by(|a, b| {
-                b.rdg
-                    .partial_cmp(&a.rdg)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-            let top_count = (max_points * 75) / 100;
-            let mut sampled = Vec::with_capacity(max_points);
-            sampled.extend_from_slice(&pts[..top_count.min(pts.len())]);
-            let rest = &pts[top_count.min(pts.len())..];
-            let remaining = max_points.saturating_sub(sampled.len());
-            if !rest.is_empty() && remaining > 0 {
-                let step = (rest.len() / remaining).max(1);
-                for p in rest.iter().step_by(step).take(remaining) {
-                    sampled.push(p.clone());
-                }
-            }
-            return sampled;
-        } else {
-            // For NCI/RDG, keep low-RDG spikes preferentially
-            pts.sort_by(|a, b| {
-                a.rdg
-                    .partial_cmp(&b.rdg)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-            let low_count = (max_points * 7) / 10;
-            let mut sampled = Vec::with_capacity(max_points);
-            sampled.extend_from_slice(&pts[..low_count.min(pts.len())]);
-            let rest = &pts[low_count.min(pts.len())..];
-            let remaining = max_points.saturating_sub(sampled.len());
-            if !rest.is_empty() && remaining > 0 {
-                let step = (rest.len() / remaining).max(1);
-                for p in rest.iter().step_by(step).take(remaining) {
-                    sampled.push(p.clone());
-                }
-            }
-            return sampled;
-        }
+        return downsample_2d_grid(pts, max_points, is_igm_format);
     }
     pts
 }
@@ -2623,5 +2640,35 @@ mod tests {
         assert!((res.pdi.unwrap() - 0.104762).abs() < 1e-6);
         assert!((res.flu.unwrap() - 0.0).abs() < 1e-6);
         assert!((res.shannon_index.unwrap() - 0.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_parse_nci_points_2d_grid_preserves_mid_band_without_gap() {
+        use std::fmt::Write;
+        let mut txt = String::new();
+        // 80,000 dense baseline points (< 0.002)
+        for i in 0..80_000 {
+            let x = -0.05 + 0.10 * ((i % 400) as f64 / 399.0);
+            let y = 0.00005 + 0.0018 * ((i / 400) as f64 / 200.0);
+            let _ = writeln!(txt, "{y:.6} 0.0 0.0 {x:.6}");
+        }
+        // 25,000 points forming a continuous H-bond spike from y=0.002 to y=0.050
+        for i in 0..25_000 {
+            let frac = i as f64 / 24_999.0;
+            let y = 0.002 + 0.048 * frac;
+            let x = -0.025 + 0.004 * ((i % 25) as f64 / 24.0 - 0.5);
+            let _ = writeln!(txt, "{y:.6} 0.0 0.0 {x:.6}");
+        }
+        let sampled = parse_nci_points(&txt, 24_000);
+        assert!(sampled.len() <= 24_000);
+        assert!(sampled.len() > 1_000);
+        // Crucial regression check: mid-band [0.003, 0.012) must remain densely populated (never decimated into a blank gap)
+        let mid_band = sampled
+            .iter()
+            .filter(|p| p.rdg >= 0.003 && p.rdg < 0.012)
+            .count();
+        let top_band = sampled.iter().filter(|p| p.rdg >= 0.020).count();
+        assert!(mid_band >= 150, "mid_band too sparse ({mid_band}), risk of missing chunk!");
+        assert!(top_band >= 150, "top_band too sparse ({top_band})");
     }
 }
