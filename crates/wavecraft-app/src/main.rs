@@ -2371,6 +2371,34 @@ async fn remote_exec_multiwfn_handler(
     }
 }
 
+async fn remote_hpc_profiles_handler() -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
+    let payload = serde_json::json!({ "action": "hpc_profiles" });
+    match call_linux_bridge(&payload).await {
+        Ok(res) => Ok(Json(res)),
+        Err(e) => Err(err_resp(StatusCode::BAD_REQUEST, e)),
+    }
+}
+
+async fn remote_hpc_probe_handler(
+    Json(mut req): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
+    req["action"] = serde_json::json!("hpc_probe");
+    match call_linux_bridge(&req).await {
+        Ok(res) => Ok(Json(res)),
+        Err(e) => Err(err_resp(StatusCode::BAD_REQUEST, e)),
+    }
+}
+
+async fn remote_hpc_gen_job_handler(
+    Json(mut req): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
+    req["action"] = serde_json::json!("hpc_gen_job");
+    match call_linux_bridge(&req).await {
+        Ok(res) => Ok(Json(res)),
+        Err(e) => Err(err_resp(StatusCode::BAD_REQUEST, e)),
+    }
+}
+
 fn strip_remote_server_secrets(mut val: serde_json::Value) -> serde_json::Value {
     if let Some(servers) = val.get_mut("servers").and_then(|s| s.as_array_mut()) {
         for srv in servers {
@@ -2474,6 +2502,234 @@ async fn custom_templates_save_handler(
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
+fn find_cli_in_path(names: &[&str]) -> Option<PathBuf> {
+    let path_os = env::var_os("PATH")?;
+    for dir in env::split_paths(&path_os) {
+        for name in names {
+            let cand = dir.join(name);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+async fn probe_ollama_local() -> (bool, Vec<String>) {
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(1200))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => return (false, Vec::new()),
+    };
+    match client.get("http://127.0.0.1:11434/api/tags").send().await {
+        Ok(resp) if resp.status().is_success() => {
+            if let Ok(v) = resp.json::<serde_json::Value>().await {
+                let models = v["models"]
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|m| m["name"].as_str().map(|s| s.to_string()))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                return (true, models);
+            }
+            (true, Vec::new())
+        }
+        _ => (false, Vec::new()),
+    }
+}
+
+async fn agent_bridges_handler() -> Json<serde_json::Value> {
+    let gemini_bin = if cfg!(windows) {
+        find_cli_in_path(&["gemini.cmd", "gemini.exe", "gemini"])
+    } else {
+        find_cli_in_path(&["gemini"])
+    };
+    let codex_bin = if cfg!(windows) {
+        find_cli_in_path(&["codex.cmd", "codex.exe", "codex"])
+    } else {
+        find_cli_in_path(&["codex"])
+    };
+    let claude_bin = if cfg!(windows) {
+        find_cli_in_path(&["claude.cmd", "claude.exe", "claude"])
+    } else {
+        find_cli_in_path(&["claude"])
+    };
+    let local_browser_bin = if cfg!(windows) {
+        find_cli_in_path(&["local-browser-mcp.cmd", "local-browser-mcp.exe", "local-browser-mcp"])
+    } else {
+        find_cli_in_path(&["local-browser-mcp"])
+    };
+    let ollama_bin = if cfg!(windows) {
+        find_cli_in_path(&["ollama.exe", "ollama"])
+    } else {
+        find_cli_in_path(&["ollama"])
+    };
+    let (ollama_running, ollama_models) = probe_ollama_local().await;
+
+    Json(serde_json::json!({
+        "ok": true,
+        "recommended_zero_key": if gemini_bin.is_some() {
+            "cli_bridge:gemini"
+        } else if ollama_running && !ollama_models.is_empty() {
+            "ollama_local"
+        } else if codex_bin.is_some() {
+            "cli_bridge:codex"
+        } else {
+            "prompt_handoff"
+        },
+        "providers": [
+            {
+                "id": "prompt_handoff",
+                "mode": "prompt_handoff",
+                "name": "Prompt 接力 (官方 Gemini / 豆包网页)",
+                "available": true,
+                "risk_level": "zero_risk",
+                "description": "本地先跑完 Multiwfn 实测计算并生成科研提示词包，一键复制到官方 Gemini / 豆包网页对话，再粘贴回 WaveCraft 渲染 KaTeX 学术报告。零逆向、绝对零风控。",
+                "setup_hint": "开箱即用，无需任何 API Key"
+            },
+            {
+                "id": "gemini",
+                "mode": "cli_bridge",
+                "name": "Google 官方 Gemini CLI (OAuth 免费额度)",
+                "available": gemini_bin.is_some(),
+                "risk_level": "low_risk",
+                "description": "复用 Google 官方开源 @google/gemini-cli 的 OAuth 登录态，无网页逆向风险。",
+                "setup_hint": "npm install -g @google/gemini-cli && gemini"
+            },
+            {
+                "id": "codex",
+                "mode": "cli_bridge",
+                "name": "OpenAI 官方 Codex CLI",
+                "available": codex_bin.is_some(),
+                "risk_level": "low_risk",
+                "description": "复用本机已登录的官方 Codex CLI (codex exec) 进行科研问答与代码分析。",
+                "setup_hint": "npm install -g @openai/codex && codex login"
+            },
+            {
+                "id": "claude",
+                "mode": "cli_bridge",
+                "name": "Anthropic 官方 Claude Code CLI",
+                "available": claude_bin.is_some(),
+                "risk_level": "low_risk",
+                "description": "复用本机已登录的官方 Claude Code CLI (claude -p)。",
+                "setup_hint": "npm install -g @anthropic-ai/claude-code && claude"
+            },
+            {
+                "id": "local_browser_gemini",
+                "mode": "cli_bridge",
+                "name": "真实浏览器 Gemini 单次桥接 (local-browser-mcp)",
+                "available": local_browser_bin.is_some(),
+                "risk_level": "low_risk",
+                "description": "通过已登录官方账号的真实 Chrome/Edge CDP 通道单次确定性提问，不提取 Cookie。",
+                "setup_hint": "npm install -g local-browser-mcp"
+            },
+            {
+                "id": "ollama_local",
+                "mode": "openai_api",
+                "name": "本地免费模型 Ollama (离线 0 风控)",
+                "available": ollama_running,
+                "installed": ollama_bin.is_some(),
+                "models": ollama_models,
+                "base_url": "http://127.0.0.1:11434/v1",
+                "risk_level": "zero_risk",
+                "description": "纯本地推理，科研数据零外泄、零风控、零费用。",
+                "setup_hint": "ollama serve && ollama pull qwen2.5:7b"
+            }
+        ]
+    }))
+}
+
+async fn run_official_cli_bridge(provider: &str, prompt: &str) -> Result<String, String> {
+    let (bin_names, args): (&[&str], Vec<String>) = match provider {
+        "gemini" => (
+            if cfg!(windows) { &["gemini.cmd", "gemini.exe", "gemini"][..] } else { &["gemini"][..] },
+            vec!["-p".to_string(), prompt.to_string()],
+        ),
+        "codex" => (
+            if cfg!(windows) { &["codex.cmd", "codex.exe", "codex"][..] } else { &["codex"][..] },
+            vec![
+                "exec".to_string(),
+                "--skip-git-repo-check".to_string(),
+                prompt.to_string(),
+            ],
+        ),
+        "claude" => (
+            if cfg!(windows) { &["claude.cmd", "claude.exe", "claude"][..] } else { &["claude"][..] },
+            vec!["-p".to_string(), prompt.to_string()],
+        ),
+        "local_browser_gemini" => (
+            if cfg!(windows) {
+                &["local-browser-mcp.cmd", "local-browser-mcp.exe", "local-browser-mcp"][..]
+            } else {
+                &["local-browser-mcp"][..]
+            },
+            vec!["ask".to_string(), prompt.to_string()],
+        ),
+        other => {
+            return Err(format!(
+                "不支持的 CLI 桥接器 '{other}'（仅允许白名单: gemini / codex / claude / local_browser_gemini）"
+            ));
+        }
+    };
+
+    let bin_path = find_cli_in_path(bin_names).ok_or_else(|| {
+        format!("本机未检测到官方 CLI ({provider})，请先安装并完成官方登录，或切换为「Prompt 接力」模式。")
+    })?;
+
+    let mut cmd = if cfg!(windows)
+        && bin_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
+    {
+        let mut c = tokio::process::Command::new("cmd");
+        c.arg("/C").arg(&bin_path);
+        c
+    } else {
+        tokio::process::Command::new(&bin_path)
+    };
+
+    cmd.args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("启动官方 CLI ({provider}) 失败: {e}"))?;
+
+    let output = tokio::time::timeout(std::time::Duration::from_secs(90), child.wait_with_output())
+        .await
+        .map_err(|_| format!("官方 CLI ({provider}) 响应超时（90s）"))?
+        .map_err(|e| format!("等待官方 CLI ({provider}) 输出失败: {e}"))?;
+
+    let stdout_text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr_text = String::from_utf8_lossy(&output.stderr).trim().to_string();
+
+    if !output.status.success() && stdout_text.is_empty() {
+        return Err(format!(
+            "官方 CLI ({provider}) 执行失败 (exit={:?}): {}",
+            output.status.code(),
+            if stderr_text.is_empty() { "无错误详情，请确认已完成官方登录" } else { &stderr_text }
+        ));
+    }
+    if stdout_text.is_empty() {
+        return Err(format!("官方 CLI ({provider}) 未返回有效文本内容"));
+    }
+    Ok(stdout_text)
+}
+
 #[derive(Deserialize)]
 struct AgentChatReq {
     prompt: String,
@@ -2484,22 +2740,30 @@ struct AgentChatReq {
     reasoning_effort: Option<String>,
     max_tokens: Option<u32>,
     images: Option<Vec<String>>,
+    provider_mode: Option<String>,
+    cli_provider: Option<String>,
 }
 
 async fn agent_chat_handler(
     State(state): State<AppState>,
     Json(req): Json<AgentChatReq>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
+    let mode = req
+        .provider_mode
+        .as_deref()
+        .unwrap_or("openai_api")
+        .trim()
+        .to_ascii_lowercase();
     let (api_url, api_key, model) = resolve_llm_defaults(
         req.api_url.as_deref(),
         req.api_key.as_deref(),
         req.model.as_deref(),
     );
 
-    if api_url.is_empty() {
+    if mode == "openai_api" && api_url.is_empty() {
         return Err(err_resp(
             StatusCode::BAD_REQUEST,
-            "未配置 AI 模型接口地址 (api_url)。请在设置中填写 OpenAI 兼容 API 地址（如 https://api.openai.com/v1 或本地 Ollama http://127.0.0.1:11434/v1），或设置环境变量 WAVECRAFT_LLM_BASE_URL / OPENAI_BASE_URL。",
+            "未配置 AI 模型接口地址 (api_url)。你可以直接切换顶部的「Prompt 接力 (Gemini/豆包 0风控)」「本机官方 CLI 桥接」或「本地 Ollama」模式，无需商业 API Key！",
         ));
     }
 
@@ -2641,6 +2905,62 @@ async fn agent_chat_handler(
         user_msg.push_str(&format!("\n\n{sobko_context}"));
     }
 
+    // Zero-key / low-risk bridge modes: Prompt Handoff & Official CLI Bridge
+    if mode == "prompt_handoff" {
+        let ready_prompt = format!("{system_prompt}\n\n{user_msg}");
+        steps.push(serde_json::json!({
+            "type": "final_answer",
+            "title": "零风控科研提示词包已生成",
+            "detail": "已完成本地 WaveCraft/Multiwfn 实测数据提取，可直接一键复制至官方 Google Gemini 或豆包网页对话，零逆向、零封号风险。"
+        }));
+        let answer_md = format!(
+            "### 零风控科研分析提示词包（已注入本地实测数据）\n\n> 请点击下方 **「一键复制 Prompt」**，打开官方 [Google Gemini](https://gemini.google.com) 或 [豆包](https://www.doubao.com) 粘贴发送；拿到回复后可点 **「粘贴外部 AI 回复」** 回到 WaveCraft 渲染 KaTeX 公式并导出报告。\n\n```markdown\n{}\n```",
+            ready_prompt
+        );
+        return Ok(Json(serde_json::json!({
+            "answer": answer_md,
+            "report_markdown": answer_md,
+            "ready_prompt": ready_prompt,
+            "bridge_mode": "prompt_handoff",
+            "steps": steps,
+            "model_used": "prompt-handoff (Gemini / Doubao Web)"
+        })));
+    }
+
+    if mode == "cli_bridge" {
+        let cli_prov = req
+            .cli_provider
+            .as_deref()
+            .unwrap_or("gemini")
+            .trim()
+            .to_ascii_lowercase();
+        let full_prompt = format!("{system_prompt}\n\n{user_msg}");
+        steps.push(serde_json::json!({
+            "type": "tool_call",
+            "title": format!("调用本机官方 CLI 桥接 ({cli_prov})"),
+            "detail": "通过无 Shell 参数数组调用已官方登录的本地 CLI，无需商业 API Key"
+        }));
+        match run_official_cli_bridge(&cli_prov, &full_prompt).await {
+            Ok(cli_answer) => {
+                steps.push(serde_json::json!({
+                    "type": "final_answer",
+                    "title": format!("官方 CLI ({cli_prov}) 响应完成"),
+                    "detail": "已结合 WaveCraft 本地实测数据生成专业量子化学分析报告。"
+                }));
+                return Ok(Json(serde_json::json!({
+                    "answer": cli_answer,
+                    "report_markdown": cli_answer,
+                    "bridge_mode": format!("cli_bridge:{cli_prov}"),
+                    "steps": steps,
+                    "model_used": format!("cli:{cli_prov}")
+                })));
+            }
+            Err(cli_err) => {
+                return Err(err_resp(StatusCode::BAD_GATEWAY, cli_err));
+            }
+        }
+    }
+
     let user_msg_value = if let Some(imgs) = &req.images {
         if !imgs.is_empty() {
             let mut parts = vec![serde_json::json!({
@@ -2675,7 +2995,9 @@ async fn agent_chat_handler(
     payload_map.insert("temperature".into(), serde_json::json!(0.3));
 
     if let Some(effort) = &req.reasoning_effort {
-        if effort != "none" {
+        let model_lower = model.to_ascii_lowercase();
+        let skip_effort = model_lower == "deepseek-chat" || model_lower == "gpt-4o" || model_lower == "gpt-4o-mini";
+        if effort != "none" && !skip_effort {
             payload_map.insert("reasoning_effort".into(), serde_json::json!(effort));
         }
     }
@@ -2691,7 +3013,7 @@ async fn agent_chat_handler(
         format!("{}/chat/completions", api_url.trim_end_matches('/'))
     };
 
-    let (report_content, reasoning_trace) = match build_safe_llm_client(&endpoint, 60).await {
+    let (report_content, reasoning_trace, upstream_err) = match build_safe_llm_client(&endpoint, 60).await {
         Ok((client, safe_url)) => match client
             .post(safe_url)
             .header("Authorization", format!("Bearer {api_key}"))
@@ -2701,7 +3023,8 @@ async fn agent_chat_handler(
             .await
         {
             Ok(resp) => {
-                if resp.status().is_success() {
+                let status = resp.status();
+                if status.is_success() {
                     if let Ok(json_body) = resp.json::<serde_json::Value>().await {
                         let c = json_body["choices"][0]["message"]["content"]
                             .as_str()
@@ -2711,20 +3034,44 @@ async fn agent_chat_handler(
                             .as_str()
                             .unwrap_or("")
                             .to_string();
-                        (c, r)
+                        let diag = if c.is_empty() && !r.is_empty() {
+                            Some("上游模型已输出思考链但正文为空（通常是 max_tokens 预算被思考过程耗尽，建议调大 max_tokens 或关闭思考强度）".to_string())
+                        } else {
+                            None
+                        };
+                        (c, r, diag)
                     } else {
-                        (String::new(), String::new())
+                        (String::new(), String::new(), Some("上游返回了无法解析的 JSON 响应".to_string()))
                     }
                 } else {
-                    (String::new(), String::new())
+                    let body_snip = resp
+                        .text()
+                        .await
+                        .unwrap_or_default()
+                        .chars()
+                        .take(240)
+                        .collect::<String>();
+                    (
+                        String::new(),
+                        String::new(),
+                        Some(format!("上游 HTTP {status}: {}", body_snip.trim())),
+                    )
                 }
             }
-            Err(_) => (String::new(), String::new()),
+            Err(e) => (String::new(), String::new(), Some(format!("网络请求失败: {e}"))),
         },
         Err(ssrf_err) => {
             return Err(err_resp(StatusCode::BAD_REQUEST, ssrf_err));
         }
     };
+
+    if let Some(ref err_detail) = upstream_err {
+        steps.push(serde_json::json!({
+            "type": "error",
+            "title": "上游大模型接口返回异常（已自动降级为本地实测摘要）",
+            "detail": err_detail
+        }));
+    }
 
     if !reasoning_trace.is_empty() {
         steps.push(serde_json::json!({
@@ -2737,9 +3084,14 @@ async fn agent_chat_handler(
     let final_report = if !report_content.is_empty() {
         report_content
     } else {
+        let diag_line = upstream_err
+            .as_deref()
+            .map(|e| format!("\n- **上游错误诊断**: `{e}`"))
+            .unwrap_or_default();
         format!(
-            "# {} 实测解析摘要\n\n> 提示：未能收到外部大模型 API 的有效响应（请检查 API 地址、模型名称或密钥配置），以下仅如实汇总本地 WaveCraft / Multiwfn 已解析的真实数据，不包含未实测的推断数值。\n\n- **体系摘要**: {}\n{}\n- **建议操作**: 可直接在左侧「3D 结构与轨道」「实空间分析」「原子电荷」「键级分析」「弱相互作用」等工作台触发对应 Multiwfn 计算并导出原始数据。",
+            "# {} 实测解析摘要\n\n> 提示：未能收到外部大模型 API 的有效响应（请检查 API 地址、模型名称或密钥配置），以下仅如实汇总本地 WaveCraft / Multiwfn 已解析的真实数据，不包含未实测的推断数值。{}\n\n- **体系摘要**: {}\n{}\n- **建议操作**: 可直接在左侧「3D 结构与轨道」「实空间分析」「原子电荷」「键级分析」「弱相互作用」等工作台触发对应 Multiwfn 计算并导出原始数据。",
             req.file_path.as_deref().unwrap_or("当前分子体系"),
+            diag_line,
             if mol_summary.is_empty() { "未加载分子文件" } else { &mol_summary },
             if weak_findings.is_empty() {
                 String::new()
@@ -2946,11 +3298,15 @@ async fn main() {
         .route("/sobko/search", post(sobko_search_handler))
         .route("/agent/chat", post(agent_chat_handler))
         .route("/agent/models", post(agent_models_handler))
+        .route("/agent/bridges", get(agent_bridges_handler))
         .route("/remote/test", post(remote_test_handler))
         .route("/remote/files", post(remote_files_handler))
         .route("/remote/fetch", post(remote_fetch_handler))
         .route("/remote/exec-cmd", post(remote_exec_cmd_handler))
         .route("/remote/exec-multiwfn", post(remote_exec_multiwfn_handler))
+        .route("/remote/hpc-profiles", get(remote_hpc_profiles_handler))
+        .route("/remote/hpc-probe", post(remote_hpc_probe_handler))
+        .route("/remote/hpc-gen-job", post(remote_hpc_gen_job_handler))
         .route("/remote/config", get(remote_config_get_handler).post(remote_config_save_handler))
         .route("/menu/custom-templates", get(custom_templates_get_handler).post(custom_templates_save_handler))
         .route("/execute-raw", post(execute_raw_handler))

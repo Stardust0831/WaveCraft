@@ -116,6 +116,24 @@ const DEFAULT_PRESET_MODELS: ModelItem[] = [
 
 export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }) => {
   // OpenAI-compatible LLM configuration (populated by user or backend env vars)
+  const [providerMode, setProviderMode] = useState<'prompt_handoff' | 'cli_bridge' | 'openai_api'>('prompt_handoff');
+  const [cliProvider, setCliProvider] = useState<'gemini' | 'codex' | 'claude' | 'local_browser_gemini'>('codex');
+  const [bridgesInfo, setBridgesInfo] = useState<Array<{
+    id: string;
+    mode: string;
+    name: string;
+    available: boolean;
+    installed?: boolean;
+    models?: string[];
+    base_url?: string;
+    risk_level: string;
+    description: string;
+    setup_hint: string;
+  }>>([]);
+  const [lastReadyPrompt, setLastReadyPrompt] = useState<string>('');
+  const [pasteModalOpen, setPasteModalOpen] = useState(false);
+  const [pastedReply, setPastedReply] = useState('');
+
   const [apiUrl, setApiUrl] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [model, setModel] = useState('gemini-3.8-flash');
@@ -190,6 +208,23 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
   useEffect(() => {
     scrollToBottom();
   }, [messages, running]);
+
+  // Auto-probe zero-key local bridges (Official CLIs, Ollama, Prompt Handoff)
+  useEffect(() => {
+    api.fetchAgentBridges()
+      .then((res) => {
+        if (res?.providers) {
+          setBridgesInfo(res.providers);
+          const readyCli = res.providers.find(
+            (p) => p.mode === 'cli_bridge' && p.available && (p.id === 'gemini' || p.id === 'codex' || p.id === 'claude' || p.id === 'local_browser_gemini')
+          );
+          if (readyCli) {
+            setCliProvider(readyCli.id as 'gemini' | 'codex' | 'claude' | 'local_browser_gemini');
+          }
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   // Handle ESC for fullscreen exit
   useEffect(() => {
@@ -375,7 +410,13 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
         reasoning_effort: reasoningEnabled ? reasoningEffort : 'none',
         max_tokens: maxTokens,
         images: curImages.map((img) => img.dataUrl),
+        provider_mode: providerMode,
+        cli_provider: providerMode === 'cli_bridge' ? cliProvider : undefined,
       });
+
+      if (res.ready_prompt) {
+        setLastReadyPrompt(res.ready_prompt);
+      }
 
       const assistantContent = res.report_markdown || res.answer || '分析完成。';
       // Detect if assistant recommended or executed software commands
@@ -537,6 +578,165 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
           </Tooltip>
         </div>
       </div>
+
+      {/* Zero-Key Low-Risk Bridge Selector Bar */}
+      <div className="glass-panel rounded-2xl p-2.5 flex flex-wrap items-center justify-between gap-2 text-xs border border-emerald-500/20">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] font-semibold text-emerald-300 px-1.5">连接引擎:</span>
+          <button
+            onClick={() => setProviderMode('prompt_handoff')}
+            className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
+              providerMode === 'prompt_handoff'
+                ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
+                : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            🛡️ Prompt 接力 (Gemini / 豆包 · 0风控)
+          </button>
+          <button
+            onClick={() => setProviderMode('cli_bridge')}
+            className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
+              providerMode === 'cli_bridge'
+                ? 'bg-cyan-500/20 border-cyan-400/60 text-cyan-200'
+                : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            ⚡ 官方 CLI 桥接 (免 Key)
+          </button>
+          <button
+            onClick={() => {
+              setProviderMode('openai_api');
+              setApiUrl('http://127.0.0.1:11434/v1');
+              setApiKey('ollama');
+              const ollama = bridgesInfo.find((b) => b.id === 'ollama_local');
+              if (ollama?.models && ollama.models.length > 0) {
+                setModel(ollama.models[0]);
+              }
+            }}
+            className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
+              providerMode === 'openai_api' && apiUrl.includes('11434')
+                ? 'bg-violet-500/20 border-violet-400/60 text-violet-200'
+                : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            🏠 本地 Ollama (离线 0风控)
+          </button>
+          <button
+            onClick={() => {
+              setProviderMode('openai_api');
+              setShowConfig(true);
+            }}
+            className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
+              providerMode === 'openai_api' && !apiUrl.includes('11434')
+                ? 'bg-blue-500/20 border-blue-400/60 text-blue-200'
+                : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            🔑 OpenAI 兼容 API
+          </button>
+        </div>
+
+        {providerMode === 'cli_bridge' && (
+          <div className="flex items-center gap-1.5">
+            <select
+              value={cliProvider}
+              onChange={(e) => setCliProvider(e.target.value as any)}
+              className="bg-slate-900 border border-cyan-500/40 rounded-lg px-2 py-1 text-[11px] text-cyan-200 font-mono"
+            >
+              {(['gemini', 'codex', 'claude', 'local_browser_gemini'] as const).map((id) => {
+                const info = bridgesInfo.find((b) => b.id === id);
+                const statusTag = info?.available ? '✓ 已就绪' : '未安装';
+                return (
+                  <option key={id} value={id}>
+                    {info?.name || id} [{statusTag}]
+                  </option>
+                );
+              })}
+            </select>
+          </div>
+        )}
+
+        {providerMode === 'prompt_handoff' && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {lastReadyPrompt && (
+              <button
+                onClick={() => {
+                  navigator.clipboard.writeText(lastReadyPrompt);
+                  setActionToast('✅ 已复制实测科研 Prompt，可直接粘贴到 Gemini / 豆包网页');
+                  setTimeout(() => setActionToast(null), 3000);
+                }}
+                className="px-2 py-1 rounded-lg bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 text-[11px] font-semibold hover:bg-emerald-500/30 cursor-pointer flex items-center gap-1"
+              >
+                <Copy className="w-3 h-3" />
+                <span>一键复制 Prompt</span>
+              </button>
+            )}
+            <a
+              href="https://gemini.google.com"
+              target="_blank"
+              rel="noreferrer"
+              className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 hover:border-cyan-400/60 text-cyan-300 text-[11px]"
+            >
+              打开 Gemini 网页 ↗
+            </a>
+            <a
+              href="https://www.doubao.com"
+              target="_blank"
+              rel="noreferrer"
+              className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 hover:border-blue-400/60 text-blue-300 text-[11px]"
+            >
+              打开豆包网页 ↗
+            </a>
+            <button
+              onClick={() => setPasteModalOpen(!pasteModalOpen)}
+              className="px-2 py-1 rounded-lg bg-indigo-500/20 border border-indigo-400/50 text-indigo-200 text-[11px] font-semibold hover:bg-indigo-500/30 cursor-pointer"
+            >
+              粘贴外部 AI 回复渲染
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* External AI Reply Paste & KaTeX Render Drawer */}
+      {pasteModalOpen && (
+        <div className="glass-panel rounded-2xl p-3 border border-indigo-500/40 space-y-2">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-semibold text-indigo-200">粘贴官方 Gemini / 豆包回复（自动用 KaTeX + DOMPurify 渲染并支持导出）</span>
+            <button onClick={() => setPasteModalOpen(false)} className="text-slate-400 hover:text-slate-200 cursor-pointer">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <textarea
+            value={pastedReply}
+            onChange={(e) => setPastedReply(e.target.value)}
+            rows={4}
+            placeholder="将 Gemini 或豆包生成的 Markdown / LaTeX 科研分析粘贴到此处..."
+            className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-xs text-slate-200 focus:outline-none focus:border-indigo-500/60"
+          />
+          <div className="flex justify-end gap-2">
+            <button
+              onClick={() => {
+                if (!pastedReply.trim()) return;
+                setMessages((prev) => [
+                  ...prev,
+                  {
+                    id: `bridge-reply-${Date.now()}`,
+                    role: 'assistant',
+                    content: pastedReply.trim(),
+                    steps: [{ type: 'final_answer', title: '外部官方 AI 回复已导入渲染', detail: '已通过 DOMPurify 消毒与 KaTeX 渲染，可直接导出学术报告。' }],
+                    timestamp: new Date().toLocaleTimeString(),
+                  },
+                ]);
+                setPastedReply('');
+                setPasteModalOpen(false);
+              }}
+              className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold cursor-pointer"
+            >
+              导入并渲染报告
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Expandable Model Configuration Panel */}
       {showConfig && (
