@@ -545,7 +545,7 @@ async fn dialog_open_file_handler() -> Result<impl IntoResponse, (StatusCode, Js
 Add-Type -AssemblyName System.Windows.Forms
 $dlg = New-Object System.Windows.Forms.OpenFileDialog
 $dlg.Title = "WaveCraft - 选择量子化学计算与波函数文件 (零拷贝直读)"
-$dlg.Filter = "量子化学文件 (*.fchk;*.fch;*.wfn;*.wfx;*.mwfn;*.molden;*.gbw;*.chk;*.pdb;*.xyz;*.cub;*.cube;*.out;*.log;*.gjf;*.com)|*.fchk;*.fch;*.wfn;*.wfx;*.mwfn;*.molden;*.gbw;*.chk;*.pdb;*.xyz;*.cub;*.cube;*.out;*.log;*.gjf;*.com|全部文件 (*.*)|*.*"
+$dlg.Filter = "量子化学文件 (*.fchk;*.fch;*.wfn;*.wfx;*.mwfn;*.molden;*.gbw;*.json;*.chk;*.pdb;*.xyz;*.cub;*.cube;*.out;*.log;*.gjf;*.com)|*.fchk;*.fch;*.wfn;*.wfx;*.mwfn;*.molden;*.gbw;*.json;*.chk;*.pdb;*.xyz;*.cub;*.cube;*.out;*.log;*.gjf;*.com|全部文件 (*.*)|*.*"
 $dlg.RestoreDirectory = $true
 if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     [Console]::OutputEncoding = [System.Text.Encoding]::UTF8

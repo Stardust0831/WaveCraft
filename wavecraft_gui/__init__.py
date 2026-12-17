@@ -1,4 +1,4 @@
 """WaveCraft v4.0 Python Launcher & Package Entry."""
 
-__version__ = "4.0.20"
+__version__ = "4.0.21"
 __all__ = ["__version__"]

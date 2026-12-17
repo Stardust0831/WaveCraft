@@ -163,10 +163,76 @@ impl MultiwfnEngine {
         let mut raw_output = String::new();
 
         let mut multiwfn_err: Option<String> = None;
+        let mut orca_conv_err: Option<String> = None;
+        let mut effective_path_buf = PathBuf::from(clean_path);
+        let mut effective_ext = extension.clone();
+
+        // Strategy 1 & 2: Auto-convert ORCA .gbw (via multi-version orca_2mkl) or ORCA .json
+        // (via orca_2json -> orca_2mkl) into an isolated ASCII-safe .molden.input so users
+        // don't need manual settings.ini edits and multi-ORCA machines auto-select the right version.
+        if extension == "gbw" {
+            let cfg_snap = self.config.read().await.clone();
+            match convert_orca_gbw_to_molden(
+                path,
+                &cfg_snap.work_dir_root,
+                cfg_snap.multiwfn_path.as_deref(),
+            )
+            .await
+            {
+                Ok(molden_path) => {
+                    effective_path_buf = molden_path;
+                    effective_ext = "molden".to_string();
+                }
+                Err(gbw_e) => {
+                    // Fallback: check if a sibling <stem>.json (from orca_2json) sits next to the .gbw
+                    let sibling_json = path.with_extension("json");
+                    if sibling_json.is_file() && looks_like_orca_json(&sibling_json) {
+                        match convert_orca_json_to_molden(
+                            &sibling_json,
+                            &cfg_snap.work_dir_root,
+                            cfg_snap.multiwfn_path.as_deref(),
+                        )
+                        .await
+                        {
+                            Ok(molden_path) => {
+                                effective_path_buf = molden_path;
+                                effective_ext = "molden".to_string();
+                            }
+                            Err(json_e) => {
+                                orca_conv_err = Some(format!("{gbw_e}; 同目录 .json 中转也失败: {json_e}"));
+                            }
+                        }
+                    } else {
+                        orca_conv_err = Some(gbw_e);
+                    }
+                }
+            }
+        } else if extension == "json" && looks_like_orca_json(path) {
+            let cfg_snap = self.config.read().await.clone();
+            match convert_orca_json_to_molden(
+                path,
+                &cfg_snap.work_dir_root,
+                cfg_snap.multiwfn_path.as_deref(),
+            )
+            .await
+            {
+                Ok(molden_path) => {
+                    effective_path_buf = molden_path;
+                    effective_ext = "molden".to_string();
+                }
+                Err(json_e) => {
+                    return Err(format!(
+                        "无法通过本机 orca_2json + orca_2mkl 解析 ORCA 波函数 JSON ({file_name})。请确认本机已安装 ORCA 并将 orca_2json / orca_2mkl 加入 PATH（或在 Multiwfn settings.ini 配置 orca_2mklpath=）。详情: {json_e}"
+                    ));
+                }
+            }
+        }
+
+        let effective_path_str = effective_path_buf.to_string_lossy().to_string();
 
         // For all supported quantum formats, call Multiwfn to enrich orbitals, properties & geometry
         let is_wfn_binary_or_rich = matches!(
-            extension.as_str(),
+            effective_ext.as_str(),
             "fch"
                 | "fchk"
                 | "wfn"
@@ -187,7 +253,7 @@ impl MultiwfnEngine {
         if is_wfn_binary_or_rich {
             match self
                 .run_multiwfn(
-                    clean_path,
+                    &effective_path_str,
                     &CommandGenerator::wfn_inspect_and_xyz(),
                     &format!("解析波函数: {file_name}"),
                     60,
@@ -235,7 +301,12 @@ impl MultiwfnEngine {
             || summary.total_energy_hartree.is_some();
         if !has_valid_data {
             if extension == "gbw" {
-                let detail = multiwfn_err.unwrap_or_default();
+                let detail = match (orca_conv_err.as_deref(), multiwfn_err.as_deref()) {
+                    (Some(a), Some(b)) if !a.is_empty() && !b.is_empty() => format!("{a} | Multiwfn: {b}"),
+                    (Some(a), _) if !a.is_empty() => a.to_string(),
+                    (_, Some(b)) => b.to_string(),
+                    _ => String::new(),
+                };
                 let sibling_molden = [
                     path.with_extension("molden.input"),
                     path.with_extension("molden"),
@@ -283,7 +354,7 @@ impl MultiwfnEngine {
         let bonds = compute_bonds(&atoms);
 
         Ok(MoleculeInspection {
-            file_path: clean_path.to_string(),
+            file_path: effective_path_str,
             file_name,
             extension,
             file_size,
@@ -606,6 +677,324 @@ fn merge_summary(dst: &mut WavefunctionSummary, src: WavefunctionSummary) {
     }
 }
 
+/// Quickly check whether a `.json` file looks like an ORCA wavefunction JSON produced by `orca_2json`.
+fn looks_like_orca_json(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut f) = fs::File::open(path) else {
+        return false;
+    };
+    let mut buf = vec![0u8; 8192];
+    let n = f.read(&mut buf).unwrap_or(0);
+    if n == 0 {
+        return false;
+    }
+    let head = String::from_utf8_lossy(&buf[..n]);
+    head.contains("\"Molecule\"")
+        && (head.contains("\"MolecularOrbitals\"")
+            || head.contains("\"Atoms\"")
+            || head.contains("\"CoordinateUnits\""))
+}
+
+/// Extract `orca_2mklpath=` from Multiwfn's `settings.ini` if present.
+fn read_orca_2mkl_from_settings_ini(multiwfn_path: Option<&str>) -> Option<PathBuf> {
+    let mwfn = multiwfn_path?;
+    let ini = Path::new(mwfn).parent()?.join("settings.ini");
+    let content = fs::read_to_string(ini).ok()?;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("orca_2mklpath=") {
+            let raw_val = &trimmed[trimmed.len() - rest.len()..];
+            let val = raw_val
+                .split("//")
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'');
+            if !val.is_empty() {
+                let p = PathBuf::from(val);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Discover all locally installed ORCA utility binaries (`orca_2mkl` or `orca_2json`) across
+/// Multiwfn's `settings.ini` (+ sibling ORCA version folders), `ORCA_HOME`/`ORCA_DIR`, `PATH`,
+/// and standard system roots — zero personal hardcoded paths.
+pub(crate) fn discover_orca_tool_candidates(
+    tool_stem: &str,
+    multiwfn_path: Option<&str>,
+) -> Vec<PathBuf> {
+    let exe_name = if cfg!(windows) {
+        format!("{tool_stem}.exe")
+    } else {
+        tool_stem.to_string()
+    };
+    let mut found: Vec<PathBuf> = Vec::new();
+    let mut seen: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+
+    fn push_if_file(
+        cand: PathBuf,
+        found: &mut Vec<PathBuf>,
+        seen: &mut std::collections::HashSet<PathBuf>,
+    ) {
+        if cand.is_file() {
+            let key = fs::canonicalize(&cand).unwrap_or_else(|_| cand.clone());
+            if seen.insert(key) {
+                found.push(cand);
+            }
+        }
+    }
+
+    fn scan_orca_parent(
+        orca_dir: &Path,
+        exe_name: &str,
+        found: &mut Vec<PathBuf>,
+        seen: &mut std::collections::HashSet<PathBuf>,
+    ) {
+        if let Some(parent) = orca_dir.parent() {
+            if let Ok(rd) = fs::read_dir(parent) {
+                for entry in rd.flatten() {
+                    let p = entry.path();
+                    if p.is_dir() {
+                        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                        if name.contains("orca") {
+                            push_if_file(p.join(exe_name), found, seen);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 1. Multiwfn settings.ini `orca_2mklpath=` + sibling ORCA versions
+    if let Some(ini_mkl) = read_orca_2mkl_from_settings_ini(multiwfn_path) {
+        if tool_stem == "orca_2mkl" {
+            push_if_file(ini_mkl.clone(), &mut found, &mut seen);
+        } else if let Some(dir) = ini_mkl.parent() {
+            push_if_file(dir.join(&exe_name), &mut found, &mut seen);
+        }
+        if let Some(dir) = ini_mkl.parent() {
+            scan_orca_parent(dir, &exe_name, &mut found, &mut seen);
+        }
+    }
+
+    // 2. ORCA_HOME / ORCA_DIR env vars
+    for env_key in ["ORCA_HOME", "ORCA_DIR"] {
+        if let Some(val) = std::env::var_os(env_key) {
+            let dir = PathBuf::from(val);
+            push_if_file(dir.join(&exe_name), &mut found, &mut seen);
+            scan_orca_parent(&dir, &exe_name, &mut found, &mut seen);
+        }
+    }
+
+    // 3. All matching directories in PATH (+ sibling ORCA versions next to them)
+    if let Some(path_os) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_os) {
+            let cand = dir.join(&exe_name);
+            if cand.is_file() {
+                push_if_file(cand, &mut found, &mut seen);
+                scan_orca_parent(&dir, &exe_name, &mut found, &mut seen);
+            }
+        }
+    }
+
+    // 4. Generic OS install roots via env vars (zero hardcoded drive letters)
+    let mut generic_roots: Vec<PathBuf> = Vec::new();
+    if cfg!(windows) {
+        if let Some(pf) = std::env::var_os("ProgramFiles") {
+            generic_roots.push(PathBuf::from(pf));
+        }
+    } else {
+        generic_roots.push(PathBuf::from("/opt"));
+        generic_roots.push(PathBuf::from("/usr/local"));
+        generic_roots.push(PathBuf::from("/usr/bin"));
+    }
+    for rp in generic_roots {
+        if rp.is_dir() {
+            push_if_file(rp.join(&exe_name), &mut found, &mut seen);
+            if let Ok(rd) = fs::read_dir(&rp) {
+                for entry in rd.flatten() {
+                    let p = entry.path();
+                    if p.is_dir()
+                        && entry
+                            .file_name()
+                            .to_string_lossy()
+                            .to_ascii_lowercase()
+                            .contains("orca")
+                    {
+                        push_if_file(p.join(&exe_name), &mut found, &mut seen);
+                    }
+                }
+            }
+        }
+    }
+
+    found
+}
+
+async fn run_orca_cli(bin: &Path, args: &[&str], cwd: &Path, timeout_secs: u64) -> Result<String, String> {
+    let mut cmd = Command::new(bin);
+    cmd.args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("启动 {} 失败: {e}", bin.display()))?;
+    let output = tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait_with_output())
+        .await
+        .map_err(|_| format!("{} 执行超时 ({timeout_secs}s)", bin.display()))?
+        .map_err(|e| format!("等待 {} 输出失败: {e}", bin.display()))?;
+
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    if output.status.success() {
+        Ok(combined)
+    } else {
+        let snippet: String = combined
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .rev()
+            .take(4)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join(" | ");
+        Err(format!(
+            "{} 失败 (exit={:?}): {}",
+            bin.file_name().and_then(|s| s.to_str()).unwrap_or("orca_tool"),
+            output.status.code(),
+            snippet
+        ))
+    }
+}
+
+/// Convert an ORCA `.gbw` file to `.molden.input` inside an isolated ASCII-safe workspace directory,
+/// automatically trying every locally installed ORCA version's `orca_2mkl`.
+async fn convert_orca_gbw_to_molden(
+    gbw_path: &Path,
+    work_dir_root: &str,
+    multiwfn_path: Option<&str>,
+) -> Result<PathBuf, String> {
+    let candidates = discover_orca_tool_candidates("orca_2mkl", multiwfn_path);
+    if candidates.is_empty() {
+        return Err("本机未探测到任何 orca_2mkl 可执行文件".to_string());
+    }
+
+    let conv_dir = PathBuf::from(work_dir_root)
+        .join("orca_converted")
+        .join(format!("gbw_{}", &Uuid::new_v4().simple().to_string()[..8]));
+    fs::create_dir_all(&conv_dir).map_err(|e| format!("创建 ORCA 转换目录失败: {e}"))?;
+    let staged_gbw = conv_dir.join("wavecraft_orca.gbw");
+    fs::copy(gbw_path, &staged_gbw).map_err(|e| format!("复制 .gbw 到临时目录失败: {e}"))?;
+
+    let mut errors = Vec::new();
+    for mkl_bin in &candidates {
+        let out_molden = conv_dir.join("wavecraft_orca.molden.input");
+        let _ = fs::remove_file(&out_molden);
+        match run_orca_cli(mkl_bin, &["wavecraft_orca", "-molden"], &conv_dir, 45).await {
+            Ok(_) if out_molden.is_file() && fs::metadata(&out_molden).map(|m| m.len()).unwrap_or(0) > 64 => {
+                let _ = fs::remove_file(&staged_gbw);
+                return Ok(out_molden);
+            }
+            Ok(out) => {
+                errors.push(format!(
+                    "{} 未生成有效 .molden.input ({})",
+                    mkl_bin.display(),
+                    out.lines().last().unwrap_or("").trim()
+                ));
+            }
+            Err(e) => {
+                errors.push(e);
+            }
+        }
+    }
+    let _ = fs::remove_dir_all(&conv_dir);
+    Err(errors.join(" ; "))
+}
+
+/// Convert a cross-version ORCA `.json` (exported via `orca_2json`) into `.molden.input`
+/// by invoking local `orca_2json <base> -gbw` followed by matching `orca_2mkl <base> -molden`.
+async fn convert_orca_json_to_molden(
+    json_path: &Path,
+    work_dir_root: &str,
+    multiwfn_path: Option<&str>,
+) -> Result<PathBuf, String> {
+    let json_bins = discover_orca_tool_candidates("orca_2json", multiwfn_path);
+    if json_bins.is_empty() {
+        return Err("本机未探测到 orca_2json 可执行文件".to_string());
+    }
+
+    let conv_dir = PathBuf::from(work_dir_root)
+        .join("orca_converted")
+        .join(format!("json_{}", &Uuid::new_v4().simple().to_string()[..8]));
+    fs::create_dir_all(&conv_dir).map_err(|e| format!("创建 ORCA JSON 转换目录失败: {e}"))?;
+    let staged_json = conv_dir.join("wavecraft_orca.json");
+    fs::copy(json_path, &staged_json).map_err(|e| format!("复制 .json 到临时目录失败: {e}"))?;
+
+    let mkl_name = if cfg!(windows) { "orca_2mkl.exe" } else { "orca_2mkl" };
+    let mut errors = Vec::new();
+    for jbin in &json_bins {
+        let out_gbw_copy = conv_dir.join("wavecraft_orca_copy.gbw");
+        let out_gbw_plain = conv_dir.join("wavecraft_orca.gbw");
+        let _ = fs::remove_file(&out_gbw_copy);
+        let _ = fs::remove_file(&out_gbw_plain);
+
+        if let Err(e) = run_orca_cli(jbin, &["wavecraft_orca.json", "-gbw"], &conv_dir, 45).await {
+            errors.push(e);
+            continue;
+        }
+        let (gbw_stem, generated_gbw) = if out_gbw_copy.is_file() {
+            ("wavecraft_orca_copy", out_gbw_copy)
+        } else if out_gbw_plain.is_file() {
+            ("wavecraft_orca", out_gbw_plain)
+        } else {
+            errors.push(format!("{} 未生成 .gbw 文件", jbin.display()));
+            continue;
+        };
+        let out_molden = conv_dir.join(format!("{gbw_stem}.molden.input"));
+        let _ = fs::remove_file(&out_molden);
+
+        // Prefer the matching orca_2mkl in the exact same ORCA directory!
+        let sibling_mkl = jbin.parent().map(|d| d.join(mkl_name)).filter(|p| p.is_file());
+        let mkl_bin = sibling_mkl
+            .or_else(|| discover_orca_tool_candidates("orca_2mkl", multiwfn_path).into_iter().next());
+        let Some(mkl_bin) = mkl_bin else {
+            errors.push("已生成 .gbw 但未找到配套 orca_2mkl".to_string());
+            continue;
+        };
+        match run_orca_cli(&mkl_bin, &[gbw_stem, "-molden"], &conv_dir, 45).await {
+            Ok(_) if out_molden.is_file() && fs::metadata(&out_molden).map(|m| m.len()).unwrap_or(0) > 64 => {
+                let _ = fs::remove_file(&staged_json);
+                let _ = fs::remove_file(&generated_gbw);
+                return Ok(out_molden);
+            }
+            Ok(_) => errors.push("orca_2mkl 未输出有效 .molden.input".to_string()),
+            Err(e) => errors.push(e),
+        }
+    }
+    let _ = fs::remove_dir_all(&conv_dir);
+    Err(errors.join(" ; "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -889,6 +1278,17 @@ mod tests {
         let chk_err = engine.inspect_molecule(chk_f.to_str().unwrap()).await.unwrap_err();
         assert!(gbw_err.contains("orca_2mklpath="), "Unexpected .gbw error: {gbw_err}");
         assert!(chk_err.contains("formchkpath="), "Unexpected .chk error: {chk_err}");
+
+        let orca_json_f = tmp.join("water_orca.json");
+        let plain_json_f = tmp.join("config.json");
+        fs::write(
+            &orca_json_f,
+            r#"{"Molecule":{"CoordinateUnits":"Bohrs","Atoms":[{"ElementLabel":"O"}],"MolecularOrbitals":{"MOs":[]}}}"#,
+        )
+        .unwrap();
+        fs::write(&plain_json_f, r#"{"hello":"world"}"#).unwrap();
+        assert!(looks_like_orca_json(&orca_json_f));
+        assert!(!looks_like_orca_json(&plain_json_f));
 
         let _ = fs::remove_dir_all(&tmp);
     }

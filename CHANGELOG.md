@@ -2,6 +2,14 @@
 
 All notable changes to **WaveCraft** are documented in this file.
 
+## [v4.0.21] - 2026-12-17
+
+- **Multi-Version ORCA `.gbw` & `.json` Auto-Conversion Pipeline (`engine.rs`)**:
+  - Automatically discovers all locally installed `orca_2mkl` and `orca_2json` executables across Multiwfn's `settings.ini` (+ sibling ORCA version folders), `ORCA_HOME`/`ORCA_DIR`, `PATH`, and standard OS roots.
+  - Opening an ORCA `.gbw` automatically tries each installed `orca_2mkl` in an isolated ASCII-safe workspace dir (`-molden` → `.molden.input`), eliminating manual `settings.ini` setup and automatically picking the matching ORCA version on multi-ORCA machines.
+  - Opening an ORCA wavefunction `.json` (exported via `orca_2json` for cross-version transfer) or a `.gbw` with a sibling `.json` automatically runs `orca_2json <file>.json -gbw` → `orca_2mkl -molden` → Multiwfn seamlessly.
+  - Verified end-to-end with real ORCA 6.1.1 (`h2o.gbw` and `h2o.json` yield identical Multiwfn Hirshfeld charges `[-0.3118, 0.1559, 0.1559]`; cross-version `TOrcaInfo` mismatch surfaces exact diagnostics).
+
 ## [v4.0.20] - 2026-12-17
 
 - **Security Hardening (Red-Team Fixes)**:
