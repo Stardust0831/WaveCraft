@@ -2667,7 +2667,8 @@ fn resolve_windows_npm_cmd_shim(cmd_path: &Path) -> Option<(PathBuf, PathBuf)> {
             if !(lower.ends_with(".js") || lower.ends_with(".cjs") || lower.ends_with(".mjs")) {
                 continue;
             }
-            let script_path = cmd_dir.join(rel);
+            let rel_norm = rel.replace('\\', "/");
+            let script_path = cmd_dir.join(rel_norm);
             if script_path.is_file() {
                 let local_node = cmd_dir.join("node.exe");
                 let node_exe = if local_node.is_file() {
