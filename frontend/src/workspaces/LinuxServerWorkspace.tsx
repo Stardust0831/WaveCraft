@@ -105,6 +105,98 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
   const [runningMultiwfn, setRunningMultiwfn] = useState(false);
   const [multiwfnStdout, setMultiwfnStdout] = useState<string>('');
 
+  // HPC Copilot Profile & Read-Only Probe / Guardrailed Job Generator
+  const [hpcProfiles, setHpcProfiles] = useState<Array<{
+    id: string;
+    name: string;
+    transport: string;
+    scheduler: string;
+    ssh_host: string;
+    portal_url: string;
+    allowed_workdir: string;
+    default_partition: string;
+    exclude_nodes: string;
+    max_cpus_safe: number | null;
+    max_mem_gb_safe: number | null;
+    scratch_mode: string;
+    scratch_root: string;
+  }>>([]);
+  const [selectedHpcId, setSelectedHpcId] = useState<string>('');
+  const [probingHpc, setProbingHpc] = useState(false);
+  const [hpcProbeOut, setHpcProbeOut] = useState<string>('');
+  const [jobSoftware, setJobSoftware] = useState<'gaussian' | 'multiwfn' | 'orca' | 'gromacs'>('gaussian');
+  const [jobCpus, setJobCpus] = useState<number>(8);
+  const [jobMemGb, setJobMemGb] = useState<number>(16);
+  const [jobScriptPreview, setJobScriptPreview] = useState<string>('');
+  const [jobWarnings, setJobWarnings] = useState<string[]>([]);
+
+  const activeHpcProfile = hpcProfiles.find((p) => p.id === selectedHpcId) || null;
+
+  useEffect(() => {
+    api.getHpcProfiles()
+      .then((res) => {
+        if (res?.ok && Array.isArray(res.profiles)) {
+          setHpcProfiles(res.profiles);
+          if (res.profiles.length > 0) {
+            setSelectedHpcId(res.profiles[0].id);
+          }
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleHpcReadonlyProbe = async () => {
+    setProbingHpc(true);
+    setHpcProbeOut('');
+    try {
+      const payload = activeHpcProfile && activeHpcProfile.transport === 'ssh' && activeHpcProfile.ssh_host
+        ? { ssh_host: activeHpcProfile.ssh_host, scheduler: activeHpcProfile.scheduler }
+        : {
+            is_wsl: activeServer.is_wsl,
+            distro: activeServer.distro,
+            host: activeServer.host,
+            port: activeServer.port,
+            username: activeServer.username,
+            password: activeServer.password,
+            key_path: activeServer.key_path,
+            scheduler: 'auto',
+          };
+      const res = await api.probeHpcCluster(payload);
+      const swLines = Object.entries(res.software || {}).map(([k, v]) => `  - ${k}: ${v}`).join('\n');
+      setHpcProbeOut(
+        `[只读探针] 通道: ${res.transport} | 调度器: ${res.scheduler}\n主机: ${res.host_info}\n\n--- 节点与资源 ---\n${res.nodes_raw || '(无输出)'}\n\n--- 个人队列 ---\n${res.queue_raw || '(当前无排队/运行作业)'}\n\n--- 已探测计算软件 ---\n${swLines || '(未在 PATH 检测到常用计算软件)'}`
+      );
+    } catch (e: any) {
+      setHpcProbeOut(`❌ 只读探针失败: ${e.message || '请检查 SSH 免密配置或 WSL 状态'}`);
+    } finally {
+      setProbingHpc(false);
+    }
+  };
+
+  const handleGenerateHpcScript = async () => {
+    try {
+      const res = await api.generateHpcJobScript({
+        software: jobSoftware,
+        scheduler: (activeHpcProfile?.scheduler as any) || 'slurm',
+        job_name: inspection?.file_name?.replace(/\.[^.]+$/, '') || 'wavecraft_job',
+        input_file: inspection?.file_name || 'input.gjf',
+        cpus: jobCpus,
+        mem_gb: jobMemGb,
+        partition: activeHpcProfile?.default_partition || '',
+        exclude_nodes: activeHpcProfile?.exclude_nodes || '',
+        allowed_workdir: activeHpcProfile?.allowed_workdir || '',
+        max_cpus_safe: activeHpcProfile?.max_cpus_safe ?? null,
+        max_mem_gb_safe: activeHpcProfile?.max_mem_gb_safe ?? null,
+        scratch_mode: activeHpcProfile?.scratch_mode || 'tmp',
+        scratch_root: activeHpcProfile?.scratch_root || '/tmp',
+      });
+      setJobScriptPreview(res.script);
+      setJobWarnings(res.warnings || []);
+    } catch (e: any) {
+      setJobScriptPreview(`# 生成失败: ${e.message}`);
+    }
+  };
+
   // Layout Flexibility & Fullscreen state
   const [sftpFileListHeight, setSftpFileListHeight] = useState<number>(420);
   const [sftpMaximized, setSftpMaximized] = useState<boolean>(false);
@@ -890,6 +982,136 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
         </div>
       }
     />
+
+      {/* HPC Copilot Integration Panel: Zero-Hardcoding External Profiles, Read-Only Probe & Guardrailed Job Generator */}
+      <div className="glass-panel rounded-2xl p-4 border border-emerald-500/25 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
+          <div className="flex items-center gap-2">
+            <Server className="w-4 h-4 text-emerald-400" />
+            <span className="text-xs font-bold text-slate-100">
+              HPC Copilot 超算协同引擎 (复用 ~/.hpc-web-copilot/profiles · 100% 只读探空 · 安全护栏脚本)
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            {hpcProfiles.length > 0 ? (
+              <select
+                value={selectedHpcId}
+                onChange={(e) => setSelectedHpcId(e.target.value)}
+                className="bg-slate-900 border border-emerald-500/40 rounded-lg px-2 py-1 text-xs text-emerald-200 font-mono"
+              >
+                {hpcProfiles.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.transport} / {p.scheduler})
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="text-[11px] text-slate-400">未检测到外部 Profile（将对当前选中节点只读探测）</span>
+            )}
+            <button
+              disabled={probingHpc}
+              onClick={handleHpcReadonlyProbe}
+              className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              {probingHpc ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+              <span>100% 只读节点探空</span>
+            </button>
+          </div>
+        </div>
+
+        {activeHpcProfile && (
+          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+            <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300 font-mono">
+              通道: {activeHpcProfile.transport}
+            </span>
+            <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300 font-mono">
+              调度器: {activeHpcProfile.scheduler}
+            </span>
+            {activeHpcProfile.max_cpus_safe && (
+              <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-200 font-mono">
+                安全核数上限: {activeHpcProfile.max_cpus_safe}
+              </span>
+            )}
+            {activeHpcProfile.max_mem_gb_safe && (
+              <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-200 font-mono">
+                安全内存上限: {activeHpcProfile.max_mem_gb_safe} GB
+              </span>
+            )}
+            {activeHpcProfile.exclude_nodes && (
+              <span className="px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/40 text-rose-200 font-mono">
+                排除节点: {activeHpcProfile.exclude_nodes}
+              </span>
+            )}
+            {activeHpcProfile.transport === 'web-cdp' && (
+              <span className="text-cyan-300">
+                提示: Web 超算门户 (KKVIEW/Open OnDemand) 请通过 agy-hpc-copilot 侧边栏一键拉起 CDP + xterm.js 终端协同。
+              </span>
+            )}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+          <ExpandableConsole
+            title="只读集群探针输出 (Slurm / SGE / PBS 节点与队列)"
+            content={hpcProbeOut}
+            placeholder="点击右上角「100% 只读节点探空」即可无副作用探测节点空位、个人作业队列与可用量化软件..."
+            initialHeight={190}
+            onClear={() => setHpcProbeOut('')}
+          />
+
+          <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-cyan-300">安全护栏作业脚本预览 (零写盘)</span>
+              <div className="flex items-center gap-1.5 text-xs">
+                <select
+                  value={jobSoftware}
+                  onChange={(e) => setJobSoftware(e.target.value as any)}
+                  className="bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-slate-200"
+                >
+                  <option value="gaussian">Gaussian 16</option>
+                  <option value="multiwfn">Multiwfn_noGUI</option>
+                  <option value="orca">ORCA</option>
+                  <option value="gromacs">GROMACS</option>
+                </select>
+                <input
+                  type="number"
+                  min={1}
+                  max={256}
+                  value={jobCpus}
+                  onChange={(e) => setJobCpus(Number(e.target.value) || 8)}
+                  className="w-14 bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-slate-200 font-mono"
+                  title="请求 CPU 核数"
+                />
+                <span className="text-[10px] text-slate-400">核</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={1024}
+                  value={jobMemGb}
+                  onChange={(e) => setJobMemGb(Number(e.target.value) || 16)}
+                  className="w-14 bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-slate-200 font-mono"
+                  title="请求内存 GB"
+                />
+                <span className="text-[10px] text-slate-400">GB</span>
+                <button
+                  onClick={handleGenerateHpcScript}
+                  className="px-2.5 py-0.5 rounded bg-cyan-600 hover:bg-cyan-500 text-white font-semibold cursor-pointer"
+                >
+                  生成脚本
+                </button>
+              </div>
+            </div>
+            {jobWarnings.length > 0 && (
+              <div className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded px-2 py-1">
+                {jobWarnings.join('；')}
+              </div>
+            )}
+            <pre className="text-[11px] font-mono text-slate-300 bg-slate-950 border border-slate-800 rounded-lg p-2 max-h-40 overflow-auto whitespace-pre-wrap">
+              {jobScriptPreview || '# 点击「生成脚本」按 Profile 安全红线自动生成带 /tmp 暂存与 trap 回收的作业脚本...'}
+            </pre>
+          </div>
+        </div>
+      </div>
     </div>
   );
 };

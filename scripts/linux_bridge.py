@@ -15,12 +15,44 @@ import shlex
 import shutil
 import fnmatch
 import subprocess
-from typing import Dict, Any, List, Sequence
+import posixpath
+from pathlib import Path
+from typing import Dict, Any, List, Optional, Sequence
 
 QUANTUM_EXTENSIONS = {
     ".fchk", ".chk", ".log", ".out", ".cub", ".cube", ".wfn", ".wfx",
     ".xyz", ".mol2", ".pdb", ".gjf", ".com", ".molden", ".dat", ".txt"
 }
+
+_SAFE_PROFILE_KEYS = {
+    "CLUSTER_NAME", "TRANSPORT", "SCHEDULER", "SSH_HOST", "PORTAL_URL",
+    "ALLOWED_WORKDIR", "DEFAULT_PARTITION", "EXCLUDE_NODES", "ALLOWED_NODES",
+    "MAX_CPUS_SAFE", "MAX_MEM_GB_SAFE", "SCRATCH_MODE", "SCRATCH_ROOT",
+    "REMOTE_MULTIWFN_PATH", "G16_ROOT", "ORCA_ROOT", "GMX_BIN",
+}
+_SSH_HOST_RE = re.compile(r"^[A-Za-z0-9._@:-]{1,128}$")
+_SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9._,:/-]{1,128}$")
+
+
+def validate_remote_path(remote_path: str, allowed_workdir: Optional[str] = None) -> str:
+    """Reject null bytes and '..' path-traversal segments on remote paths."""
+    raw = (remote_path or "").strip()
+    if not raw or "\x00" in raw:
+        raise ValueError("必须提供合法的远端路径")
+    norm_slash = raw.replace("\\", "/")
+    parts = [p for p in norm_slash.split("/") if p]
+    if any(p == ".." for p in parts):
+        raise ValueError(f"安全拦截: 远端路径禁止包含 '..' 路径穿越段: {raw}")
+    if allowed_workdir:
+        aw = allowed_workdir.strip().replace("\\", "/").rstrip("/")
+        if aw and not aw.startswith("~"):
+            cand = posixpath.normpath(norm_slash)
+            aw_norm = posixpath.normpath(aw)
+            if cand != aw_norm and not cand.startswith(aw_norm + "/"):
+                raise ValueError(
+                    f"安全拦截: 远端路径 {raw} 超出允许工作目录 ALLOWED_WORKDIR ({aw_norm})"
+                )
+    return norm_slash
 
 
 def is_wsl_mode(config: Dict[str, Any]) -> bool:
@@ -189,7 +221,9 @@ def handle_test(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def handle_list_files(payload: Dict[str, Any]) -> Dict[str, Any]:
-    remote_dir = payload.get("remote_dir", "").strip() or "."
+    raw_dir = payload.get("remote_dir", "").strip() or "."
+    allowed_workdir = payload.get("allowed_workdir", "").strip() or None
+    remote_dir = validate_remote_path(raw_dir, allowed_workdir=allowed_workdir) if raw_dir != "." else "."
     pattern = payload.get("pattern", "*").strip()
 
     if is_wsl_mode(payload):
@@ -297,11 +331,10 @@ def handle_list_files(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def handle_fetch_file(payload: Dict[str, Any]) -> Dict[str, Any]:
-    remote_path = payload.get("remote_path", "").strip()
+    raw_remote = payload.get("remote_path", "").strip()
+    allowed_workdir = payload.get("allowed_workdir", "").strip() or None
+    remote_path = validate_remote_path(raw_remote, allowed_workdir=allowed_workdir)
     local_dir = payload.get("local_dir", "").strip() or "./uploads"
-
-    if not remote_path or "\x00" in remote_path:
-        raise ValueError("必须提供合法的 remote_path")
 
     abs_local_dir = os.path.abspath(local_dir)
     os.makedirs(abs_local_dir, exist_ok=True)
@@ -413,13 +446,13 @@ def handle_exec_cmd(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 def handle_exec_multiwfn(payload: Dict[str, Any]) -> Dict[str, Any]:
     multiwfn_bin = payload.get("multiwfn_bin", "multiwfn").strip()
-    remote_file = payload.get("remote_file", "").strip()
+    allowed_workdir = payload.get("allowed_workdir", "").strip() or None
+    raw_file = payload.get("remote_file", "").strip()
+    remote_file = validate_remote_path(raw_file, allowed_workdir=allowed_workdir)
     commands = payload.get("commands", [])
-    work_dir = payload.get("work_dir", "").strip() or os.path.dirname(remote_file) or "."
+    raw_wd = payload.get("work_dir", "").strip() or os.path.dirname(remote_file) or "."
+    work_dir = validate_remote_path(raw_wd, allowed_workdir=allowed_workdir) if raw_wd != "." else "."
     timeout = int(payload.get("exec_timeout", 300))
-
-    if not remote_file:
-        raise ValueError("必须提供 remote_file")
 
     cmd_stream = "\n".join(commands) + "\n" if commands else ""
 
@@ -471,6 +504,328 @@ def handle_exec_multiwfn(payload: Dict[str, Any]) -> Dict[str, Any]:
         client.close()
 
 
+def _parse_profile_env(path: Path) -> Dict[str, Any]:
+    kv: Dict[str, str] = {}
+    for raw_line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        if "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k = k.strip()
+        if k not in _SAFE_PROFILE_KEYS:
+            continue
+        v = v.strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+            v = v[1:-1]
+        kv[k] = v
+    profile_id = path.name[:-len(".profile.env")] if path.name.endswith(".profile.env") else path.stem
+    return {
+        "id": profile_id,
+        "name": kv.get("CLUSTER_NAME") or profile_id,
+        "transport": (kv.get("TRANSPORT") or ("web-cdp" if kv.get("PORTAL_URL") and not kv.get("SSH_HOST") else "ssh")).lower(),
+        "scheduler": (kv.get("SCHEDULER") or "auto").lower(),
+        "ssh_host": kv.get("SSH_HOST", ""),
+        "portal_url": kv.get("PORTAL_URL", ""),
+        "allowed_workdir": kv.get("ALLOWED_WORKDIR", ""),
+        "default_partition": kv.get("DEFAULT_PARTITION", ""),
+        "exclude_nodes": kv.get("EXCLUDE_NODES", ""),
+        "allowed_nodes": kv.get("ALLOWED_NODES", ""),
+        "max_cpus_safe": int(kv["MAX_CPUS_SAFE"]) if kv.get("MAX_CPUS_SAFE", "").isdigit() else None,
+        "max_mem_gb_safe": int(kv["MAX_MEM_GB_SAFE"]) if kv.get("MAX_MEM_GB_SAFE", "").isdigit() else None,
+        "scratch_mode": kv.get("SCRATCH_MODE", "shared"),
+        "scratch_root": kv.get("SCRATCH_ROOT", "/tmp"),
+        "remote_multiwfn_path": kv.get("REMOTE_MULTIWFN_PATH", "Multiwfn"),
+    }
+
+
+def handle_hpc_profiles(_payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Read-only discovery of ~/.hpc-web-copilot/profiles/*.profile.env (zero hardcoding)."""
+    profiles_dir = Path.home() / ".hpc-web-copilot" / "profiles"
+    profiles: List[Dict[str, Any]] = []
+    if profiles_dir.is_dir():
+        for p in sorted(profiles_dir.glob("*.profile.env")):
+            try:
+                profiles.append(_parse_profile_env(p))
+            except Exception:
+                continue
+    return {
+        "ok": True,
+        "profiles_dir": str(profiles_dir),
+        "count": len(profiles),
+        "profiles": profiles,
+        "tools": {
+            "ssh": bool(shutil.which("ssh")),
+            "wsl": bool(shutil.which("wsl")),
+            "hpc_web_copilot_cli": bool(shutil.which("hpc-web-copilot")),
+        },
+    }
+
+
+def _run_readonly_ssh_alias(ssh_host: str, remote_cmd: str, timeout: int = 15):
+    host = (ssh_host or "").strip()
+    if not host or not _SSH_HOST_RE.match(host) or host.startswith("-"):
+        raise ValueError(f"非法的 SSH 主机别名: {ssh_host}")
+    ssh_bin = shutil.which("ssh")
+    if not ssh_bin:
+        raise RuntimeError("本机未检测到 OpenSSH 客户端 (ssh)，请安装 OpenSSH 或改用 Paramiko SSH 配置")
+    argv = [
+        ssh_bin,
+        "-o", "BatchMode=yes",
+        "-o", "ConnectTimeout=8",
+        "-o", "StrictHostKeyChecking=accept-new",
+        "--",
+        host,
+        remote_cmd,
+    ]
+    p = subprocess.Popen(
+        argv,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    out, err = p.communicate(timeout=timeout)
+    return p.returncode, out, err
+
+
+def handle_hpc_probe(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """100% read-only HPC scheduler/node/queue probe (Slurm / SGE / PBS)."""
+    scheduler = str(payload.get("scheduler", "auto")).strip().lower() or "auto"
+    ssh_alias = str(payload.get("ssh_host", "")).strip()
+    timeout = min(max(int(payload.get("timeout", 18)), 5), 45)
+
+    probe_script = (
+        "echo '===HOST==='; uname -snrm; "
+        "echo '===SCHED==='; "
+        "if command -v sinfo >/dev/null 2>&1; then echo slurm; "
+        "elif command -v qhost >/dev/null 2>&1; then echo sge; "
+        "elif command -v pbsnodes >/dev/null 2>&1; then echo pbs; "
+        "else echo none; fi; "
+        "echo '===NODES==='; "
+        "if command -v sinfo >/dev/null 2>&1; then sinfo -N -h -o '%N|%P|%t|%C|%m|%e|%O' 2>/dev/null | head -n 60; "
+        "elif command -v qhost >/dev/null 2>&1; then qhost 2>/dev/null | head -n 60; "
+        "elif command -v pbsnodes >/dev/null 2>&1; then pbsnodes -aS 2>/dev/null | head -n 60; "
+        "else nproc 2>/dev/null || true; free -h 2>/dev/null | head -n 3 || true; fi; "
+        "echo '===QUEUE==='; "
+        "if command -v squeue >/dev/null 2>&1; then squeue --me -h -o '%i|%j|%t|%M|%N|%P' 2>/dev/null | head -n 40; "
+        "elif command -v qstat >/dev/null 2>&1; then qstat 2>/dev/null | head -n 40; "
+        "else true; fi; "
+        "echo '===SOFTWARE==='; "
+        "for b in Multiwfn Multiwfn_noGUI g16 orca gmx vasp_std lmp; do "
+        "  p=$(command -v \"$b\" 2>/dev/null || true); [ -n \"$p\" ] && echo \"$b=$p\"; "
+        "done; true"
+    )
+
+    if is_wsl_mode(payload):
+        distro = get_wsl_distro(payload)
+        code, out, err = run_wsl_command(probe_script, distro=distro, timeout=timeout)
+        transport_used = f"wsl:{distro}"
+    elif ssh_alias and not payload.get("password") and not payload.get("key_data"):
+        code, out, err = _run_readonly_ssh_alias(ssh_alias, probe_script, timeout=timeout)
+        transport_used = f"ssh-alias:{ssh_alias}"
+    else:
+        client = create_ssh_client(payload)
+        try:
+            _stdin, stdout, stderr = client.exec_command(probe_script, timeout=timeout)
+            out = stdout.read().decode("utf-8", errors="replace")
+            err = stderr.read().decode("utf-8", errors="replace")
+            code = stdout.channel.recv_exit_status()
+            transport_used = "ssh-paramiko"
+        finally:
+            client.close()
+
+    if code != 0 and not out.strip():
+        raise RuntimeError(f"只读集群探测失败 ({transport_used}): {err.strip() or f'exit={code}'}")
+
+    def _section(text: str, marker: str, next_marker: Optional[str]) -> str:
+        start = text.find(marker)
+        if start < 0:
+            return ""
+        start += len(marker)
+        end = text.find(next_marker, start) if next_marker else len(text)
+        if end < 0:
+            end = len(text)
+        return text[start:end].strip()
+
+    host_info = _section(out, "===HOST===", "===SCHED===")
+    detected_sched = _section(out, "===SCHED===", "===NODES===").splitlines()[0].strip() if "===SCHED===" in out else scheduler
+    nodes_raw = _section(out, "===NODES===", "===QUEUE===")
+    queue_raw = _section(out, "===QUEUE===", "===SOFTWARE===")
+    sw_raw = _section(out, "===SOFTWARE===", None)
+
+    nodes_parsed: List[Dict[str, Any]] = []
+    if detected_sched == "slurm" and nodes_raw:
+        for line in nodes_raw.splitlines():
+            cols = line.strip().split("|")
+            if len(cols) >= 5:
+                nodes_parsed.append({
+                    "node": cols[0],
+                    "partition": cols[1],
+                    "state": cols[2],
+                    "cpus_aiot": cols[3],
+                    "mem_mb": cols[4],
+                    "free_mem_mb": cols[5] if len(cols) > 5 else "",
+                    "load": cols[6] if len(cols) > 6 else "",
+                })
+
+    queue_parsed: List[Dict[str, Any]] = []
+    if detected_sched == "slurm" and queue_raw:
+        for line in queue_raw.splitlines():
+            cols = line.strip().split("|")
+            if len(cols) >= 4:
+                queue_parsed.append({
+                    "job_id": cols[0],
+                    "name": cols[1],
+                    "state": cols[2],
+                    "elapsed": cols[3],
+                    "nodes": cols[4] if len(cols) > 4 else "",
+                    "partition": cols[5] if len(cols) > 5 else "",
+                })
+
+    software: Dict[str, str] = {}
+    for line in sw_raw.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            software[k.strip()] = v.strip()
+
+    return {
+        "ok": True,
+        "readonly": True,
+        "transport": transport_used,
+        "host_info": host_info,
+        "scheduler": detected_sched or scheduler,
+        "nodes": nodes_parsed,
+        "nodes_raw": nodes_raw,
+        "queue": queue_parsed,
+        "queue_raw": queue_raw,
+        "software": software,
+    }
+
+
+def handle_hpc_gen_job(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Generate guardrail-enforced Slurm/SGE/PBS job script preview (zero disk writes)."""
+    software = str(payload.get("software", "gaussian")).strip().lower()
+    if software not in ("gaussian", "multiwfn", "orca", "gromacs"):
+        raise ValueError(f"不支持的作业软件类型: {software}")
+    scheduler = str(payload.get("scheduler", "slurm")).strip().lower()
+    if scheduler not in ("slurm", "sge", "pbs"):
+        scheduler = "slurm"
+
+    job_name = re.sub(r"[^A-Za-z0-9._-]", "_", str(payload.get("job_name", "wavecraft_job")).strip() or "wavecraft_job")[:48]
+    input_file = str(payload.get("input_file", "job.gjf")).strip() or "job.gjf"
+    if "\n" in input_file or "\r" in input_file or ";" in input_file or "`" in input_file:
+        raise ValueError("input_file 包含非法控制字符")
+
+    req_cpus = max(1, int(payload.get("cpus", 8)))
+    req_mem_gb = max(1, int(payload.get("mem_gb", 16)))
+    max_cpus = payload.get("max_cpus_safe")
+    max_mem = payload.get("max_mem_gb_safe")
+    warnings: List[str] = []
+
+    if isinstance(max_cpus, int) and max_cpus > 0 and req_cpus > max_cpus:
+        warnings.append(f"请求核数 {req_cpus} 超过安全上限 MAX_CPUS_SAFE={max_cpus}，已自动钳制为 {max_cpus}")
+        req_cpus = max_cpus
+    if isinstance(max_mem, int) and max_mem > 0 and req_mem_gb > max_mem:
+        warnings.append(f"请求内存 {req_mem_gb} GB 超过安全上限 MAX_MEM_GB_SAFE={max_mem} GB，已自动钳制为 {max_mem} GB")
+        req_mem_gb = max_mem
+
+    partition = str(payload.get("partition", "")).strip()
+    exclude_nodes = str(payload.get("exclude_nodes", "")).strip()
+    allowed_workdir = str(payload.get("allowed_workdir", "")).strip()
+    scratch_mode = str(payload.get("scratch_mode", "tmp")).strip().lower()
+    scratch_root = str(payload.get("scratch_root", "/tmp")).strip() or "/tmp"
+
+    for label, val in [("partition", partition), ("exclude_nodes", exclude_nodes)]:
+        if val and not _SAFE_TOKEN_RE.match(val):
+            raise ValueError(f"非法的 {label} 参数: {val}")
+
+    lines: List[str] = ["#!/usr/bin/env bash", "set -euo pipefail", ""]
+    if scheduler == "slurm":
+        lines.append(f"#SBATCH --job-name={job_name}")
+        if partition:
+            lines.append(f"#SBATCH --partition={partition}")
+        lines.append("#SBATCH --nodes=1")
+        lines.append(f"#SBATCH --ntasks-per-node={req_cpus}")
+        lines.append(f"#SBATCH --mem={req_mem_gb}G")
+        if exclude_nodes:
+            lines.append(f"#SBATCH --exclude={exclude_nodes}")
+        lines.append(f"#SBATCH --output={job_name}_%j.out")
+        lines.append(f"#SBATCH --error={job_name}_%j.err")
+    elif scheduler == "sge":
+        lines.append(f"#$ -N {job_name}")
+        lines.append(f"#$ -pe smp {req_cpus}")
+        lines.append("#$ -cwd")
+        lines.append("#$ -j y")
+    else:
+        lines.append(f"#PBS -N {job_name}")
+        lines.append(f"#PBS -l select=1:ncpus={req_cpus}:mem={req_mem_gb}gb")
+        lines.append("#PBS -j oe")
+
+    lines.append("")
+    if allowed_workdir:
+        lines.append(f"# Guardrail: ALLOWED_WORKDIR={allowed_workdir}")
+    lines.append('SUBMIT_DIR="${SLURM_SUBMIT_DIR:-${PBS_O_WORKDIR:-$PWD}}"')
+    lines.append('cd -- "$SUBMIT_DIR"')
+    lines.append(f"export OMP_NUM_THREADS={req_cpus}")
+
+    if scratch_mode == "tmp":
+        safe_sroot = shlex.quote(scratch_root)
+        lines.extend([
+            f'SCRATCH_DIR={safe_sroot}/"${{USER}}.${{SLURM_JOB_ID:-${{JOB_ID:-$$}}}}"',
+            'mkdir -p "$SCRATCH_DIR"',
+            'cleanup() {',
+            '  rc=$?',
+            '  cp -f "$SCRATCH_DIR"/*.fchk "$SCRATCH_DIR"/*.log "$SCRATCH_DIR"/*.out "$SCRATCH_DIR"/*.cub "$SUBMIT_DIR/" 2>/dev/null || true',
+            '  rm -rf "$SCRATCH_DIR"',
+            '  exit $rc',
+            '}',
+            'trap cleanup EXIT',
+            'export GAUSS_SCRDIR="$SCRATCH_DIR"',
+        ])
+
+    safe_in = shlex.quote(input_file)
+    lines.append("")
+    if software == "gaussian":
+        g16_mem = max(1, int(req_mem_gb * 0.82))
+        lines.extend([
+            f"# Recommended %mem={g16_mem}GB (~82% of --mem={req_mem_gb}G), %nprocshared={req_cpus}",
+            f"g16 {safe_in}",
+            'for chk in *.chk; do [ -f "$chk" ] && formchk "$chk" "${chk%.chk}.fchk"; done',
+        ])
+    elif software == "multiwfn":
+        lines.extend([
+            "export KMP_STACKSIZE=200000000",
+            f"Multiwfn_noGUI {safe_in} < multiwfn_cmds.txt > {job_name}_mwfn.log",
+        ])
+    elif software == "orca":
+        maxcore = max(256, int((req_mem_gb * 1024) / (req_cpus * 1.3)))
+        lines.extend([
+            f"# Recommended %maxcore {maxcore} (nprocs * maxcore * 1.3 <= {req_mem_gb} GB)",
+            f"$(command -v orca) {safe_in} > {job_name}.out",
+            f"orca_2mkl {shlex.quote(Path(input_file).stem)} -molden || true",
+        ])
+    elif software == "gromacs":
+        lines.extend([
+            f"gmx mdrun -deffnm {shlex.quote(Path(input_file).stem)} -ntomp {req_cpus} -cpi -append",
+        ])
+
+    return {
+        "ok": True,
+        "preview_only": True,
+        "software": software,
+        "scheduler": scheduler,
+        "cpus": req_cpus,
+        "mem_gb": req_mem_gb,
+        "warnings": warnings,
+        "script": "\n".join(lines) + "\n",
+    }
+
+
 def main():
     data = {}
     if len(sys.argv) >= 3 and sys.argv[1] == "--json":
@@ -495,6 +850,12 @@ def main():
             res = handle_exec_cmd(data)
         elif action == "exec_multiwfn":
             res = handle_exec_multiwfn(data)
+        elif action == "hpc_profiles":
+            res = handle_hpc_profiles(data)
+        elif action == "hpc_probe":
+            res = handle_hpc_probe(data)
+        elif action == "hpc_gen_job":
+            res = handle_hpc_gen_job(data)
         else:
             res = {"ok": False, "error": f"未知 action: {action}"}
         print(json.dumps(res, ensure_ascii=False))

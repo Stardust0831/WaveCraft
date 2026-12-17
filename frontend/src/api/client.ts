@@ -570,6 +570,24 @@ export const api = {
       body: JSON.stringify(params || {}),
     }),
 
+  fetchAgentBridges: () =>
+    reqJson<{
+      ok: boolean;
+      recommended_zero_key: string;
+      providers: Array<{
+        id: string;
+        mode: 'prompt_handoff' | 'cli_bridge' | 'openai_api';
+        name: string;
+        available: boolean;
+        installed?: boolean;
+        models?: string[];
+        base_url?: string;
+        risk_level: 'zero_risk' | 'low_risk';
+        description: string;
+        setup_hint: string;
+      }>;
+    }>('/agent/bridges'),
+
   agentChat: (params: {
     prompt: string;
     file_path?: string;
@@ -579,10 +597,14 @@ export const api = {
     reasoning_effort?: 'none' | 'low' | 'medium' | 'high';
     max_tokens?: number;
     images?: string[];
+    provider_mode?: 'openai_api' | 'prompt_handoff' | 'cli_bridge';
+    cli_provider?: 'gemini' | 'codex' | 'claude' | 'local_browser_gemini';
   }) =>
     reqJson<{
       answer: string;
       report_markdown: string;
+      ready_prompt?: string;
+      bridge_mode?: string;
       steps: Array<{
         type: string;
         title: string;
@@ -727,6 +749,107 @@ export const api = {
     reqJson<{ ok: boolean }>('/remote/config', {
       method: 'POST',
       body: JSON.stringify(config),
+    }),
+
+  getHpcProfiles: () =>
+    reqJson<{
+      ok: boolean;
+      profiles_dir: string;
+      count: number;
+      profiles: Array<{
+        id: string;
+        name: string;
+        transport: string;
+        scheduler: string;
+        ssh_host: string;
+        portal_url: string;
+        allowed_workdir: string;
+        default_partition: string;
+        exclude_nodes: string;
+        allowed_nodes: string;
+        max_cpus_safe: number | null;
+        max_mem_gb_safe: number | null;
+        scratch_mode: string;
+        scratch_root: string;
+        remote_multiwfn_path: string;
+      }>;
+      tools: {
+        ssh: boolean;
+        wsl: boolean;
+        hpc_web_copilot_cli: boolean;
+      };
+    }>('/remote/hpc-profiles'),
+
+  probeHpcCluster: (params: {
+    is_wsl?: boolean;
+    distro?: string;
+    ssh_host?: string;
+    host?: string;
+    port?: number;
+    username?: string;
+    password?: string;
+    key_path?: string;
+    scheduler?: string;
+  }) =>
+    reqJson<{
+      ok: boolean;
+      readonly: boolean;
+      transport: string;
+      host_info: string;
+      scheduler: string;
+      nodes: Array<{
+        node: string;
+        partition: string;
+        state: string;
+        cpus_aiot: string;
+        mem_mb: string;
+        free_mem_mb: string;
+        load: string;
+      }>;
+      nodes_raw: string;
+      queue: Array<{
+        job_id: string;
+        name: string;
+        state: string;
+        elapsed: string;
+        nodes: string;
+        partition: string;
+      }>;
+      queue_raw: string;
+      software: Record<string, string>;
+      error?: string;
+    }>('/remote/hpc-probe', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }),
+
+  generateHpcJobScript: (params: {
+    software: 'gaussian' | 'multiwfn' | 'orca' | 'gromacs';
+    scheduler?: 'slurm' | 'sge' | 'pbs';
+    job_name?: string;
+    input_file?: string;
+    cpus?: number;
+    mem_gb?: number;
+    partition?: string;
+    exclude_nodes?: string;
+    allowed_workdir?: string;
+    max_cpus_safe?: number | null;
+    max_mem_gb_safe?: number | null;
+    scratch_mode?: string;
+    scratch_root?: string;
+  }) =>
+    reqJson<{
+      ok: boolean;
+      preview_only: boolean;
+      software: string;
+      scheduler: string;
+      cpus: number;
+      mem_gb: number;
+      warnings: string[];
+      script: string;
+    }>('/remote/hpc-gen-job', {
+      method: 'POST',
+      body: JSON.stringify(params),
     }),
 
   getCustomMenuTemplates: () =>
