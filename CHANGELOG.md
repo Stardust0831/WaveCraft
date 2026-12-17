@@ -2,6 +2,17 @@
 
 All notable changes to **WaveCraft** are documented in this file.
 
+## [v4.0.20] - 2026-12-17
+
+- **Security Hardening (Red-Team Fixes)**:
+  - **Eliminated Windows `cmd.exe /C` BatBadBut Shell Injection & Multi-Line Prompt Truncation (`main.rs`)**: `run_official_cli_bridge` now resolves npm `.cmd` shims (`gemini.cmd`, `codex.cmd`, `claude.cmd`, `local-browser-mcp.cmd`) directly to `(node.exe, entry.js)` via Win32 `CreateProcessW` (never passing user/molecule prompts through `cmd.exe`), with stdin streaming fallback and fail-closed rejection for non-Node batch wrappers.
+  - **Blocked HPC Job Script Comment-Escape Injection (`scripts/linux_bridge.py`)**: `handle_hpc_gen_job` now strictly rejects `\r`, `\n`, `\0`, `` ` ``, and `;` in `allowed_workdir` and `scratch_root`.
+- **Smarter ORCA `.gbw` Cross-Version Diagnostics (`engine.rs`)**:
+  - Automatically differentiates missing `orca_2mklpath=` from cross-version `TOrcaInfo` / `Data_size` binary incompatibility, surfacing actionable recovery steps (`orca_2mkl <basename> -molden` or cross-version `orca_2json` `.json` transfer) and detecting sibling `.molden.input` / `.molden` files in the same directory.
+- **Included New Features from `main` (`bfc4640` & `5b0e7bd`)**:
+  - Zero-key low-risk AI bridges (`Prompt 接力`, official Gemini/Codex/Claude/local-browser CLI bridges, local Ollama probe) and DeepSeek reasoning/error diagnostics.
+  - Remote HPC Copilot profile discovery (`/api/remote/hpc-profiles`), read-only Slurm/SGE/PBS cluster probe (`/api/remote/hpc-probe`), and guardrail-enforced job script preview (`/api/remote/hpc-gen-job`).
+
 ## [v4.0.19] - 2026-12-16
 
 - **Ultra-HD 120k Packed Float32 Scatter Pipeline + On-Demand 100% Lossless Raw Mode (`parser.rs` & `main.rs`)**:

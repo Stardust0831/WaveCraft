@@ -740,6 +740,10 @@ def handle_hpc_gen_job(payload: Dict[str, Any]) -> Dict[str, Any]:
     scratch_mode = str(payload.get("scratch_mode", "tmp")).strip().lower()
     scratch_root = str(payload.get("scratch_root", "/tmp")).strip() or "/tmp"
 
+    for label, val in [("allowed_workdir", allowed_workdir), ("scratch_root", scratch_root)]:
+        if any(ch in val for ch in ("\n", "\r", "\x00", "`", ";")):
+            raise ValueError(f"{label} 包含非法控制字符或命令分隔符")
+
     for label, val in [("partition", partition), ("exclude_nodes", exclude_nodes)]:
         if val and not _SAFE_TOKEN_RE.match(val):
             raise ValueError(f"非法的 {label} 参数: {val}")

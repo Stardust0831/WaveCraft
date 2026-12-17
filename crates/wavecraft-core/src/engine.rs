@@ -236,8 +236,29 @@ impl MultiwfnEngine {
         if !has_valid_data {
             if extension == "gbw" {
                 let detail = multiwfn_err.unwrap_or_default();
+                let sibling_molden = [
+                    path.with_extension("molden.input"),
+                    path.with_extension("molden"),
+                ]
+                .into_iter()
+                .find(|p| p.is_file());
+                let sibling_hint = match sibling_molden {
+                    Some(p) => format!(
+                        " 检测到同目录已有 {}，可直接加载该文件。",
+                        p.file_name().and_then(|s| s.to_str()).unwrap_or(".molden.input")
+                    ),
+                    None => String::new(),
+                };
+                let is_version_mismatch = detail.contains("TOrcaInfo")
+                    || detail.contains("Data_size")
+                    || detail.to_ascii_lowercase().contains("incompatible");
+                let extra_guidance = if is_version_mismatch {
+                    "检测到 ORCA 跨版本 .gbw 二进制结构不兼容（生成该文件的 ORCA 版本与本机 orca_2mkl 不一致）。建议：① 在原 ORCA 版本中运行 `orca_2mkl <basename> -molden` 生成通用的 .molden.input 再导入；② 或用原版本 `orca_2json` 先转为 .json，再在当前 ORCA 版本转回 .gbw（同时确认 settings.ini 中 orca_2mklpath= 路径正确）。"
+                } else {
+                    "请确认已在 Multiwfn 安装目录的 settings.ini 中正确配置 orca_2mklpath= 指向与该 .gbw 同版本的 ORCA orca_2mkl 可执行文件；若涉及不同 ORCA 版本间传输，可先用原版本 `orca_2mkl <basename> -molden` 转为 .molden.input，或通过 `orca_2json` 经 .json 格式中转。"
+                };
                 return Err(format!(
-                    "无法通过 Multiwfn 读取 ORCA .gbw 文件 ({file_name})。请确认已在 Multiwfn 安装目录的 settings.ini 中正确配置 orca_2mklpath= 指向 ORCA 的 orca_2mkl 可执行文件，或先用 orca_2mkl 转为 .molden.input。{}",
+                    "无法通过 Multiwfn 读取 ORCA .gbw 文件 ({file_name})。{extra_guidance}{sibling_hint}{}",
                     if detail.is_empty() { String::new() } else { format!(" 详情: {detail}") }
                 ));
             }

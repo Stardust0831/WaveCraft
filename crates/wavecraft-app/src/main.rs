@@ -2644,60 +2644,139 @@ async fn agent_bridges_handler() -> Json<serde_json::Value> {
     }))
 }
 
-async fn run_official_cli_bridge(provider: &str, prompt: &str) -> Result<String, String> {
-    let (bin_names, args): (&[&str], Vec<String>) = match provider {
-        "gemini" => (
-            if cfg!(windows) { &["gemini.cmd", "gemini.exe", "gemini"][..] } else { &["gemini"][..] },
-            vec!["-p".to_string(), prompt.to_string()],
-        ),
-        "codex" => (
-            if cfg!(windows) { &["codex.cmd", "codex.exe", "codex"][..] } else { &["codex"][..] },
-            vec![
-                "exec".to_string(),
-                "--skip-git-repo-check".to_string(),
-                prompt.to_string(),
-            ],
-        ),
-        "claude" => (
-            if cfg!(windows) { &["claude.cmd", "claude.exe", "claude"][..] } else { &["claude"][..] },
-            vec!["-p".to_string(), prompt.to_string()],
-        ),
-        "local_browser_gemini" => (
-            if cfg!(windows) {
-                &["local-browser-mcp.cmd", "local-browser-mcp.exe", "local-browser-mcp"][..]
-            } else {
-                &["local-browser-mcp"][..]
-            },
-            vec!["ask".to_string(), prompt.to_string()],
-        ),
-        other => {
-            return Err(format!(
-                "不支持的 CLI 桥接器 '{other}'（仅允许白名单: gemini / codex / claude / local_browser_gemini）"
-            ));
+/// Resolve a Windows npm `.cmd` shim (e.g. `gemini.cmd`, `codex.cmd`, `claude.cmd`, `local-browser-mcp.cmd`)
+/// directly to `(node_exe, entry_js)` so we NEVER invoke `cmd.exe /C` with untrusted or multi-line prompts
+/// (eliminating BatBadBut shell metacharacter injection and multi-line truncation).
+fn resolve_windows_npm_cmd_shim(cmd_path: &Path) -> Option<(PathBuf, PathBuf)> {
+    let text = fs::read_to_string(cmd_path).ok()?;
+    let cmd_dir = cmd_path.parent()?;
+    // Match npm's standard shim pattern: "%dp0%\node_modules\...\something.js" or .cjs/.mjs
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(idx) = trimmed.find("%dp0%\\") {
+            let after = &trimmed[idx + 6..];
+            let rel = after
+                .split(['"', '\'', ' '])
+                .next()
+                .unwrap_or("")
+                .trim();
+            if rel.is_empty() || rel.contains("..") {
+                continue;
+            }
+            let lower = rel.to_ascii_lowercase();
+            if !(lower.ends_with(".js") || lower.ends_with(".cjs") || lower.ends_with(".mjs")) {
+                continue;
+            }
+            let script_path = cmd_dir.join(rel);
+            if script_path.is_file() {
+                let local_node = cmd_dir.join("node.exe");
+                let node_exe = if local_node.is_file() {
+                    local_node
+                } else {
+                    find_cli_in_path(&["node.exe", "node"])?
+                };
+                return Some((node_exe, script_path));
+            }
         }
-    };
+    }
+    None
+}
+
+async fn run_official_cli_bridge(provider: &str, prompt: &str) -> Result<String, String> {
+    let (bin_names, args, stdin_fallback_args): (&[&str], Vec<String>, Option<Vec<String>>) =
+        match provider {
+            "gemini" => (
+                if cfg!(windows) {
+                    &["gemini.cmd", "gemini.exe", "gemini"][..]
+                } else {
+                    &["gemini"][..]
+                },
+                vec!["-p".to_string(), prompt.to_string()],
+                Some(vec!["-p".to_string(), String::new()]),
+            ),
+            "codex" => (
+                if cfg!(windows) {
+                    &["codex.cmd", "codex.exe", "codex"][..]
+                } else {
+                    &["codex"][..]
+                },
+                vec![
+                    "exec".to_string(),
+                    "--skip-git-repo-check".to_string(),
+                    prompt.to_string(),
+                ],
+                Some(vec![
+                    "exec".to_string(),
+                    "--skip-git-repo-check".to_string(),
+                    "-".to_string(),
+                ]),
+            ),
+            "claude" => (
+                if cfg!(windows) {
+                    &["claude.cmd", "claude.exe", "claude"][..]
+                } else {
+                    &["claude"][..]
+                },
+                vec!["-p".to_string(), prompt.to_string()],
+                Some(vec!["-p".to_string(), "-".to_string()]),
+            ),
+            "local_browser_gemini" => (
+                if cfg!(windows) {
+                    &["local-browser-mcp.cmd", "local-browser-mcp.exe", "local-browser-mcp"][..]
+                } else {
+                    &["local-browser-mcp"][..]
+                },
+                vec!["ask".to_string(), prompt.to_string()],
+                None,
+            ),
+            other => {
+                return Err(format!(
+                    "不支持的 CLI 桥接器 '{other}'（仅允许白名单: gemini / codex / claude / local_browser_gemini）"
+                ));
+            }
+        };
 
     let bin_path = find_cli_in_path(bin_names).ok_or_else(|| {
         format!("本机未检测到官方 CLI ({provider})，请先安装并完成官方登录，或切换为「Prompt 接力」模式。")
     })?;
 
-    let mut cmd = if cfg!(windows)
+    let is_win_batch = cfg!(windows)
         && bin_path
             .extension()
             .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
-    {
-        let mut c = tokio::process::Command::new("cmd");
-        c.arg("/C").arg(&bin_path);
-        c
+            .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+
+    let mut pipe_prompt_stdin = false;
+    let mut cmd = if is_win_batch {
+        if let Some((node_exe, entry_js)) = resolve_windows_npm_cmd_shim(&bin_path) {
+            // Direct Win32 CreateProcessW(node.exe, entry_js, args...) — zero cmd.exe parsing!
+            let mut c = tokio::process::Command::new(node_exe);
+            c.arg(entry_js).args(&args);
+            c
+        } else if let Some(safe_args) = stdin_fallback_args {
+            // Never pass untrusted/multi-line prompt on cmd /C argv; stream via stdin instead.
+            pipe_prompt_stdin = true;
+            let mut c = tokio::process::Command::new("cmd");
+            c.arg("/C").arg(&bin_path).args(&safe_args);
+            c
+        } else {
+            return Err(format!(
+                "安全拦截: 无法解析 {provider} 的 Windows 批处理包装器为直接 Node.js 入口，已拒绝通过 cmd.exe /C 传递提示词以防止命令注入。"
+            ));
+        }
     } else {
-        tokio::process::Command::new(&bin_path)
+        let mut c = tokio::process::Command::new(&bin_path);
+        c.args(&args);
+        c
     };
 
-    cmd.args(&args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.stdin(if pipe_prompt_stdin {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
 
     #[cfg(windows)]
     {
@@ -2705,9 +2784,17 @@ async fn run_official_cli_bridge(provider: &str, prompt: &str) -> Result<String,
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let child = cmd
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("启动官方 CLI ({provider}) 失败: {e}"))?;
+
+    if pipe_prompt_stdin {
+        if let Some(mut stdin) = child.stdin.take() {
+            use tokio::io::AsyncWriteExt;
+            let _ = stdin.write_all(prompt.as_bytes()).await;
+            let _ = stdin.shutdown().await;
+        }
+    }
 
     let output = tokio::time::timeout(std::time::Duration::from_secs(90), child.wait_with_output())
         .await
@@ -3500,5 +3587,35 @@ mod tests {
     fn test_strip_matching_outer_quotes_preserves_5prime_filenames() {
         assert_eq!(strip_matching_outer_quotes("5'-GMP.fchk"), "5'-GMP.fchk");
         assert_eq!(strip_matching_outer_quotes("\"5'-GMP.fchk\""), "5'-GMP.fchk");
+    }
+
+    #[test]
+    fn test_resolve_windows_npm_cmd_shim_and_traversal_guard() {
+        let dir = env::temp_dir().join(format!("wc_shim_{}", Uuid::new_v4().simple()));
+        let js_dir = dir.join("node_modules").join("demo");
+        fs::create_dir_all(&js_dir).unwrap();
+        let entry = js_dir.join("cli.js");
+        fs::write(&entry, "console.log('ok');").unwrap();
+        let fake_node = dir.join("node.exe");
+        fs::write(&fake_node, b"MZ").unwrap();
+
+        let good_cmd = dir.join("demo.cmd");
+        fs::write(
+            &good_cmd,
+            "@ECHO off\r\n\"%_prog%\"  \"%dp0%\\node_modules\\demo\\cli.js\" %*\r\n",
+        )
+        .unwrap();
+        let resolved = resolve_windows_npm_cmd_shim(&good_cmd);
+        assert!(resolved.is_some());
+        let (node_p, js_p) = resolved.unwrap();
+        assert_eq!(node_p, fake_node);
+        assert_eq!(js_p, entry);
+
+        // Traversal attempt in .cmd must be rejected
+        let bad_cmd = dir.join("evil.cmd");
+        fs::write(&bad_cmd, "\"%_prog%\" \"%dp0%\\..\\evil.js\" %*\r\n").unwrap();
+        assert!(resolve_windows_npm_cmd_shim(&bad_cmd).is_none());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
