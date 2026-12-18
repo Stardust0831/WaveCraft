@@ -116,7 +116,7 @@ export const DosWorkspace: React.FC<{
             {curve ? (
               <DosChart curve={curve} />
             ) : (
-              <div className="h-[340px] flex items-center justify-center text-xs text-slate-500">
+              <div className="min-h-[240px] h-[340px] resize-y overflow-auto flex items-center justify-center text-xs text-slate-500">
                 点击「生成 TDOS 谱图」绘制总态密度、占据态与虚态密度曲线
               </div>
             )}
@@ -124,10 +124,22 @@ export const DosWorkspace: React.FC<{
         }
         right={
           <div className="glass-panel rounded-2xl p-4">
-            <h3 className="text-xs font-bold text-slate-200 uppercase tracking-wider mb-2.5">
-              分子轨道能级表 ({(orbitals.length ? orbitals : inspection?.orbitals || []).length})
-            </h3>
-            <div className="max-h-[320px] overflow-y-auto rounded-xl border border-slate-800">
+            <div className="flex items-center justify-between gap-2 mb-2.5">
+              <h3 className="text-xs font-bold text-slate-200 uppercase tracking-wider">
+                分子轨道能级表 ({(orbitals.length ? orbitals : inspection?.orbitals || []).length})
+              </h3>
+              <ExportToolbar
+                title={`${inspection?.file_name || 'mol'}_mo_energies`}
+                rows={(orbitals.length ? orbitals : inspection?.orbitals || []).map((o) => ({
+                  MO: o.index,
+                  标签: o.label || '',
+                  自旋: o.spin_type || 'Alpha',
+                  能量_eV: Number(o.energy_ev.toFixed(4)),
+                  占据数: Number(o.occupancy.toFixed(2)),
+                }))}
+              />
+            </div>
+            <div className="min-h-[180px] max-h-[70vh] resize-y overflow-y-auto rounded-xl border border-slate-800">
               <table className="w-full text-xs font-mono">
                 <thead className="bg-slate-900 text-slate-400 sticky top-0">
                   <tr>
@@ -163,12 +175,21 @@ export const DosWorkspace: React.FC<{
   );
 };
 
+function inferSpecTypeFromName(fileName?: string): string {
+  const lower = (fileName || '').toLowerCase();
+  if (lower.includes('vcd')) return 'VCD';
+  if (lower.includes('ecd') || lower.includes('asn_tddft')) return 'ECD';
+  if (lower.includes('raman')) return 'Raman';
+  if (lower.includes('freq') || lower.includes('_ir')) return 'IR';
+  return 'UV-Vis';
+}
+
 export const SpectrumWorkspace: React.FC<{
   inspection: MoleculeInspection | null;
   examples: ExampleFileInfo[];
   onSelectFile: (path: string) => void;
 }> = ({ inspection, examples, onSelectFile }) => {
-  const [specType, setSpecType] = useState('UV-Vis');
+  const [specType, setSpecType] = useState(() => inferSpecTypeFromName(inspection?.file_name));
   const [broadening, setBroadening] = useState<'Gaussian' | 'Lorentzian'>('Gaussian');
   const [fwhm, setFwhm] = useState(20);
   const [curve, setCurve] = useState<SpectrumCurve | null>(null);
@@ -198,6 +219,13 @@ export const SpectrumWorkspace: React.FC<{
 
   const runSpectrum = async () => {
     if (!inspection) return;
+    const ext = inspection.extension.toLowerCase();
+    if (!['out', 'log', 'txt', 'dat', 'csv'].includes(ext)) {
+      setError(
+        `当前文件 ${inspection.file_name} (.${inspection.extension}) 仅含基态结构/波函数，不包含振动频率或激发态跃迁数据；请打开含 # freq 或 # td 的 .out/.log 输出文件，或点击上方推荐示例。`
+      );
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -300,6 +328,32 @@ export const SpectrumWorkspace: React.FC<{
         </div>
       )}
 
+      {/* Crystal-clear file requirement guidance when a ground-state wavefunction (.fchk/.wfn/.xyz) is loaded */}
+      {inspection &&
+        !['out', 'log', 'txt', 'dat', 'csv'].includes(inspection.extension.toLowerCase()) && (
+          <div className="p-3.5 rounded-2xl bg-sky-500/10 border border-sky-400/35 text-xs text-slate-200 space-y-2">
+            <div className="font-bold text-sky-300 flex items-center gap-2">
+              <span>光谱分析输入文件说明（当前已载入：{inspection.file_name}）</span>
+            </div>
+            <p className="text-slate-300 leading-relaxed">
+              当前文件为 <code className="px-1 py-0.5 rounded bg-slate-900 text-amber-300">.{inspection.extension}</code>（仅包含基态结构/波函数，不包含振动频率或电子激发态跃迁信息），因此无法直接展宽光谱。
+            </p>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px] font-mono">
+              <div className="p-2 rounded-xl bg-slate-950/80 border border-slate-800">
+                <span className="text-emerald-300 font-bold">IR / Raman / VCD 振动光谱：</span>
+                <span className="text-slate-300">需加载含频率分析（Gaussian <code className="text-sky-300"># freq</code> 或 ORCA <code className="text-sky-300">! Freq</code>）的 <code className="text-amber-300">.log / .out</code> 输出文件</span>
+              </div>
+              <div className="p-2 rounded-xl bg-slate-950/80 border border-slate-800">
+                <span className="text-violet-300 font-bold">UV-Vis / ECD 电子吸收光谱：</span>
+                <span className="text-slate-300">需加载含激发态计算（Gaussian <code className="text-sky-300"># td</code> 或 ORCA <code className="text-sky-300">%tddft</code>）的 <code className="text-amber-300">.log / .out</code> 输出文件（或两列数据 <code className="text-amber-300">.txt/.csv</code>）</span>
+              </div>
+            </div>
+            <p className="text-[11px] text-slate-400">
+              普通几何优化（仅 <code className="text-slate-300">Opt</code>）或基态单点（仅 <code className="text-slate-300">SP</code>）结果不含上述数据。您可以点击顶部「打开文件」载入自己的 <code className="text-slate-300">.log/.out</code>，或直接点击上方推荐的 Multiwfn 光谱示例文件立即体验！
+            </p>
+          </div>
+        )}
+
       {error && (
         <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200">
           {error}
@@ -314,7 +368,7 @@ export const SpectrumWorkspace: React.FC<{
             {curve && curve.peaks.length > 0 ? (
               <SpectrumChart curve={curve} />
             ) : (
-              <div className="h-[340px] flex items-center justify-center text-xs text-slate-500">
+              <div className="min-h-[240px] h-[340px] resize-y overflow-auto flex items-center justify-center text-xs text-slate-500">
                 选择含频率/TDDFT 激发态的 .out/.log 文件并点击「模拟展宽光谱」
               </div>
             )}
@@ -322,10 +376,20 @@ export const SpectrumWorkspace: React.FC<{
         }
         right={
           <div className="glass-panel rounded-2xl p-4">
-            <h3 className="text-xs font-bold text-slate-200 uppercase tracking-wider mb-2.5">
-              跃迁 / 振动峰列表
-            </h3>
-            <div className="max-h-[320px] overflow-y-auto rounded-xl border border-slate-800">
+            <div className="flex items-center justify-between gap-2 mb-2.5 flex-wrap">
+              <h3 className="text-xs font-bold text-slate-200 uppercase tracking-wider">
+                跃迁 / 振动峰列表 ({curve?.peaks.length || 0})
+              </h3>
+              <ExportToolbar
+                title={`${inspection?.file_name || 'spec'}_${specType}_peaks`}
+                rows={curve?.peaks.map((p) => ({
+                  序号: p.index,
+                  位置: Number(p.x_value.toFixed(4)),
+                  强度: Number(p.intensity.toFixed(6)),
+                }))}
+              />
+            </div>
+            <div className="min-h-[180px] max-h-[70vh] resize-y overflow-y-auto rounded-xl border border-slate-800">
               <table className="w-full text-xs font-mono">
                 <thead className="bg-slate-900 text-slate-400 sticky top-0">
                   <tr>
@@ -839,7 +903,7 @@ export const WeakInteractionWorkspace: React.FC<{
                     taskId={lastTaskId}
                   />
                 ) : (
-                  <div className="h-[340px] flex flex-col items-center justify-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-2xl p-6 bg-slate-950/40">
+                  <div className="min-h-[240px] h-[340px] resize-y overflow-auto flex flex-col items-center justify-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-2xl p-6 bg-slate-950/40">
                     <Sparkles className="w-8 h-8 text-slate-600 mb-2" />
                     <p className="font-medium text-slate-300">未生成相互作用散点数据</p>
                     <p className="text-[11px] mt-1 text-slate-500">
@@ -967,7 +1031,7 @@ export const WeakInteractionWorkspace: React.FC<{
                 taskId={lastTaskId}
               />
             ) : (
-              <div className="h-[360px] flex items-center justify-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-2xl">
+              <div className="min-h-[240px] h-[360px] resize-y overflow-auto flex items-center justify-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-2xl">
                 点击上方「计算弱相互作用」生成精细散点图
               </div>
             ))}

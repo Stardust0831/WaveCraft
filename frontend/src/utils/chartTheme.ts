@@ -7,6 +7,24 @@
 
 export type ChartBgKind = 'solid' | 'transparent';
 export type ChartFontWeight = '400' | '600' | '700';
+export type ChartAxisFrame = 'box' | 'l-axes';
+
+export interface ChartColorPalettePreset {
+  id: string;
+  name: string;
+  primary: string;
+  secondary: string;
+  accent: string;
+}
+
+export const CHART_COLOR_PALETTES: ChartColorPalettePreset[] = [
+  { id: 'classic-br', name: '经典蓝/红', primary: '#0284c7', secondary: '#e11d48', accent: '#10b981' },
+  { id: 'okabe-ito', name: 'Nature 蓝/橙 (色盲友好)', primary: '#0072B2', secondary: '#D55E00', accent: '#009E73' },
+  { id: 'teal-violet', name: '期刊青/紫', primary: '#0d9488', secondary: '#7c3aed', accent: '#f59e0b' },
+  { id: 'origin-ink', name: 'Origin 墨黑/深红', primary: '#0f172a', secondary: '#dc2626', accent: '#2563eb' },
+  { id: 'emerald-rose', name: '绿/玫红', primary: '#059669', secondary: '#e11d48', accent: '#0284c7' },
+  { id: 'indigo-amber', name: '靛蓝/琥珀金', primary: '#4f46e5', secondary: '#d97706', accent: '#06b6d4' },
+];
 
 export interface ChartStyleConfig {
   presetId: string;
@@ -17,9 +35,14 @@ export interface ChartStyleConfig {
   borderColor: string;
   gridColor: string;
   fontFamily: string;
-  fontScale: number; // 0.85 .. 1.4
+  fontScale: number; // 0.85 .. 1.45
   fontWeight: ChartFontWeight;
   showGrid: boolean;
+  axisFrame: ChartAxisFrame;
+  paletteId: string;
+  primaryColor: string;
+  secondaryColor: string;
+  accentColor: string;
 }
 
 export interface ChartStylePreset {
@@ -29,7 +52,7 @@ export interface ChartStylePreset {
   desc: string;
   swatchBg: string;
   swatchText: string;
-  config: Omit<ChartStyleConfig, 'presetId'>;
+  config: Omit<ChartStyleConfig, 'presetId' | 'axisFrame' | 'paletteId' | 'primaryColor' | 'secondaryColor' | 'accentColor'>;
 }
 
 export const CHART_FONT_OPTIONS: Array<{ label: string; value: string; short: string }> = [
@@ -187,6 +210,11 @@ export const CHART_STYLE_PRESETS: ChartStylePreset[] = [
 export const DEFAULT_CHART_STYLE: ChartStyleConfig = {
   presetId: CHART_STYLE_PRESETS[0].id,
   ...CHART_STYLE_PRESETS[0].config,
+  axisFrame: 'box',
+  paletteId: CHART_COLOR_PALETTES[0].id,
+  primaryColor: CHART_COLOR_PALETTES[0].primary,
+  secondaryColor: CHART_COLOR_PALETTES[0].secondary,
+  accentColor: CHART_COLOR_PALETTES[0].accent,
 };
 
 const STORAGE_KEY = 'wavecraft_pub_chart_style_v1';
@@ -208,9 +236,17 @@ export function isDarkStyle(style: ChartStyleConfig): boolean {
   return hexLuminance(style.bgColor) < 0.45;
 }
 
-export function applyPreset(presetId: string): ChartStyleConfig {
+export function applyPreset(presetId: string, current?: ChartStyleConfig): ChartStyleConfig {
   const found = CHART_STYLE_PRESETS.find((p) => p.id === presetId) ?? CHART_STYLE_PRESETS[0];
-  return { presetId: found.id, ...found.config };
+  return {
+    presetId: found.id,
+    ...found.config,
+    axisFrame: current?.axisFrame ?? DEFAULT_CHART_STYLE.axisFrame,
+    paletteId: current?.paletteId ?? DEFAULT_CHART_STYLE.paletteId,
+    primaryColor: current?.primaryColor ?? DEFAULT_CHART_STYLE.primaryColor,
+    secondaryColor: current?.secondaryColor ?? DEFAULT_CHART_STYLE.secondaryColor,
+    accentColor: current?.accentColor ?? DEFAULT_CHART_STYLE.accentColor,
+  };
 }
 
 export function loadGlobalChartStyle(): ChartStyleConfig {

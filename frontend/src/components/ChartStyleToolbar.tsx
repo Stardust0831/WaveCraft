@@ -2,8 +2,10 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, Download, Palette } from 'lucide-react';
 import {
   applyPreset,
+  CHART_COLOR_PALETTES,
   CHART_FONT_OPTIONS,
   CHART_STYLE_PRESETS,
+  type ChartAxisFrame,
   type ChartFontWeight,
   type ChartStyleConfig,
   hexLuminance,
@@ -94,7 +96,7 @@ export const ChartStyleToolbar: React.FC<ChartStyleToolbarProps> = ({
       {/* Floating Style Popover */}
       {openMenu === 'style' && (
         <div
-          className="absolute right-0 top-full mt-1.5 z-50 w-[340px] rounded-xl bg-slate-950/98 border border-slate-700/90 shadow-2xl p-3 text-slate-200 backdrop-blur-md"
+          className="absolute right-0 top-full mt-1.5 z-50 w-[340px] rounded-xl bg-[#0a101e] border border-slate-700 shadow-2xl p-3 text-slate-100"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="flex items-center justify-between mb-2">
@@ -112,7 +114,7 @@ export const ChartStyleToolbar: React.FC<ChartStyleToolbarProps> = ({
                 <button
                   key={p.id}
                   type="button"
-                  onClick={() => onChange(applyPreset(p.id))}
+                  onClick={() => onChange(applyPreset(p.id, style))}
                   title={p.desc}
                   className={`flex items-center gap-2 px-2 py-1.5 rounded-lg border text-left transition-all ${
                     active
@@ -280,6 +282,94 @@ export const ChartStyleToolbar: React.FC<ChartStyleToolbarProps> = ({
             </div>
           </div>
 
+          {/* Series Color Palette & Custom Colors */}
+          <div className="mb-2.5">
+            <div className="text-[10px] font-semibold text-slate-400 mb-1">数据曲线 / 柱状图配色方案</div>
+            <div className="flex flex-wrap items-center gap-1 mb-1.5">
+              {CHART_COLOR_PALETTES.map((pal) => {
+                const active = style.paletteId === pal.id;
+                return (
+                  <button
+                    key={pal.id}
+                    type="button"
+                    onClick={() =>
+                      onChange({
+                        paletteId: pal.id,
+                        primaryColor: pal.primary,
+                        secondaryColor: pal.secondary,
+                        accentColor: pal.accent,
+                      })
+                    }
+                    className={`inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded border transition-colors ${
+                      active
+                        ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200 font-semibold'
+                        : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500'
+                    }`}
+                  >
+                    <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: pal.primary }} />
+                    <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: pal.secondary }} />
+                    <span>{pal.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex items-center gap-2 text-[10px] text-slate-300">
+              <label className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900 cursor-pointer">
+                <input
+                  type="color"
+                  value={style.primaryColor}
+                  onChange={(e) => onChange({ paletteId: 'custom', primaryColor: e.target.value })}
+                  className="w-3.5 h-3.5 bg-transparent border-0 p-0 cursor-pointer"
+                />
+                <span>主色/正值</span>
+              </label>
+              <label className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900 cursor-pointer">
+                <input
+                  type="color"
+                  value={style.secondaryColor}
+                  onChange={(e) => onChange({ paletteId: 'custom', secondaryColor: e.target.value })}
+                  className="w-3.5 h-3.5 bg-transparent border-0 p-0 cursor-pointer"
+                />
+                <span>辅色/负值</span>
+              </label>
+              <label className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900 cursor-pointer">
+                <input
+                  type="color"
+                  value={style.accentColor}
+                  onChange={(e) => onChange({ paletteId: 'custom', accentColor: e.target.value })}
+                  className="w-3.5 h-3.5 bg-transparent border-0 p-0 cursor-pointer"
+                />
+                <span>强调色</span>
+              </label>
+            </div>
+          </div>
+
+          {/* Axis Frame Style (Full Box vs L-Axes) */}
+          <div className="mb-2.5">
+            <div className="text-[10px] font-semibold text-slate-400 mb-1">坐标轴边框样式</div>
+            <div className="inline-flex w-full rounded-md border border-slate-700 overflow-hidden bg-slate-900">
+              {(
+                [
+                  ['box', '全轴封闭框 (四面框 · ACS/Origin)'],
+                  ['l-axes', '左下双轴 (半开放 · Nature/简洁)'],
+                ] as Array<[ChartAxisFrame, string]>
+              ).map(([frame, lbl]) => (
+                <button
+                  key={frame}
+                  type="button"
+                  onClick={() => onChange({ axisFrame: frame })}
+                  className={`flex-1 text-[10px] py-1 px-1.5 transition-colors ${
+                    style.axisFrame === frame
+                      ? 'bg-cyan-500/25 text-cyan-200 font-bold'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+          </div>
+
           {/* Grid toggle & Sync all */}
           <div className="flex items-center justify-between pt-2 border-t border-slate-800">
             <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
@@ -312,7 +402,7 @@ export const ChartStyleToolbar: React.FC<ChartStyleToolbarProps> = ({
       {/* Floating Multi-Format Export Dropdown */}
       {openMenu === 'export' && (
         <div
-          className="absolute right-0 top-full mt-1.5 z-50 w-[260px] rounded-xl bg-slate-950/98 border border-slate-700/90 shadow-2xl p-1.5 text-slate-200 backdrop-blur-md"
+          className="absolute right-0 top-full mt-1.5 z-50 w-[260px] rounded-xl bg-[#0a101e] border border-slate-700 shadow-2xl p-1.5 text-slate-100"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="px-2 py-1 text-[10px] font-semibold text-slate-400 border-b border-slate-800 mb-1">

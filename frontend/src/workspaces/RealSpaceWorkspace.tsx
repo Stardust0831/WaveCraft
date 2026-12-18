@@ -122,6 +122,7 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
       setCubeId(res.cube_id);
       setColorCubeId(res.color_cube_id);
       setIsovalue(0.001);
+      setIsoOpacity(1.0);
       setSlice(res.slice_2d);
       setIsosurface(res.isosurface);
       setColormap('rdbu');
@@ -305,11 +306,15 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
               onChange={(e) => setColormap(e.target.value as ColormapName)}
               className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-100"
             >
-              <option value="viridis">Viridis (经典感知均匀)</option>
+              <option value="multiwfn-rainbow">Multiwfn 经典彩虹 (文献常用)</option>
+              <option value="viridis">Viridis (感知均匀)</option>
               <option value="plasma">Plasma (高对比紫橙)</option>
               <option value="inferno">Inferno (黑金高动态)</option>
+              <option value="magma">Magma (柔和高动态)</option>
+              <option value="bwr">BWR (VMD 蓝白红)</option>
               <option value="coolwarm">Coolwarm (正负双极)</option>
               <option value="rdbu">RdBu (红蓝对比)</option>
+              <option value="custom">自定义三段配色...</option>
             </select>
           </div>
 
@@ -422,8 +427,10 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
                 <Heatmap2DCanvas
                   slice={slice}
                   colormap={colormap}
+                  bonds={inspection?.bonds || []}
                   showAtoms={showAtoms}
                   showContours={showContours}
+                  funcName={colorCubeId ? 'ESP' : activeFunc?.name}
                 />
                 <div className="flex items-center gap-3 text-xs">
                   <span className="text-slate-400 shrink-0">
@@ -463,21 +470,32 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
               }
               heightClass="h-[440px]"
             />
-            <div className="glass-panel rounded-xl px-4 py-2.5 flex items-center gap-3 text-xs">
-              <span className="text-slate-400 shrink-0">3D 等值面阈值</span>
+            <div className="glass-panel rounded-xl px-4 py-2.5 flex items-center gap-3 text-xs flex-wrap">
+              <span className="text-slate-300 shrink-0">3D 等值面阈值</span>
               <input
                 type="range"
-                min={colorCubeId ? 0.001 : 0.005}
+                min={colorCubeId ? 0.0005 : 0.001}
                 max={0.35}
-                step={colorCubeId ? 0.001 : 0.005}
-                value={isovalue}
+                step={colorCubeId ? 0.0005 : 0.002}
+                value={Math.min(0.35, Math.max(colorCubeId ? 0.0005 : 0.001, isovalue))}
                 onChange={(e) => handleIsoSlider(parseFloat(e.target.value))}
-                className="flex-1 accent-cyan-400 cursor-pointer"
+                className="flex-1 min-w-[140px] accent-cyan-400 cursor-pointer"
               />
-              <span className="font-mono text-cyan-300 w-24 text-right">
-                {activeFunc?.signed && !colorCubeId ? '±' : ''}
-                {isovalue.toFixed(3)} a.u.
-              </span>
+              <div className="flex items-center gap-1 shrink-0">
+                <input
+                  type="number"
+                  step={0.001}
+                  min={0.0001}
+                  value={isovalue}
+                  onChange={(e) => {
+                    const v = parseFloat(e.target.value);
+                    if (Number.isFinite(v) && v > 0) handleIsoSlider(v);
+                  }}
+                  className="w-24 bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 font-mono text-cyan-300 text-xs"
+                  title="可直接输入任意正等值面阈值 (a.u.)"
+                />
+                <span className="font-mono text-slate-400">a.u.</span>
+              </div>
             </div>
 
             {colorCubeId && (

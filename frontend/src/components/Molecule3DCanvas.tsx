@@ -41,6 +41,7 @@ import {
   type PublicationBgMode,
   type SecondaryEspUnit,
 } from '../utils/publicationExport';
+import { exportCanvasFigure, type ExportFigureFormat } from '../utils/figureExport';
 import type {
   Atom3D,
   BondLink,
@@ -207,7 +208,11 @@ interface Molecule3DCanvasProps {
   bondOrders?: BondOrderEntry[];
   isosurface?: DualIsosurfaceResult | null;
   criticalPoints?: CriticalPoint[];
+  dipoleVector?: { x: number; y: number; z: number; total?: number } | null;
+  atomDeviations?: { atom_index: number; deviation_angstrom: number }[];
   isoOpacity?: number;
+  isoPosColor?: string;
+  isoNegColor?: string;
   onIsoOpacityChange?: (v: number) => void;
   onSelectFragmentAtoms?: (rangeExpr: string) => void;
   title?: string;
@@ -216,7 +221,20 @@ interface Molecule3DCanvasProps {
   resizable?: boolean;
 }
 
-type RenderStyle = 'ball-stick' | 'spacefill' | 'wireframe';
+function deviationToBwrHex(ds: number, limit: number): number {
+  const norm = Math.max(-1, Math.min(1, ds / Math.max(0.6, limit)));
+  const c = new THREE.Color();
+  if (norm < 0) {
+    const t = -norm;
+    c.setRGB(1.0 - 0.9 * t, 1.0 - 0.9 * t, 1.0);
+  } else {
+    const t = norm;
+    c.setRGB(1.0, 1.0 - 0.9 * t, 1.0 - 0.9 * t);
+  }
+  return c.getHex();
+}
+
+type RenderStyle = 'ball-stick' | 'spacefill' | 'wireframe' | 'licorice';
 
 function chargeToHexColor(q: number): number {
   // Negative -> warm red/amber, Neutral -> slate-white, Positive -> sky/indigo blue
@@ -265,7 +283,11 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
   bondOrders,
   isosurface,
   criticalPoints,
+  dipoleVector,
+  atomDeviations,
   isoOpacity = 0.62,
+  isoPosColor = '#0ea5e9',
+  isoNegColor = '#f43f5e',
   onIsoOpacityChange,
   onSelectFragmentAtoms,
   title = '3D 量子分子视口',
@@ -320,6 +342,8 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
   const [colorByCharge, setColorByCharge] = useState(false);
   const [showIso, setShowIso] = useState(true);
   const [isoWireframe, setIsoWireframe] = useState(false);
+  const [antiClip, setAntiClip] = useState(true);
+  const maxMolRadiusRef = useRef<number>(4.0);
   const [pubPanelOpen, setPubPanelOpen] = useState(false);
   const [pubBgMode, setPubBgMode] = useState<PublicationBgMode>('transparent');
   const [pubScale, setPubScale] = useState<number>(3);
@@ -488,7 +512,7 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
       const customEv = ev as CustomEvent<{ action: string; value?: any }>;
       if (!customEv.detail) return;
       const { action, value } = customEv.detail;
-      if (action === 'setStyle' && (value === 'ball-stick' || value === 'spacefill' || value === 'wireframe')) {
+      if (action === 'setStyle' && (value === 'ball-stick' || value === 'spacefill' || value === 'wireframe' || value === 'licorice')) {
         setStyle(value);
       } else if (action === 'setShowSymbols') {
         setShowSymbols(Boolean(value));
@@ -716,6 +740,18 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
         }
       }
 
+      // 3. Adaptive near/far clip planes based on camera distance for rock-solid WebGL Z-buffer precision
+      if (camera && ctrl) {
+        const camDist = camera.position.distanceTo(ctrl.target);
+        const targetNear = Math.max(0.05, Math.min(camDist * 0.025, 1.2));
+        const targetFar = Math.max(600, camDist * 10 + maxMolRadiusRef.current * 4);
+        if (Math.abs(camera.near - targetNear) > 0.02 || Math.abs(camera.far - targetFar) > 50) {
+          camera.near = targetNear;
+          camera.far = targetFar;
+          camera.updateProjectionMatrix();
+        }
+      }
+
       renderer.render(scene, camera);
     };
     animate();
@@ -789,17 +825,30 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
     const sphereGeo = new THREE.SphereGeometry(1, 32, 24);
     const cylGeo = new THREE.CylinderGeometry(1, 1, 1, 18);
 
+    const devMap = new Map<number, number>();
+    let maxAbsDev = 0.6;
+    if (atomDeviations && atomDeviations.length > 0) {
+      for (const d of atomDeviations) {
+        devMap.set(d.atom_index, d.deviation_angstrom);
+        maxAbsDev = Math.max(maxAbsDev, Math.abs(d.deviation_angstrom));
+      }
+    }
+
     // Atoms
     for (const atom of atoms) {
       let radius = Math.max(0.22, atom.covalent_radius * 0.42);
       if (style === 'spacefill') radius = atom.vdw_radius * 0.72;
       if (style === 'wireframe') radius = 0.09;
+      if (style === 'licorice') radius = 0.16;
 
       const q = chargeMap.get(atom.index);
+      const dev = devMap.get(atom.index);
       const colorHex =
-        colorByCharge && q !== undefined
-          ? chargeToHexColor(q)
-          : new THREE.Color(atom.color || '#94a3b8').getHex();
+        dev !== undefined
+          ? deviationToBwrHex(dev, maxAbsDev)
+          : colorByCharge && q !== undefined
+            ? chargeToHexColor(q)
+            : new THREE.Color(atom.color || '#94a3b8').getHex();
 
       const isSelected = selectedIndices.includes(atom.index);
       const mat = new THREE.MeshStandardMaterial({
@@ -858,7 +907,9 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
         const bondRadius =
           style === 'wireframe'
             ? 0.045
-            : Math.min(0.16, 0.075 + Math.max(0, realOrder - 0.5) * 0.035);
+            : style === 'licorice'
+              ? 0.16
+              : Math.min(0.16, 0.075 + Math.max(0, realOrder - 0.5) * 0.035);
 
         const quat = new THREE.Quaternion().setFromUnitVectors(up, dir.clone().normalize());
         const mat = new THREE.MeshStandardMaterial({
@@ -899,44 +950,55 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
       }
     }
 
-    // Dual-phase 3D Marching Cubes Isosurface (supports mapped BGR / BWR vertex colors)
+    // Dual-phase 3D Marching Cubes Isosurface (Zero-penetration opaque OR 2-pass FrontSide depth-prepass translucent)
     if (showIso && isosurface) {
+      const isOpaque = isoOpacity >= 0.99;
+      const addIsosurfaceLayer = (geom: THREE.BufferGeometry, colorHex: number, hasColors: boolean) => {
+        if (!isOpaque && !isoWireframe) {
+          // Pass 1: Depth Pre-Pass locks ONLY the closest outward shell so back faces & far dimer lobes NEVER stripe or bleed through
+          const depthMat = new THREE.MeshBasicMaterial({
+            colorWrite: false,
+            depthWrite: true,
+            depthTest: true,
+            side: THREE.FrontSide,
+          });
+          const depthMesh = new THREE.Mesh(geom, depthMat);
+          depthMesh.position.set(-center.x, -center.y, -center.z);
+          depthMesh.renderOrder = 10;
+          group.add(depthMesh);
+        }
+
+        const mat = new THREE.MeshPhysicalMaterial({
+          color: hasColors ? 0xffffff : colorHex,
+          vertexColors: hasColors,
+          transparent: !isOpaque,
+          opacity: isOpaque ? 1.0 : isoOpacity,
+          roughness: 0.28,
+          metalness: 0.08,
+          side: isoWireframe ? THREE.DoubleSide : THREE.FrontSide,
+          wireframe: isoWireframe,
+          depthWrite: isOpaque,
+          depthTest: true,
+          depthFunc: isOpaque ? THREE.LessEqualDepth : THREE.LessEqualDepth,
+        });
+        const mesh = new THREE.Mesh(geom, mat);
+        mesh.position.set(-center.x, -center.y, -center.z);
+        mesh.renderOrder = isOpaque ? 2 : 11;
+        group.add(mesh);
+      };
+
       if (isosurface.positive && isosurface.positive.triangle_count > 0) {
         const hasColors = !!(isosurface.positive.colors && isosurface.positive.colors.length > 0);
         const posGeom = buildMeshGeometry(isosurface.positive);
-        const posMat = new THREE.MeshPhysicalMaterial({
-          color: hasColors ? 0xffffff : (isosurface.has_negative ? 0x0ea5e9 : 0x22d3ee),
-          vertexColors: hasColors,
-          transparent: true,
-          opacity: isoOpacity,
-          roughness: 0.28,
-          metalness: 0.08,
-          side: THREE.DoubleSide,
-          wireframe: isoWireframe,
-          depthWrite: false,
-        });
-        const posMesh = new THREE.Mesh(posGeom, posMat);
-        posMesh.position.set(-center.x, -center.y, -center.z);
-        group.add(posMesh);
+        const posColorHex = new THREE.Color(isoPosColor || '#0ea5e9').getHex();
+        addIsosurfaceLayer(posGeom, posColorHex, hasColors);
       }
 
       if (isosurface.negative && isosurface.negative.triangle_count > 0) {
         const hasColors = !!(isosurface.negative.colors && isosurface.negative.colors.length > 0);
         const negGeom = buildMeshGeometry(isosurface.negative);
-        const negMat = new THREE.MeshPhysicalMaterial({
-          color: hasColors ? 0xffffff : 0xf43f5e,
-          vertexColors: hasColors,
-          transparent: true,
-          opacity: isoOpacity,
-          roughness: 0.28,
-          metalness: 0.08,
-          side: THREE.DoubleSide,
-          wireframe: isoWireframe,
-          depthWrite: false,
-        });
-        const negMesh = new THREE.Mesh(negGeom, negMat);
-        negMesh.position.set(-center.x, -center.y, -center.z);
-        group.add(negMesh);
+        const negColorHex = new THREE.Color(isoNegColor || '#f43f5e').getHex();
+        addIsosurfaceLayer(negGeom, negColorHex, hasColors);
       }
     }
 
@@ -948,10 +1010,6 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
           return selectedIndices.includes(a.index);
         }
         if (labelScope === 'heavy') {
-          return a.symbol !== 'H' || selectedIndices.includes(a.index);
-        }
-        // 'all': for very large molecules (>150), fallback to heavy atoms unless selected to prevent severe clutter
-        if (atoms.length > 150) {
           return a.symbol !== 'H' || selectedIndices.includes(a.index);
         }
         return true;
@@ -977,7 +1035,9 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
             ? a.vdw_radius * 0.72
             : style === 'wireframe'
               ? 0.14
-              : Math.max(0.22, a.covalent_radius * 0.42);
+              : style === 'licorice'
+                ? 0.16
+                : Math.max(0.22, a.covalent_radius * 0.42);
         const atomPos = new THREE.Vector3(a.x - center.x, a.y - center.y, a.z - center.z);
         sprite.position.copy(atomPos);
         group.add(sprite);
@@ -986,10 +1046,57 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
       }
     }
 
+    // 3D Dipole Moment Vector Arrow (proportional to molecular span)
+    if (dipoleVector) {
+      const dv = new THREE.Vector3(dipoleVector.x, dipoleVector.y, dipoleVector.z);
+      const mag = dv.length();
+      if (mag > 1e-4) {
+        let maxR = 1.5;
+        for (const a of atoms) {
+          const r = Math.hypot(a.x - center.x, a.y - center.y, a.z - center.z);
+          if (r > maxR) maxR = r;
+        }
+        const arrowLen = Math.max(2.2, Math.min(7.5, maxR * 0.85));
+        const headLen = arrowLen * 0.24;
+        const shaftLen = arrowLen - headLen;
+        const dirVec = dv.clone().normalize();
+        const origin = dirVec.clone().multiplyScalar(-arrowLen * 0.35);
+
+        const arrowGroup = new THREE.Group();
+        const goldMat = new THREE.MeshStandardMaterial({
+          color: 0xf59e0b,
+          emissive: 0xb45309,
+          emissiveIntensity: 0.25,
+          roughness: 0.25,
+          metalness: 0.45,
+        });
+        const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, shaftLen, 20), goldMat);
+        shaft.position.y = shaftLen / 2;
+        arrowGroup.add(shaft);
+
+        const cone = new THREE.Mesh(new THREE.ConeGeometry(0.26, headLen, 24), goldMat);
+        cone.position.y = shaftLen + headLen / 2;
+        arrowGroup.add(cone);
+
+        arrowGroup.position.copy(origin);
+        arrowGroup.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dirVec);
+        group.add(arrowGroup);
+      }
+    }
+
     scene.add(group);
 
     // Auto-center and fit camera squarely whenever molecule changes or loads
     if (atoms.length > 0) {
+      let maxR = 2.0;
+      for (const a of atoms) {
+        const d = Math.hypot(a.x - center.x, a.y - center.y, a.z - center.z);
+        if (d > maxR) maxR = d;
+      }
+      if (isosurface) maxR *= 1.25;
+      maxMolRadiusRef.current = maxR;
+      controls.minDistance = antiClip ? Math.max(1.2, maxR * 0.45) : 0.25;
+
       const currentMolKey = `${atoms.length}_${atoms[0].x.toFixed(2)}_${atoms[atoms.length - 1].z.toFixed(2)}_${criticalPoints?.length || 0}`;
       if (lastMoleculeKeyRef.current !== currentMolKey) {
         lastMoleculeKeyRef.current = currentMolKey;
@@ -1012,12 +1119,25 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
     isosurface,
     showIso,
     isoOpacity,
+    isoPosColor,
+    isoNegColor,
     isoWireframe,
+    dipoleVector,
+    atomDeviations,
     criticalPoints,
     showSymbols,
     showIndices,
     labelScope,
+    antiClip,
   ]);
+
+  useEffect(() => {
+    if (controlsRef.current) {
+      controlsRef.current.minDistance = antiClip
+        ? Math.max(1.2, maxMolRadiusRef.current * 0.45)
+        : 0.25;
+    }
+  }, [antiClip]);
 
   // Dedicated on-screen D-pad navigation helpers
   const nudgePan = (dx: number, dy: number) => {
@@ -1041,7 +1161,8 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
     const ctrl = controlsRef.current;
     if (!cam || !ctrl) return;
     const offset = cam.position.clone().sub(ctrl.target);
-    const newLen = Math.max(1.5, Math.min(200, offset.length() * factor));
+    const minLen = antiClip ? Math.max(1.2, maxMolRadiusRef.current * 0.45) : 0.25;
+    const newLen = Math.max(minLen, Math.min(300, offset.length() * factor));
     offset.setLength(newLen);
     cam.position.copy(ctrl.target).add(offset);
     ctrl.update();
@@ -1202,7 +1323,8 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
   const exportSnapshot = (
     bgMode: PublicationBgMode = 'dark',
     scaleFactor = 1,
-    includeColorbar = false
+    includeColorbar = false,
+    format: ExportFigureFormat = 'png-600'
   ) => {
     const renderer = rendererRef.current;
     const scene = sceneRef.current;
@@ -1215,7 +1337,7 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
     const origPixelRatio = renderer.getPixelRatio();
     const origBg = scene.background;
 
-    // Temporarily hide selection rings and reset selection emissive highlights so exported PNG is 100% pure
+    // Temporarily hide selection rings and reset selection emissive highlights so exported figure is 100% pure
     const hiddenObjects: THREE.Object3D[] = [];
     const restoredEmissives: { mat: THREE.MeshStandardMaterial; intensity: number }[] = [];
     scene.traverse((obj) => {
@@ -1252,24 +1374,23 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
       includeColorbar &&
       (isosurface?.color_scale === 'bwr' || isosurface?.color_scale === 'bgr');
 
-    let finalDataUrl: string;
-    if (hasMappedScale) {
-      const renderW = renderer.domElement.width;
-      const renderH = renderer.domElement.height;
-      const footerH = Math.round(135 * effectiveScale);
-      const outCanvas = document.createElement('canvas');
-      outCanvas.width = renderW;
-      outCanvas.height = renderH + footerH;
-      const ctx = outCanvas.getContext('2d');
-      if (ctx) {
-        if (bgMode === 'white') {
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, outCanvas.width, outCanvas.height);
-        } else if (bgMode === 'dark') {
-          ctx.fillStyle = '#070b12';
-          ctx.fillRect(0, 0, outCanvas.width, outCanvas.height);
-        }
-        ctx.drawImage(renderer.domElement, 0, 0);
+    const renderW = renderer.domElement.width;
+    const renderH = renderer.domElement.height;
+    const footerH = hasMappedScale ? Math.round(135 * effectiveScale) : 0;
+    const outCanvas = document.createElement('canvas');
+    outCanvas.width = renderW;
+    outCanvas.height = renderH + footerH;
+    const ctx = outCanvas.getContext('2d');
+    if (ctx) {
+      if (bgMode === 'white') {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, outCanvas.width, outCanvas.height);
+      } else if (bgMode === 'dark') {
+        ctx.fillStyle = '#070b12';
+        ctx.fillRect(0, 0, outCanvas.width, outCanvas.height);
+      }
+      ctx.drawImage(renderer.domElement, 0, 0);
+      if (hasMappedScale) {
         const barW = Math.round(renderW * 0.64);
         const barX = Math.round((renderW - barW) / 2);
         const barH = Math.round(22 * effectiveScale);
@@ -1288,12 +1409,7 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
           darkText: bgMode !== 'dark',
           scaleFactor: effectiveScale,
         });
-        finalDataUrl = outCanvas.toDataURL('image/png');
-      } else {
-        finalDataUrl = renderer.domElement.toDataURL('image/png');
       }
-    } else {
-      finalDataUrl = renderer.domElement.toDataURL('image/png');
     }
 
     // Restore interactive viewport seamlessly
@@ -1311,10 +1427,7 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
         : bgMode === 'white'
           ? `pub_${effectiveScale}x_white`
           : `view_${effectiveScale}x`;
-    const a = document.createElement('a');
-    a.href = finalDataUrl;
-    a.download = `wavecraft_3d_${suffix}.png`;
-    a.click();
+    exportCanvasFigure(outCanvas, `wavecraft_3d_${suffix}`, format, bgMode === 'transparent');
   };
 
   const exportStandaloneColorbar = () => {
@@ -1333,7 +1446,7 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
     <div
       className={
         isMaximized
-          ? 'fixed inset-0 z-50 bg-[#070b12] p-4 flex flex-col backdrop-blur-xl'
+          ? 'fixed inset-0 z-50 bg-[#070b12] p-4 flex flex-col'
           : 'glass-panel rounded-2xl overflow-hidden flex flex-col'
       }
     >
@@ -1352,8 +1465,16 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 flex-wrap">
-          {/* Quick Camera Angles (Side view is critical for pi-pi dimer stacking) */}
+          {/* Quick Camera Angles: Front (+Z), Side (+X), Top (+Y), Reset */}
           <div className="flex items-center bg-slate-900 border border-slate-800 rounded-lg p-0.5 text-[11px]">
+            <Tooltip content="标准 XY 正视图（沿 +Z 轴正视共轭分子平面）" title="标准正视图">
+              <button
+                onClick={() => setCameraPreset('front')}
+                className="px-2 py-0.5 rounded text-slate-300 hover:text-cyan-300 hover:bg-slate-800 transition cursor-pointer font-medium"
+              >
+                正视
+              </button>
+            </Tooltip>
             <Tooltip content="垂直于二聚体堆积平面，观察层间距与夹心层" title="90° 侧视角">
               <button
                 onClick={() => setCameraPreset('side')}
@@ -1380,10 +1501,18 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
             </Tooltip>
           </div>
 
-          {(['ball-stick', 'spacefill', 'wireframe'] as RenderStyle[]).map((s) => (
+          {(['ball-stick', 'spacefill', 'wireframe', 'licorice'] as RenderStyle[]).map((s) => (
             <Tooltip
               key={s}
-              content={`切换为${s === 'ball-stick' ? '球棍模型 (Ball-Stick)' : s === 'spacefill' ? '范德华空间填充模型 (CPK)' : '纯线框模型 (Wireframe)'}`}
+              content={`切换为${
+                s === 'ball-stick'
+                  ? '球棍模型 (Ball-Stick)'
+                  : s === 'spacefill'
+                    ? '范德华空间填充模型 (CPK)'
+                    : s === 'licorice'
+                      ? '甘草棒模型 (Licorice · 原子与键等粗平滑管道)'
+                      : '纯线框模型 (Wireframe)'
+              }`}
             >
               <button
                 onClick={() => setStyle(s)}
@@ -1393,7 +1522,13 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
                     : 'bg-slate-900 text-slate-400 border border-slate-800 hover:text-slate-200'
                 }`}
               >
-                {s === 'ball-stick' ? '球棍' : s === 'spacefill' ? '空间填充' : '线框'}
+                {s === 'ball-stick'
+                  ? '球棍'
+                  : s === 'spacefill'
+                    ? '空间填充'
+                    : s === 'licorice'
+                      ? '甘草棒'
+                      : '线框'}
               </button>
             </Tooltip>
           ))}
@@ -1719,7 +1854,7 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
         {atoms.length > 0 && (
           <div className="absolute top-3 left-3 z-30 pointer-events-auto flex flex-col gap-1.5">
             {/* Mode Switcher: Rotate / Pan / Box Select / Lasso Select */}
-            <div className="flex items-center gap-0.5 bg-slate-950/90 backdrop-blur-md border border-slate-700/75 rounded-xl p-1 shadow-xl text-[11px]">
+            <div className="flex items-center gap-0.5 bg-[#0a101e] border border-slate-700/90 rounded-xl p-1 shadow-xl text-xs">
               <Tooltip content="左键旋转分子；按住 Ctrl/Shift 点击原子可多选" title="浏览/旋转" position="bottom">
                 <button
                   onClick={() => {
@@ -1784,7 +1919,7 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
             </div>
 
             {/* Dedicated On-Screen Move / Center / Zoom Bar */}
-            <div className="inline-flex self-start items-center gap-1 bg-slate-950/90 backdrop-blur-md border border-slate-700/75 rounded-xl p-1 shadow-xl">
+            <div className="inline-flex self-start items-center gap-1 bg-[#0a101e] border border-slate-700/90 rounded-xl p-1 shadow-xl">
               <Tooltip content="向左移动" position="bottom">
                 <button
                   onClick={() => nudgePan(1, 0)}
@@ -1850,24 +1985,24 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
 
         {/* Floating Scientific BGR Colorbar (for mapped NCI / IGMH) */}
         {isosurface?.color_scale === 'bgr' && (
-          <div className="absolute top-3 right-3 pointer-events-auto bg-slate-950/85 backdrop-blur-md border border-slate-700/60 rounded-xl p-2.5 shadow-xl flex flex-col gap-1.5 w-44">
-            <div className="flex items-center justify-between text-[10px] font-semibold text-slate-200">
+          <div className="absolute top-3 right-3 pointer-events-auto bg-[#0a101e]/96 border border-slate-700/85 rounded-xl p-2.5 shadow-xl flex flex-col gap-1.5 w-48">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-slate-100">
               <span>sign(λ₂)ρ 映射色阶</span>
-              <span className="font-mono text-cyan-400 text-[9px]">a.u.</span>
+              <span className="font-mono text-cyan-300 text-[10px]">a.u.</span>
             </div>
             <div
-              className="h-3 rounded-full w-full border border-slate-700/50 shadow-inner"
+              className="h-3 rounded-full w-full border border-slate-700/60 shadow-inner"
               style={{
                 background:
                   'linear-gradient(to right, #2563eb 0%, #06b6d4 30%, #22c55e 50%, #eab308 75%, #ef4444 100%)',
               }}
             />
-            <div className="flex justify-between text-[9px] font-mono text-slate-400">
-              <span className="text-blue-400">&le; -0.04</span>
-              <span className="text-emerald-400">0.00</span>
-              <span className="text-rose-400">&ge; +0.02</span>
+            <div className="flex justify-between text-[10px] font-mono text-slate-300">
+              <span className="text-blue-300">&le; -0.04</span>
+              <span className="text-emerald-300">0.00</span>
+              <span className="text-rose-300">&ge; +0.02</span>
             </div>
-            <div className="flex justify-between text-[8.5px] text-slate-400 leading-tight pt-0.5 border-t border-slate-800/80">
+            <div className="flex justify-between text-[10px] text-slate-300 leading-tight pt-0.5 border-t border-slate-800">
               <span className="text-blue-300">强吸引</span>
               <span className="text-emerald-300">范德华/π-π</span>
               <span className="text-rose-300">位阻排斥</span>
@@ -1877,7 +2012,7 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
 
         {/* Publication-Grade High-DPI Export Popover */}
         {pubPanelOpen && (
-          <div className="absolute top-3 right-3 z-30 pointer-events-auto w-68 max-w-[calc(100%-1.5rem)] bg-slate-950/95 backdrop-blur-xl border border-emerald-500/40 rounded-2xl p-3.5 shadow-2xl space-y-2.5 text-xs">
+          <div className="absolute top-3 right-3 z-30 pointer-events-auto w-72 max-w-[calc(100%-1.5rem)] bg-[#0a101e] border border-emerald-500/50 rounded-2xl p-3.5 shadow-2xl space-y-2.5 text-xs">
             <div className="flex items-center justify-between border-b border-slate-800 pb-2">
               <span className="font-bold text-emerald-300">出版级高 DPI 论文出图</span>
               <button
@@ -1959,13 +2094,33 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
             <div className="grid grid-cols-1 gap-1.5 pt-1">
               <button
                 onClick={() => {
-                  exportSnapshot(pubBgMode, pubScale, pubIncludeColorbar);
+                  exportSnapshot(pubBgMode, pubScale, pubIncludeColorbar, pubScale >= 4 ? 'png-600' : 'png-300');
                   setPubPanelOpen(false);
                 }}
                 className="w-full py-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-slate-950 font-bold text-xs cursor-pointer"
               >
-                一键导出出版级 PNG ({pubScale}×)
+                导出出版级 PNG ({pubScale}×)
               </button>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  onClick={() => {
+                    exportSnapshot(pubBgMode, Math.max(3, pubScale), pubIncludeColorbar, 'tiff-600');
+                    setPubPanelOpen(false);
+                  }}
+                  className="py-1 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-amber-200 text-[11px] font-semibold cursor-pointer"
+                >
+                  TIFF (600 DPI)
+                </button>
+                <button
+                  onClick={() => {
+                    exportSnapshot(pubBgMode, Math.max(3, pubScale), pubIncludeColorbar, 'pdf');
+                    setPubPanelOpen(false);
+                  }}
+                  className="py-1 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-sky-200 text-[11px] font-semibold cursor-pointer"
+                >
+                  PDF (ACS 6.5in)
+                </button>
+              </div>
               <button
                 onClick={exportStandaloneColorbar}
                 className="w-full py-1 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 text-[11px] cursor-pointer"
@@ -1983,23 +2138,23 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
           const secVal = (v: number) =>
             espSecondaryUnit === 'eV' ? formatSigned(auToEv(v), 2) : formatSigned(v, 3);
           return (
-            <div className="absolute top-3 right-3 pointer-events-auto bg-slate-950/90 backdrop-blur-md border border-slate-700/70 rounded-xl p-2.5 shadow-xl flex flex-col gap-1.5 w-56">
-              <div className="flex items-center justify-between text-[10px] font-semibold text-slate-200">
+            <div className="absolute top-3 right-3 pointer-events-auto bg-[#0a101e]/96 border border-slate-700/85 rounded-xl p-2.5 shadow-xl flex flex-col gap-1.5 w-60">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-slate-100">
                 <span>ESP 静电势双单位 BWR</span>
                 <button
                   onClick={() =>
                     setEspSecondaryUnit((u) => (u === 'a.u.' ? 'eV' : 'a.u.'))
                   }
-                  className="font-mono text-cyan-300 text-[9px] px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 hover:border-cyan-400 cursor-pointer"
+                  className="font-mono text-cyan-300 text-[10px] px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 hover:border-cyan-400 cursor-pointer"
                   title="点击切换副单位: a.u. / eV"
                 >
                   kcal/mol · {espSecondaryUnit}
                 </button>
               </div>
               {/* Primary ticks: kcal/mol */}
-              <div className="flex justify-between text-[9px] font-mono text-slate-200">
+              <div className="flex justify-between text-[10px] font-mono text-slate-100">
                 <span className="text-blue-300">{formatSigned(auToKcal(minAu), 1)}</span>
-                <span className="text-slate-200">{formatSigned(auToKcal(midAu), 1)}</span>
+                <span className="text-slate-100">{formatSigned(auToKcal(midAu), 1)}</span>
                 <span className="text-rose-300">{formatSigned(auToKcal(maxAu), 1)}</span>
               </div>
               <div
@@ -2010,12 +2165,12 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
                 }}
               />
               {/* Secondary ticks: a.u. or eV */}
-              <div className="flex justify-between text-[9px] font-mono text-slate-400">
-                <span className="text-blue-400">{secVal(minAu)}</span>
-                <span className="text-slate-300">{secVal(midAu)}</span>
-                <span className="text-rose-400">{secVal(maxAu)}</span>
+              <div className="flex justify-between text-[10px] font-mono text-slate-300">
+                <span className="text-blue-300">{secVal(minAu)}</span>
+                <span className="text-slate-200">{secVal(midAu)}</span>
+                <span className="text-rose-300">{secVal(maxAu)}</span>
               </div>
-              <div className="flex justify-between items-center text-[8.5px] text-slate-400 pt-0.5 border-t border-slate-800/80">
+              <div className="flex justify-between items-center text-[10px] text-slate-300 pt-0.5 border-t border-slate-800">
                 <span className="text-blue-300">富电子 (−)</span>
                 <button
                   onClick={exportStandaloneColorbar}
@@ -2039,7 +2194,7 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
 
         {/* Bottom HUD: Measurement + Multi-Selection Range & Fragment Binding */}
         <div className="absolute bottom-2.5 left-3 right-3 flex items-center justify-between gap-2 pointer-events-none flex-wrap">
-          <div className="pointer-events-auto flex items-center gap-2 flex-wrap px-3 py-1.5 rounded-xl bg-slate-950/90 border border-slate-800/90 text-[11px] text-slate-300 backdrop-blur shadow-lg">
+          <div className="pointer-events-auto flex items-center gap-2 flex-wrap px-3 py-1.5 rounded-xl bg-[#0a101e] border border-slate-700/90 text-xs text-slate-200 shadow-lg">
             <Ruler className="w-3.5 h-3.5 text-sky-400 shrink-0" />
             <span className="font-mono">
               {selectedIndices.length > 4
@@ -2119,18 +2274,42 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
           </div>
 
           {isosurface && onIsoOpacityChange && (
-            <div className="pointer-events-auto flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-950/85 border border-slate-800/90 text-[11px] text-slate-300 backdrop-blur">
+            <div className="pointer-events-auto flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#0a101e] border border-slate-700/90 text-xs text-slate-200 shadow-lg flex-wrap">
+              <button
+                type="button"
+                onClick={() => setAntiClip((v) => !v)}
+                className={`px-2 py-0.5 rounded-lg border text-[11px] font-semibold cursor-pointer transition ${
+                  antiClip
+                    ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                    : 'bg-slate-900 border-slate-700 text-slate-400'
+                }`}
+                title="限制相机最小缩放距离，防止缩进等值面内部引发穿透/截断"
+              >
+                {antiClip ? '防穿透锁定' : '自由穿行'}
+              </button>
+              <button
+                type="button"
+                onClick={() => onIsoOpacityChange(isoOpacity >= 0.99 ? 0.68 : 1.0)}
+                className={`px-2 py-0.5 rounded-lg border text-[11px] font-semibold cursor-pointer transition ${
+                  isoOpacity >= 0.99
+                    ? 'bg-sky-500/25 border-sky-400/60 text-sky-100'
+                    : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-sky-400'
+                }`}
+                title="100% 实心表面不透底；<100% 采用前表面深度预写半透明壳层，背面的轨道/碎片不会穿透前景"
+              >
+                {isoOpacity >= 0.99 ? '实心表面' : '半透壳层'}
+              </button>
               <span>透明度</span>
               <input
                 type="range"
                 min={0.15}
-                max={0.95}
+                max={1.0}
                 step={0.05}
                 value={isoOpacity}
                 onChange={(e) => onIsoOpacityChange(parseFloat(e.target.value))}
                 className="w-20 accent-sky-400 cursor-pointer"
               />
-              <span className="font-mono w-7 text-right">{Math.round(isoOpacity * 100)}%</span>
+              <span className="font-mono w-9 text-right">{Math.round(isoOpacity * 100)}%</span>
             </div>
           )}
         </div>

@@ -35,11 +35,107 @@ use wavecraft_core::parser::{
     quick_inspect_file, WavefunctionSummary,
 };
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct BatchRowResult {
+    name: String,
+    file_path: String,
+    status: String,
+    error: Option<String>,
+    duration_ms: u64,
+    atom_count: usize,
+    homo_ev: Option<f64>,
+    lumo_ev: Option<f64>,
+    gap_ev: Option<f64>,
+    dipole_debye: Option<f64>,
+    mpp_angstrom: Option<f64>,
+    sdp_angstrom: Option<f64>,
+    esp: Option<serde_json::Value>,
+    custom_stdout_tail: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct BatchJobSnapshot {
+    timestamp: String,
+    label: String,
+    status: String,
+    done: usize,
+    succeeded: usize,
+    failed: usize,
+    rows: Vec<BatchRowResult>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct BatchJobState {
+    job_id: String,
+    status: String,
+    created_at: String,
+    completed_at: Option<String>,
+    total: usize,
+    done: usize,
+    succeeded: usize,
+    failed: usize,
+    concurrency: usize,
+    #[serde(default)]
+    include_dipole: bool,
+    #[serde(default)]
+    include_mpp: bool,
+    #[serde(default)]
+    include_esp: bool,
+    #[serde(default)]
+    custom_commands: Option<Vec<String>>,
+    rows: Vec<BatchRowResult>,
+    #[serde(default)]
+    snapshots: Vec<BatchJobSnapshot>,
+    #[serde(skip, default = "default_cancel_flag")]
+    cancel_flag: Arc<AtomicBool>,
+}
+
+fn default_cancel_flag() -> Arc<AtomicBool> {
+    Arc::new(AtomicBool::new(false))
+}
+
+fn batch_jobs_state_path(work_dir_root: &str) -> PathBuf {
+    PathBuf::from(work_dir_root).join("batch_jobs_state.json")
+}
+
+fn load_batch_jobs_from_disk(work_dir_root: &str) -> std::collections::HashMap<String, BatchJobState> {
+    let p = batch_jobs_state_path(work_dir_root);
+    let Ok(text) = fs::read_to_string(p) else {
+        return std::collections::HashMap::new();
+    };
+    let mut map: std::collections::HashMap<String, BatchJobState> =
+        serde_json::from_str(&text).unwrap_or_default();
+    for job in map.values_mut() {
+        if job.status == "running" {
+            job.status = "interrupted".to_string();
+            for r in &mut job.rows {
+                if r.status == "running" {
+                    r.status = "pending".to_string();
+                }
+            }
+        }
+    }
+    map
+}
+
+async fn persist_batch_jobs_to_disk(state: &AppState) {
+    let work_dir_root = state.engine.get_config().await.work_dir_root;
+    let jobs_snap = state.batch_jobs.read().await.clone();
+    let p = batch_jobs_state_path(&work_dir_root);
+    if let Some(parent) = p.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(&jobs_snap) {
+        let _ = fs::write(p, json);
+    }
+}
+
 #[derive(Clone)]
 struct AppState {
     engine: Arc<MultiwfnEngine>,
     session_token: Arc<String>,
     port: u16,
+    batch_jobs: Arc<tokio::sync::RwLock<std::collections::HashMap<String, BatchJobState>>>,
 }
 
 static DIALOG_OPEN_LOCK: AtomicBool = AtomicBool::new(false);
@@ -400,15 +496,40 @@ async fn health_handler(State(state): State<AppState>) -> impl IntoResponse {
         .as_deref()
         .map(|p| Path::new(p).exists())
         .unwrap_or(false);
+    let mwfn_ver = if mwfn_exists {
+        state.engine.probe_multiwfn_version().await
+    } else {
+        Default::default()
+    };
     Json(serde_json::json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
         "engine": "WaveCraft Rust Core",
         "multiwfn_found": mwfn_exists,
         "multiwfn_path": cfg.multiwfn_path,
+        "multiwfn_version": mwfn_ver.version,
+        "multiwfn_release_date": mwfn_ver.release_date,
+        "multiwfn_banner": mwfn_ver.banner_line,
         "examples_dir": cfg.examples_dir,
         "threads": cfg.default_threads,
     }))
+}
+
+#[derive(Deserialize, Default)]
+struct SelfTestReq {
+    file_path: Option<String>,
+}
+
+async fn multiwfn_self_test_handler(
+    State(state): State<AppState>,
+    body: Option<Json<SelfTestReq>>,
+) -> impl IntoResponse {
+    let custom = body.and_then(|Json(r)| r.file_path);
+    let report = state
+        .engine
+        .run_contract_self_test(custom.as_deref())
+        .await;
+    Json(report)
 }
 
 async fn get_config_handler(State(state): State<AppState>) -> impl IntoResponse {
@@ -520,6 +641,102 @@ async fn upload_handler(
     Err(err_resp(StatusCode::BAD_REQUEST, "未收到有效文件字段"))
 }
 
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn open_native_file_dialog_win32() -> Option<String> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+
+    #[repr(C)]
+    #[allow(non_snake_case)]
+    struct OpenFileNameW {
+        lStructSize: u32,
+        hwndOwner: isize,
+        hInstance: isize,
+        lpstrFilter: *const u16,
+        lpstrCustomFilter: *mut u16,
+        nMaxCustFilter: u32,
+        nFilterIndex: u32,
+        lpstrFile: *mut u16,
+        nMaxFile: u32,
+        lpstrFileTitle: *mut u16,
+        nMaxFileTitle: u32,
+        lpstrInitialDir: *const u16,
+        lpstrTitle: *const u16,
+        Flags: u32,
+        nFileOffset: u16,
+        nFileExtension: u16,
+        lpstrDefExt: *const u16,
+        lCustData: isize,
+        lpfnHook: isize,
+        lpTemplateName: *const u16,
+        pvReserved: *mut core::ffi::c_void,
+        dwReserved: u32,
+        FlagsEx: u32,
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetForegroundWindow() -> isize;
+    }
+    #[link(name = "comdlg32")]
+    unsafe extern "system" {
+        fn GetOpenFileNameW(lpofn: *mut OpenFileNameW) -> i32;
+    }
+
+    let mut file_buf = vec![0u16; 32768];
+    let filter_str = "Quantum Chemistry Files (*.fchk;*.fch;*.wfn;*.wfx;*.mwfn;*.molden;*.gbw;*.json;*.chk;*.pdb;*.xyz;*.cub;*.cube;*.out;*.log;*.gjf;*.com)\0*.fchk;*.fch;*.wfn;*.wfx;*.mwfn;*.molden;*.gbw;*.json;*.chk;*.pdb;*.xyz;*.cub;*.cube;*.out;*.log;*.gjf;*.com\0All Files (*.*)\0*.*\0\0";
+    let filter_w: Vec<u16> = filter_str.encode_utf16().collect();
+    let title_w: Vec<u16> = "WaveCraft - 选择量子化学计算与波函数文件 (零拷贝直读)\0"
+        .encode_utf16()
+        .collect();
+    // Attach dialog directly to the foreground browser window so it NEVER opens behind or hides.
+    let hwnd = unsafe { GetForegroundWindow() };
+
+    const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
+    const OFN_FILEMUSTEXIST: u32 = 0x0000_1000;
+    const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
+    const OFN_EXPLORER: u32 = 0x0008_0000;
+
+    let mut ofn = OpenFileNameW {
+        lStructSize: std::mem::size_of::<OpenFileNameW>() as u32,
+        hwndOwner: hwnd,
+        hInstance: 0,
+        lpstrFilter: filter_w.as_ptr(),
+        lpstrCustomFilter: std::ptr::null_mut(),
+        nMaxCustFilter: 0,
+        nFilterIndex: 1,
+        lpstrFile: file_buf.as_mut_ptr(),
+        nMaxFile: file_buf.len() as u32,
+        lpstrFileTitle: std::ptr::null_mut(),
+        nMaxFileTitle: 0,
+        lpstrInitialDir: std::ptr::null(),
+        lpstrTitle: title_w.as_ptr(),
+        Flags: OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER,
+        nFileOffset: 0,
+        nFileExtension: 0,
+        lpstrDefExt: std::ptr::null(),
+        lCustData: 0,
+        lpfnHook: 0,
+        lpTemplateName: std::ptr::null(),
+        pvReserved: std::ptr::null_mut(),
+        dwReserved: 0,
+        FlagsEx: 0,
+    };
+
+    let ok = unsafe { GetOpenFileNameW(&mut ofn) };
+    if ok != 0 {
+        let len = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+        let path = OsString::from_wide(&file_buf[..len])
+            .to_string_lossy()
+            .into_owned();
+        if !path.is_empty() {
+            return Some(path);
+        }
+    }
+    None
+}
+
 async fn dialog_open_file_handler() -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
     if DIALOG_OPEN_LOCK
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -541,23 +758,8 @@ async fn dialog_open_file_handler() -> Result<impl IntoResponse, (StatusCode, Js
         let _guard = DialogLockGuard;
         #[cfg(windows)]
         {
-            let ps_script = r#"
-Add-Type -AssemblyName System.Windows.Forms
-$dlg = New-Object System.Windows.Forms.OpenFileDialog
-$dlg.Title = "WaveCraft - 选择量子化学计算与波函数文件 (零拷贝直读)"
-$dlg.Filter = "量子化学文件 (*.fchk;*.fch;*.wfn;*.wfx;*.mwfn;*.molden;*.gbw;*.json;*.chk;*.pdb;*.xyz;*.cub;*.cube;*.out;*.log;*.gjf;*.com)|*.fchk;*.fch;*.wfn;*.wfx;*.mwfn;*.molden;*.gbw;*.json;*.chk;*.pdb;*.xyz;*.cub;*.cube;*.out;*.log;*.gjf;*.com|全部文件 (*.*)|*.*"
-$dlg.RestoreDirectory = $true
-if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
-    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-    [Console]::Write($dlg.FileName)
-}
-"#;
-            let output = std::process::Command::new("powershell")
-                .args(["-NoProfile", "-Sta", "-Command", ps_script])
-                .output();
-            if let Ok(out) = output {
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                let clean = strip_matching_outer_quotes(&stdout);
+            if let Some(selected) = open_native_file_dialog_win32() {
+                let clean = strip_matching_outer_quotes(&selected);
                 let clean = clean.strip_prefix(r"\\?\").unwrap_or(clean);
                 if !clean.is_empty() && Path::new(clean).exists() {
                     return Ok(Json(serde_json::json!({
@@ -637,6 +839,106 @@ async fn inspect_handler(
         .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))
 }
 
+fn safe_artifact_stem(input_file: &str) -> String {
+    let clean = strip_matching_outer_quotes(input_file);
+    let clean = clean.strip_prefix(r"\\?\").unwrap_or(clean);
+    let raw = Path::new(clean)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("molecule");
+    let stem: String = raw
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    if stem.trim().is_empty() || stem == "." || stem == ".." {
+        "molecule".to_string()
+    } else {
+        stem
+    }
+}
+
+async fn persist_task_structured_artifacts(
+    engine: &MultiwfnEngine,
+    task_id: &str,
+    run_dir: &str,
+    input_file: &str,
+    suffix: &str,
+    csv_content: Option<&str>,
+    json_val: Option<&serde_json::Value>,
+) {
+    let dir = Path::new(run_dir);
+    if fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let stem = safe_artifact_stem(input_file);
+    let clean_suffix: String = suffix
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if let Some(csv) = csv_content {
+        let p = dir.join(format!("{stem}_{clean_suffix}.csv"));
+        if fs::write(&p, csv).is_ok() {
+            engine
+                .register_task_artifact(task_id, p.to_string_lossy().to_string())
+                .await;
+        }
+    }
+    if let Some(val) = json_val {
+        if let Ok(pretty) = serde_json::to_string_pretty(val) {
+            let p = dir.join(format!("{stem}_{clean_suffix}.json"));
+            if fs::write(&p, pretty).is_ok() {
+                engine
+                    .register_task_artifact(task_id, p.to_string_lossy().to_string())
+                    .await;
+            }
+        }
+    }
+}
+
+async fn persist_synthetic_csv_artifact(
+    engine: &MultiwfnEngine,
+    task_name: &str,
+    input_file: &str,
+    suffix: &str,
+    csv_content: &str,
+) {
+    let cfg = engine.get_config().await;
+    let dir = PathBuf::from(&cfg.work_dir_root).join("artifacts");
+    if fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let stem = safe_artifact_stem(input_file);
+    let clean_suffix: String = suffix
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let ts = chrono::Utc::now().format("%Y%m%d_%H%M%S");
+    let p = dir.join(format!("{stem}_{clean_suffix}_{ts}.csv"));
+    if fs::write(&p, csv_content).is_ok() {
+        engine
+            .record_synthetic_task_artifact(task_name, input_file, p.to_string_lossy().to_string())
+            .await;
+    }
+}
+
 async fn charges_handler(
     State(state): State<AppState>,
     Json(req): Json<ChargeReq>,
@@ -645,7 +947,7 @@ async fn charges_handler(
         .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
     let res = state
         .engine
-        .run_multiwfn(&req.file_path, &cmds, &format!("电荷分析 ({})", req.method), 300)
+        .run_multiwfn(&req.file_path, &cmds, &format!("电荷分析 ({})", req.method), 600)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -662,6 +964,23 @@ async fn charges_handler(
     }
     if charges.is_empty() {
         charges = parse_charges(&res.stdout);
+    }
+
+    if !charges.is_empty() {
+        let mut csv = String::from("atom_index,element,charge\n");
+        for c in &charges {
+            csv.push_str(&format!("{},{},{:.6}\n", c.index, c.element, c.charge));
+        }
+        persist_task_structured_artifacts(
+            &state.engine,
+            &res.task_id,
+            &res.run_dir,
+            &req.file_path,
+            &format!("charges_{}", req.method.to_lowercase()),
+            Some(&csv),
+            None,
+        )
+        .await;
     }
 
     Ok(Json(serde_json::json!({
@@ -724,6 +1043,25 @@ async fn bonds_handler(
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     let bond_orders = parse_bond_orders(&res.stdout);
+    if !bond_orders.is_empty() {
+        let mut csv = String::from("atom1_index,atom1,atom2_index,atom2,bond_order\n");
+        for b in &bond_orders {
+            csv.push_str(&format!(
+                "{},{},{},{},{:.6}\n",
+                b.atom1_index, b.atom1, b.atom2_index, b.atom2, b.bond_order
+            ));
+        }
+        persist_task_structured_artifacts(
+            &state.engine,
+            &res.task_id,
+            &res.run_dir,
+            &req.file_path,
+            &format!("bonds_{}", req.method.to_lowercase()),
+            Some(&csv),
+            None,
+        )
+        .await;
+    }
     Ok(Json(serde_json::json!({
         "task_id": res.task_id,
         "method": req.method,
@@ -750,6 +1088,30 @@ async fn orbital_comp_handler(
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let compositions = parse_orbital_composition(&res.stdout);
+    if !compositions.is_empty() {
+        let mut csv = String::from("atom_index,element,percentage,s_pct,p_pct,d_pct\n");
+        for c in &compositions {
+            csv.push_str(&format!(
+                "{},{},{:.4},{},{},{}\n",
+                c.atom_index,
+                c.element,
+                c.percentage,
+                c.s_pct.map(|v| format!("{v:.4}")).unwrap_or_default(),
+                c.p_pct.map(|v| format!("{v:.4}")).unwrap_or_default(),
+                c.d_pct.map(|v| format!("{v:.4}")).unwrap_or_default()
+            ));
+        }
+        persist_task_structured_artifacts(
+            &state.engine,
+            &res.task_id,
+            &res.run_dir,
+            &req.file_path,
+            &format!("mo{}_comp_{}", req.orbital_index, method.to_lowercase()),
+            Some(&csv),
+            None,
+        )
+        .await;
+    }
     Ok(Json(serde_json::json!({
         "task_id": res.task_id,
         "orbital_index": req.orbital_index,
@@ -818,7 +1180,7 @@ async fn realspace_handler(
             &req.file_path,
             &cmds,
             &format!("实空间函数 {} ({})", req.func_id, grid),
-            600,
+            1800,
         )
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -914,7 +1276,7 @@ async fn esp_mapped_surface_handler(
             &req.file_path,
             &cmds,
             &format!("ESP 映射表面 ({grid}, ρ={iso:.4} a.u.)"),
-            600,
+            1800,
         )
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -992,6 +1354,23 @@ async fn dos_handler(
     }
 
     let curve = build_dos_curve(&orbitals, fwhm, &broadening, num_points);
+    if !curve.points.is_empty() {
+        let mut csv = String::from("energy_ev,tdos,occupied_dos,virtual_dos\n");
+        for pt in &curve.points {
+            csv.push_str(&format!(
+                "{:.6},{:.6},{:.6},{:.6}\n",
+                pt.energy_ev, pt.tdos, pt.occupied_dos, pt.virtual_dos
+            ));
+        }
+        persist_synthetic_csv_artifact(
+            &state.engine,
+            &format!("DOS 态密度 ({broadening})"),
+            &req.file_path,
+            "tdos",
+            &csv,
+        )
+        .await;
+    }
     Ok(Json(serde_json::json!({
         "curve": curve,
         "orbitals": orbitals,
@@ -1001,7 +1380,7 @@ async fn dos_handler(
 }
 
 async fn spectrum_handler(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     Json(req): Json<SpectrumReq>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
     let fwhm = req.fwhm.unwrap_or(0.0);
@@ -1037,6 +1416,20 @@ async fn spectrum_handler(
     let peaks = parse_spectrum_peaks(&content, &req.spec_type);
     let thermo = parse_thermochemistry(&content);
     let curve = build_spectrum_curve(&peaks, &req.spec_type, fwhm, &broadening, num_points);
+    if !curve.x_values.is_empty() {
+        let mut csv = format!("x_{},intensity\n", req.spec_type.to_lowercase());
+        for (x, y) in curve.x_values.iter().zip(curve.y_values.iter()) {
+            csv.push_str(&format!("{x:.6},{y:.6}\n"));
+        }
+        persist_synthetic_csv_artifact(
+            &state.engine,
+            &format!("光谱分析 ({})", req.spec_type),
+            clean_path,
+            &format!("spectrum_{}", req.spec_type.to_lowercase()),
+            &csv,
+        )
+        .await;
+    }
 
     Ok(Json(serde_json::json!({
         "curve": curve,
@@ -1293,6 +1686,33 @@ async fn aim_handler(
 
     let critical_points =
         parse_critical_points(&res.stdout, cps_txt.as_deref(), cpprop_txt.as_deref());
+    if !critical_points.is_empty() {
+        let mut csv = String::from("index,type_code,type_label,x,y,z,rho,laplacian,elf\n");
+        for cp in &critical_points {
+            csv.push_str(&format!(
+                "{},{},{},{:.6},{:.6},{:.6},{},{},{}\n",
+                cp.index,
+                cp.cp_type_code,
+                cp.cp_type_label,
+                cp.x,
+                cp.y,
+                cp.z,
+                cp.rho.map(|v| format!("{v:.6}")).unwrap_or_default(),
+                cp.laplacian.map(|v| format!("{v:.6}")).unwrap_or_default(),
+                cp.elf.map(|v| format!("{v:.6}")).unwrap_or_default()
+            ));
+        }
+        persist_task_structured_artifacts(
+            &state.engine,
+            &res.task_id,
+            &res.run_dir,
+            &req.file_path,
+            "aim_critical_points",
+            Some(&csv),
+            None,
+        )
+        .await;
+    }
 
     Ok(Json(serde_json::json!({
         "task_id": res.task_id,
@@ -1321,6 +1741,21 @@ async fn aromaticity_handler(
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let aromaticity = parse_aromaticity(&res.stdout);
+    let arom_json = serde_json::json!({
+        "method": method,
+        "ring_atoms": ring_atoms,
+        "aromaticity": aromaticity,
+    });
+    persist_task_structured_artifacts(
+        &state.engine,
+        &res.task_id,
+        &res.run_dir,
+        &req.file_path,
+        &format!("aromaticity_{}", method.to_lowercase()),
+        None,
+        Some(&arom_json),
+    )
+    .await;
     Ok(Json(serde_json::json!({
         "task_id": res.task_id,
         "method": method,
@@ -1363,12 +1798,25 @@ async fn execute_raw_handler(
     State(state): State<AppState>,
     Json(req): Json<ExecuteRawReq>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
+    MultiwfnEngine::validate_raw_commands(&req.commands)
+        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
     let name = req.task_name.unwrap_or_else(|| "自定义 Multiwfn 指令".to_string());
     let res = state
         .engine
-        .run_multiwfn(&req.file_path, &req.commands, &name, 600)
+        .run_multiwfn(&req.file_path, &req.commands, &name, 180)
         .await
-        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(|e| {
+            let status = if e.contains("forrtl 59")
+                || e.contains("forrtl 24")
+                || e.contains("无法识别输入命令")
+                || e.contains("输入文件不存在")
+            {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
+            err_resp(status, e)
+        })?;
 
     let charges = parse_charges(&res.stdout);
     let bond_orders = parse_bond_orders(&res.stdout);
@@ -1445,6 +1893,18 @@ async fn fuzzy_handler(
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let fuzzy = parse_fuzzy_lidi(&res.stdout);
+    if let Ok(fj) = serde_json::to_value(&fuzzy) {
+        persist_task_structured_artifacts(
+            &state.engine,
+            &res.task_id,
+            &res.run_dir,
+            &req.file_path,
+            &format!("fuzzy_{analysis}"),
+            None,
+            Some(&fj),
+        )
+        .await;
+    }
     Ok(Json(serde_json::json!({
         "task_id": res.task_id,
         "analysis": analysis,
@@ -1466,6 +1926,30 @@ async fn cdft_handler(
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let entries = parse_cdft_fukui(&res.stdout);
+    if !entries.is_empty() {
+        let mut csv = String::from("atom_index,element,f_minus,f_plus,f_zero,dual_descriptor\n");
+        for e in &entries {
+            csv.push_str(&format!(
+                "{},{},{},{},{},{}\n",
+                e.index,
+                e.element,
+                e.f_minus.map(|v| format!("{v:.6}")).unwrap_or_default(),
+                e.f_plus.map(|v| format!("{v:.6}")).unwrap_or_default(),
+                e.f_zero.map(|v| format!("{v:.6}")).unwrap_or_default(),
+                e.dual_descriptor.map(|v| format!("{v:.6}")).unwrap_or_default()
+            ));
+        }
+        persist_task_structured_artifacts(
+            &state.engine,
+            &res.task_id,
+            &res.run_dir,
+            &req.file_path,
+            &format!("cdft_{mode}"),
+            Some(&csv),
+            None,
+        )
+        .await;
+    }
     Ok(Json(serde_json::json!({
         "task_id": res.task_id,
         "mode": mode,
@@ -1486,6 +1970,26 @@ async fn multipole_handler(
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let multipole = parse_multipole(&res.stdout);
+    if let Ok(mj) = serde_json::to_value(&multipole) {
+        let csv = format!(
+            "metric,value,unit\ndipole_total,{},Debye\ndipole_x,{},Debye\ndipole_y,{},Debye\ndipole_z,{},Debye\nspatial_extent_r2,{},a.u.\n",
+            multipole.dipole_debye.map(|v| format!("{v:.6}")).unwrap_or_default(),
+            multipole.dipole_xyz_debye.map(|a| format!("{:.6}", a[0])).unwrap_or_default(),
+            multipole.dipole_xyz_debye.map(|a| format!("{:.6}", a[1])).unwrap_or_default(),
+            multipole.dipole_xyz_debye.map(|a| format!("{:.6}", a[2])).unwrap_or_default(),
+            multipole.spatial_extent_r2.map(|v| format!("{v:.6}")).unwrap_or_default(),
+        );
+        persist_task_structured_artifacts(
+            &state.engine,
+            &res.task_id,
+            &res.run_dir,
+            &req.file_path,
+            "multipole",
+            Some(&csv),
+            Some(&mj),
+        )
+        .await;
+    }
     Ok(Json(serde_json::json!({
         "task_id": res.task_id,
         "multipole": multipole,
@@ -1506,6 +2010,34 @@ async fn planarity_handler(
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let planarity = parse_mpp_planarity(&res.stdout);
+    let mut csv = format!(
+        "# MPP (Angstrom): {}\n# SDP (Angstrom): {}\n# Max positive (Angstrom): {}\n# Max negative (Angstrom): {}\n# Heavy atoms only: {}\natom_index,element,deviation_angstrom\n",
+        planarity.mpp_angstrom.map(|v| format!("{v:.6}")).unwrap_or_default(),
+        planarity.sdp_angstrom.map(|v| format!("{v:.6}")).unwrap_or_default(),
+        planarity.max_positive_angstrom.map(|v| format!("{v:.6}")).unwrap_or_default(),
+        planarity.max_negative_angstrom.map(|v| format!("{v:.6}")).unwrap_or_default(),
+        heavy_only
+    );
+    for a in &planarity.atom_deviations {
+        csv.push_str(&format!(
+            "{},{},{:.6}\n",
+            a.atom_index, a.element, a.deviation_angstrom
+        ));
+    }
+    let pj = serde_json::json!({
+        "heavy_only": heavy_only,
+        "planarity": planarity,
+    });
+    persist_task_structured_artifacts(
+        &state.engine,
+        &res.task_id,
+        &res.run_dir,
+        &req.file_path,
+        "mpp_planarity",
+        Some(&csv),
+        Some(&pj),
+    )
+    .await;
     Ok(Json(serde_json::json!({
         "task_id": res.task_id,
         "heavy_only": heavy_only,
@@ -1523,16 +2055,608 @@ async fn esp_surface_handler(
     let cmds = CommandGenerator::esp_surface_commands(spacing);
     let res = state
         .engine
-        .run_multiwfn(&req.file_path, &cmds, "ESP 分子表面定量分析", 300)
+        .run_multiwfn(&req.file_path, &cmds, "ESP 分子表面定量分析", 1800)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let esp = parse_esp_surface(&res.stdout);
+    let ej = serde_json::json!({
+        "grid_spacing_bohr": spacing,
+        "esp": esp,
+    });
+    let csv = format!(
+        "metric,value,unit\nvolume,{},Angstrom^3\noverall_area,{},Angstrom^2\nvs_min,{},kcal/mol\nvs_max,{},kcal/mol\nsigma2_tot,{},(kcal/mol)^2\nbalance_nu,{},\npi_internal_charge_sep,{},kcal/mol\nmpi,{},kcal/mol\npolar_area_pct,{},%\nnonpolar_area_pct,{},%\n",
+        esp.volume_angstrom3.map(|v| format!("{v:.4}")).unwrap_or_default(),
+        esp.overall_area_angstrom2.map(|v| format!("{v:.4}")).unwrap_or_default(),
+        esp.vs_min_kcal.map(|v| format!("{v:.4}")).unwrap_or_default(),
+        esp.vs_max_kcal.map(|v| format!("{v:.4}")).unwrap_or_default(),
+        esp.sigma2_tot_kcal2.map(|v| format!("{v:.4}")).unwrap_or_default(),
+        esp.balance_nu.map(|v| format!("{v:.6}")).unwrap_or_default(),
+        esp.internal_charge_sep_pi_kcal.map(|v| format!("{v:.4}")).unwrap_or_default(),
+        esp.mpi_kcal.map(|v| format!("{v:.4}")).unwrap_or_default(),
+        esp.polar_area_pct.map(|v| format!("{v:.2}")).unwrap_or_default(),
+        esp.nonpolar_area_pct.map(|v| format!("{v:.2}")).unwrap_or_default(),
+    );
+    persist_task_structured_artifacts(
+        &state.engine,
+        &res.task_id,
+        &res.run_dir,
+        &req.file_path,
+        "esp_surface_stats",
+        Some(&csv),
+        Some(&ej),
+    )
+    .await;
     Ok(Json(serde_json::json!({
         "task_id": res.task_id,
         "grid_spacing": spacing,
         "esp": esp,
         "duration_ms": res.duration_ms,
         "stdout": res.stdout,
+    })))
+}
+
+#[derive(Deserialize)]
+struct BatchScanDirReq {
+    dir_path: String,
+    recursive: Option<bool>,
+    extensions: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+struct BatchJobCreateReq {
+    file_paths: Vec<String>,
+    include_dipole: Option<bool>,
+    include_mpp: Option<bool>,
+    include_esp: Option<bool>,
+    esp_grid_spacing: Option<f64>,
+    custom_commands: Option<Vec<String>>,
+    concurrency: Option<usize>,
+    skip_paths: Option<Vec<String>>,
+}
+
+fn collect_wavefunction_files(
+    dir: &Path,
+    recursive: bool,
+    exts: &[String],
+    out: &mut Vec<String>,
+    limit: usize,
+) {
+    if out.len() >= limit {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            if recursive {
+                dirs.push(p);
+            }
+        } else if p.is_file() {
+            if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
+                let lower = ext.to_ascii_lowercase();
+                if exts.iter().any(|allowed| allowed == &lower) {
+                    files.push(p.to_string_lossy().to_string());
+                }
+            }
+        }
+    }
+    files.sort();
+    for f in files {
+        if out.len() >= limit {
+            return;
+        }
+        out.push(f);
+    }
+    dirs.sort();
+    for d in dirs {
+        collect_wavefunction_files(&d, true, exts, out, limit);
+    }
+}
+
+async fn batch_scan_dir_handler(
+    Json(req): Json<BatchScanDirReq>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
+    let clean = strip_matching_outer_quotes(&req.dir_path);
+    let clean = clean.strip_prefix(r"\\?\").unwrap_or(clean);
+    let dir = Path::new(clean);
+    if !dir.exists() || !dir.is_dir() {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            format!("目录不存在或无法访问: {clean}"),
+        ));
+    }
+    let exts: Vec<String> = req
+        .extensions
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| {
+            vec![
+                "fchk".into(),
+                "fch".into(),
+                "wfn".into(),
+                "wfx".into(),
+                "mwfn".into(),
+                "molden".into(),
+                "gbw".into(),
+                "chk".into(),
+            ]
+        })
+        .into_iter()
+        .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
+        .collect();
+    let recursive = req.recursive.unwrap_or(false);
+    let mut files = Vec::new();
+    collect_wavefunction_files(dir, recursive, &exts, &mut files, 500);
+    Ok(Json(serde_json::json!({
+        "dir_path": clean,
+        "count": files.len(),
+        "truncated": files.len() >= 500,
+        "file_paths": files,
+    })))
+}
+
+async fn batch_job_create_handler(
+    State(state): State<AppState>,
+    Json(req): Json<BatchJobCreateReq>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
+    if req.file_paths.is_empty() {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "请提供至少一个分子波函数文件路径",
+        ));
+    }
+    if req.file_paths.len() > 500 {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "单次异步批量任务最多支持 500 个分子（当前 {} 个），请分批提交。",
+                req.file_paths.len()
+            ),
+        ));
+    }
+    if let Some(ref cmds) = req.custom_commands {
+        if !cmds.is_empty() {
+            MultiwfnEngine::validate_raw_commands(cmds)
+                .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
+        }
+    }
+
+    let skip_set: std::collections::HashSet<String> = req
+        .skip_paths
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let include_dipole = req.include_dipole.unwrap_or(true);
+    let include_mpp = req.include_mpp.unwrap_or(true);
+    let include_esp = req.include_esp.unwrap_or(false);
+    let esp_spacing = req.esp_grid_spacing.unwrap_or(0.35).clamp(0.15, 0.8);
+    let custom_cmds = req.custom_commands.filter(|v| !v.is_empty());
+    let concurrency = req.concurrency.unwrap_or(2).clamp(1, 4);
+
+    let job_id = format!("batch_{}", &Uuid::new_v4().to_string()[..8]);
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    let mut initial_rows = Vec::with_capacity(req.file_paths.len());
+    for fp in &req.file_paths {
+        let name = Path::new(fp)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(fp)
+            .to_string();
+        let skipped = skip_set.contains(fp);
+        initial_rows.push(BatchRowResult {
+            name,
+            file_path: fp.clone(),
+            status: if skipped { "skipped".into() } else { "pending".into() },
+            error: None,
+            duration_ms: 0,
+            atom_count: 0,
+            homo_ev: None,
+            lumo_ev: None,
+            gap_ev: None,
+            dipole_debye: None,
+            mpp_angstrom: None,
+            sdp_angstrom: None,
+            esp: None,
+            custom_stdout_tail: None,
+        });
+    }
+    let total = initial_rows.len();
+    let initial_skipped = initial_rows.iter().filter(|r| r.status == "skipped").count();
+
+    let job_state = BatchJobState {
+        job_id: job_id.clone(),
+        status: "running".to_string(),
+        created_at: chrono::Utc::now().to_rfc3339(),
+        completed_at: None,
+        total,
+        done: initial_skipped,
+        succeeded: initial_skipped,
+        failed: 0,
+        concurrency,
+        include_dipole,
+        include_mpp,
+        include_esp,
+        custom_commands: custom_cmds.clone(),
+        snapshots: vec![BatchJobSnapshot {
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            label: "任务初始快照".to_string(),
+            status: "pending".to_string(),
+            done: initial_skipped,
+            succeeded: initial_skipped,
+            failed: 0,
+            rows: initial_rows.clone(),
+        }],
+        rows: initial_rows,
+        cancel_flag: cancel_flag.clone(),
+    };
+
+    {
+        let mut jobs = state.batch_jobs.write().await;
+        if jobs.len() >= 20 {
+            if let Some(oldest_key) = jobs
+                .iter()
+                .filter(|(_, j)| j.status != "running")
+                .min_by_key(|(_, j)| j.created_at.clone())
+                .map(|(k, _)| k.clone())
+            {
+                jobs.remove(&oldest_key);
+            }
+        }
+        jobs.insert(job_id.clone(), job_state);
+    }
+    persist_batch_jobs_to_disk(&state).await;
+
+    let bg_state = state.clone();
+    let bg_job_id = job_id.clone();
+    let file_paths = req.file_paths;
+    tokio::spawn(async move {
+        let sem = Arc::new(tokio::sync::Semaphore::new(concurrency));
+        let mut handles = Vec::new();
+        for (idx, path) in file_paths.into_iter().enumerate() {
+            if skip_set.contains(&path) {
+                continue;
+            }
+            let sem_clone = sem.clone();
+            let st = bg_state.clone();
+            let jid = bg_job_id.clone();
+            let cflag = cancel_flag.clone();
+            let ccmds = custom_cmds.clone();
+
+            let h = tokio::spawn(async move {
+                let Ok(_permit) = sem_clone.acquire().await else {
+                    return;
+                };
+                if cflag.load(Ordering::Relaxed) {
+                    let mut jobs = st.batch_jobs.write().await;
+                    if let Some(job) = jobs.get_mut(&jid) {
+                        if let Some(row) = job.rows.get_mut(idx) {
+                            row.status = "skipped".into();
+                            row.error = Some("任务已由用户取消".into());
+                        }
+                        job.done += 1;
+                    }
+                    return;
+                }
+
+                {
+                    let mut jobs = st.batch_jobs.write().await;
+                    if let Some(job) = jobs.get_mut(&jid) {
+                        if let Some(row) = job.rows.get_mut(idx) {
+                            row.status = "running".into();
+                        }
+                    }
+                }
+
+                let t0 = std::time::Instant::now();
+                let p = Path::new(&path);
+                let name = p
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(&path)
+                    .to_string();
+
+                let mut errs: Vec<String> = Vec::new();
+                let (mut atom_count, mut homo_ev, mut lumo_ev, mut gap_ev) = (0usize, None, None, None);
+                let mut dipole_debye = None;
+                let mut mpp_angstrom = None;
+                let mut sdp_angstrom = None;
+                let mut esp = None;
+                let mut custom_stdout_tail = None;
+
+                let mut run_path = path.clone();
+                if !p.exists() || !p.is_file() {
+                    errs.push(format!("文件不存在: {path}"));
+                } else {
+                    let (atoms, _, orbs) = quick_inspect_file(p);
+                    if !atoms.is_empty() {
+                        atom_count = atoms.len();
+                        let mut summary = WavefunctionSummary::default();
+                        enrich_homo_lumo(&mut summary, &orbs);
+                        homo_ev = summary.homo_energy_ev;
+                        lumo_ev = summary.lumo_energy_ev;
+                        gap_ev = summary.homo_lumo_gap_ev;
+                    } else {
+                        match st.engine.inspect_molecule(&path).await {
+                            Ok(insp) => {
+                                run_path = insp.file_path;
+                                atom_count = insp.atoms.len();
+                                homo_ev = insp.summary.homo_energy_ev;
+                                lumo_ev = insp.summary.lumo_energy_ev;
+                                gap_ev = insp.summary.homo_lumo_gap_ev;
+                            }
+                            Err(e) => {
+                                errs.push(format!("波函数解析失败: {}", e.lines().next().unwrap_or(&e)));
+                            }
+                        }
+                    }
+
+                    if errs.is_empty() && include_dipole && !cflag.load(Ordering::Relaxed) {
+                        let m_cmds = CommandGenerator::multipole_commands();
+                        match st
+                            .engine
+                            .run_multiwfn(&run_path, &m_cmds, &format!("批量偶极矩 {name}"), 120)
+                            .await
+                        {
+                            Ok(r) => dipole_debye = parse_multipole(&r.stdout).dipole_debye,
+                            Err(e) => errs.push(format!("偶极矩失败: {}", e.lines().next().unwrap_or(&e))),
+                        }
+                    }
+
+                    if errs.is_empty() && include_mpp && !cflag.load(Ordering::Relaxed) {
+                        let p_cmds = CommandGenerator::mpp_planarity_commands(true);
+                        match st
+                            .engine
+                            .run_multiwfn(&run_path, &p_cmds, &format!("批量平面性 {name}"), 120)
+                            .await
+                        {
+                            Ok(r) => {
+                                let pl = parse_mpp_planarity(&r.stdout);
+                                mpp_angstrom = pl.mpp_angstrom;
+                                sdp_angstrom = pl.sdp_angstrom;
+                            }
+                            Err(e) => errs.push(format!("MPP失败: {}", e.lines().next().unwrap_or(&e))),
+                        }
+                    }
+
+                    if errs.is_empty() && include_esp && !cflag.load(Ordering::Relaxed) {
+                        let e_cmds = CommandGenerator::esp_surface_commands(esp_spacing);
+                        match st
+                            .engine
+                            .run_multiwfn(&run_path, &e_cmds, &format!("批量ESP {name}"), 300)
+                            .await
+                        {
+                            Ok(r) => {
+                                esp = serde_json::to_value(parse_esp_surface(&r.stdout)).ok();
+                            }
+                            Err(e) => errs.push(format!("ESP失败: {}", e.lines().next().unwrap_or(&e))),
+                        }
+                    }
+
+                    if errs.is_empty() {
+                        if let Some(ref cmds) = ccmds {
+                            if !cflag.load(Ordering::Relaxed) {
+                                match st
+                                    .engine
+                                    .run_multiwfn(&run_path, cmds, &format!("批量自定义 {name}"), 180)
+                                    .await
+                                {
+                                    Ok(r) => {
+                                        let tail: String = r
+                                            .stdout
+                                            .lines()
+                                            .rev()
+                                            .take(6)
+                                            .collect::<Vec<_>>()
+                                            .into_iter()
+                                            .rev()
+                                            .collect::<Vec<_>>()
+                                            .join(" | ");
+                                        custom_stdout_tail = Some(tail);
+                                    }
+                                    Err(e) => errs.push(format!("自定义指令失败: {}", e.lines().next().unwrap_or(&e))),
+                                }
+                            }
+                        }
+                    }
+                }
+
+                let failed_row = !errs.is_empty();
+                let mut jobs = st.batch_jobs.write().await;
+                if let Some(job) = jobs.get_mut(&jid) {
+                    if let Some(row) = job.rows.get_mut(idx) {
+                        row.status = if failed_row { "error".into() } else { "done".into() };
+                        row.error = if errs.is_empty() { None } else { Some(errs.join("; ")) };
+                        row.duration_ms = t0.elapsed().as_millis() as u64;
+                        row.atom_count = atom_count;
+                        row.homo_ev = homo_ev;
+                        row.lumo_ev = lumo_ev;
+                        row.gap_ev = gap_ev;
+                        row.dipole_debye = dipole_debye;
+                        row.mpp_angstrom = mpp_angstrom;
+                        row.sdp_angstrom = sdp_angstrom;
+                        row.esp = esp;
+                        row.custom_stdout_tail = custom_stdout_tail;
+                    }
+                    job.done += 1;
+                    if failed_row {
+                        job.failed += 1;
+                    } else {
+                        job.succeeded += 1;
+                    }
+                }
+            });
+            handles.push(h);
+        }
+
+        for h in handles {
+            let _ = h.await;
+        }
+
+        {
+            let mut jobs = bg_state.batch_jobs.write().await;
+            if let Some(job) = jobs.get_mut(&bg_job_id) {
+                job.status = if cancel_flag.load(Ordering::Relaxed) {
+                    "cancelled".into()
+                } else {
+                    "completed".into()
+                };
+                job.completed_at = Some(chrono::Utc::now().to_rfc3339());
+                let snap = BatchJobSnapshot {
+                    timestamp: chrono::Utc::now().to_rfc3339(),
+                    label: format!("执行结束快照 ({}/{})", job.succeeded, job.total),
+                    status: job.status.clone(),
+                    done: job.done,
+                    succeeded: job.succeeded,
+                    failed: job.failed,
+                    rows: job.rows.clone(),
+                };
+                job.snapshots.push(snap);
+                if job.snapshots.len() > 10 {
+                    job.snapshots.remove(0);
+                }
+            }
+        }
+        persist_batch_jobs_to_disk(&bg_state).await;
+    });
+
+    Ok(Json(serde_json::json!({
+        "job_id": job_id,
+        "status": "running",
+        "total": total,
+        "concurrency": concurrency,
+    })))
+}
+
+async fn batch_jobs_list_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let mut list: Vec<BatchJobState> = state.batch_jobs.read().await.values().cloned().collect();
+    list.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    Json(serde_json::json!({
+        "jobs": list,
+        "count": list.len(),
+    }))
+}
+
+#[derive(Deserialize)]
+struct BatchRollbackReq {
+    mode: Option<String>,
+    snapshot_index: Option<usize>,
+}
+
+async fn batch_job_rollback_handler(
+    State(state): State<AppState>,
+    AxumPath(job_id): AxumPath<String>,
+    Json(req): Json<BatchRollbackReq>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
+    let mode = req.mode.unwrap_or_else(|| "reset_failed".to_string());
+    let updated = {
+        let mut jobs = state.batch_jobs.write().await;
+        let Some(job) = jobs.get_mut(&job_id) else {
+            return Err(err_resp(StatusCode::NOT_FOUND, "未找到对应的批量队列任务"));
+        };
+        if job.status == "running" {
+            return Err(err_resp(StatusCode::BAD_REQUEST, "请先中止正在运行的队列，再执行状态回滚"));
+        }
+        // Save a snapshot before mutating so rollback itself is reversible
+        let backup = BatchJobSnapshot {
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            label: format!("回滚前自动备份 ({mode})"),
+            status: job.status.clone(),
+            done: job.done,
+            succeeded: job.succeeded,
+            failed: job.failed,
+            rows: job.rows.clone(),
+        };
+        job.snapshots.push(backup);
+        if job.snapshots.len() > 12 {
+            job.snapshots.remove(0);
+        }
+
+        match mode.as_str() {
+            "restore_snapshot" => {
+                let idx = req.snapshot_index.unwrap_or(0);
+                if let Some(snap) = job.snapshots.get(idx).cloned() {
+                    job.rows = snap.rows;
+                    job.done = snap.done;
+                    job.succeeded = snap.succeeded;
+                    job.failed = snap.failed;
+                    job.status = "rolled_back".to_string();
+                } else {
+                    return Err(err_resp(StatusCode::BAD_REQUEST, "指定的快照编号不存在"));
+                }
+            }
+            "reset_all" => {
+                for r in &mut job.rows {
+                    r.status = "pending".to_string();
+                    r.error = None;
+                    r.duration_ms = 0;
+                    r.homo_ev = None;
+                    r.lumo_ev = None;
+                    r.gap_ev = None;
+                    r.dipole_debye = None;
+                    r.mpp_angstrom = None;
+                    r.sdp_angstrom = None;
+                    r.esp = None;
+                    r.custom_stdout_tail = None;
+                }
+                job.done = 0;
+                job.succeeded = 0;
+                job.failed = 0;
+                job.status = "rolled_back".to_string();
+            }
+            _ => {
+                // reset_failed: keep succeeded rows, roll back failed/skipped rows to pending
+                for r in &mut job.rows {
+                    if r.status != "done" {
+                        r.status = "pending".to_string();
+                        r.error = None;
+                    }
+                }
+                let ok_cnt = job.rows.iter().filter(|r| r.status == "done").count();
+                job.done = ok_cnt;
+                job.succeeded = ok_cnt;
+                job.failed = 0;
+                job.status = "rolled_back".to_string();
+            }
+        }
+        job.clone()
+    };
+    persist_batch_jobs_to_disk(&state).await;
+    Ok(Json(updated))
+}
+
+async fn batch_job_status_handler(
+    State(state): State<AppState>,
+    AxumPath(job_id): AxumPath<String>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
+    let jobs = state.batch_jobs.read().await;
+    let Some(job) = jobs.get(&job_id) else {
+        return Err(err_resp(StatusCode::NOT_FOUND, "未找到对应的批量队列任务"));
+    };
+    Ok(Json(job.clone()))
+}
+
+async fn batch_job_cancel_handler(
+    State(state): State<AppState>,
+    AxumPath(job_id): AxumPath<String>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
+    let status_val = {
+        let mut jobs = state.batch_jobs.write().await;
+        let Some(job) = jobs.get_mut(&job_id) else {
+            return Err(err_resp(StatusCode::NOT_FOUND, "未找到对应的批量队列任务"));
+        };
+        job.cancel_flag.store(true, Ordering::Relaxed);
+        if job.status == "running" {
+            job.status = "cancelled".into();
+        }
+        job.status.clone()
+    };
+    persist_batch_jobs_to_disk(&state).await;
+    Ok(Json(serde_json::json!({
+        "job_id": job_id,
+        "status": status_val,
     })))
 }
 
@@ -1720,6 +2844,178 @@ fn validate_export_target_dir(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ArchiveBackupEntry {
+    dest_path: String,
+    backup_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ArchiveExportRecord {
+    snapshot_id: String,
+    timestamp: String,
+    molecule_name: String,
+    target_dir: String,
+    files_written: Vec<String>,
+    overwritten_backups: Vec<ArchiveBackupEntry>,
+    rolled_back: bool,
+    rolled_back_at: Option<String>,
+}
+
+fn archive_history_path(work_dir_root: &str) -> PathBuf {
+    PathBuf::from(work_dir_root).join("archive_history.json")
+}
+
+fn load_archive_history(work_dir_root: &str) -> Vec<ArchiveExportRecord> {
+    let p = archive_history_path(work_dir_root);
+    let Ok(text) = fs::read_to_string(p) else {
+        return Vec::new();
+    };
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+fn save_archive_history(work_dir_root: &str, records: &[ArchiveExportRecord]) -> Result<(), String> {
+    let p = archive_history_path(work_dir_root);
+    if let Some(parent) = p.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("无法创建归档历史目录: {e}"))?;
+    }
+    let json = serde_json::to_string_pretty(records)
+        .map_err(|e| format!("序列化归档历史失败: {e}"))?;
+    fs::write(p, json).map_err(|e| format!("保存归档历史失败: {e}"))
+}
+
+fn backup_existing_file_before_write(
+    dest: &Path,
+    backup_dir: &Path,
+    backups: &mut Vec<ArchiveBackupEntry>,
+) {
+    if !dest.is_file() {
+        return;
+    }
+    if backups.iter().any(|b| Path::new(&b.dest_path) == dest) {
+        return;
+    }
+    if fs::create_dir_all(backup_dir).is_err() {
+        return;
+    }
+    let fname = dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file")
+        .replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|', '\0'], "_");
+    let bak = backup_dir.join(format!("{:03}_{fname}", backups.len()));
+    if fs::copy(dest, &bak).is_ok() {
+        backups.push(ArchiveBackupEntry {
+            dest_path: dest.to_string_lossy().to_string(),
+            backup_path: bak.to_string_lossy().to_string(),
+        });
+    }
+}
+
+fn write_export_file_with_backup(
+    dest: &Path,
+    content: impl AsRef<[u8]>,
+    backup_dir: &Path,
+    backups: &mut Vec<ArchiveBackupEntry>,
+    written: &mut Vec<String>,
+) {
+    backup_existing_file_before_write(dest, backup_dir, backups);
+    if fs::write(dest, content).is_ok() {
+        written.push(dest.to_string_lossy().to_string());
+    }
+}
+
+fn copy_export_file_with_backup(
+    src: &Path,
+    dest: &Path,
+    backup_dir: &Path,
+    backups: &mut Vec<ArchiveBackupEntry>,
+    written: &mut Vec<String>,
+) {
+    backup_existing_file_before_write(dest, backup_dir, backups);
+    if fs::copy(src, dest).is_ok() {
+        written.push(dest.to_string_lossy().to_string());
+    }
+}
+
+fn execute_archive_rollback(
+    work_dir_root: &str,
+    snapshot_id: &str,
+) -> Result<(usize, usize, String), (StatusCode, String)> {
+    let mut history = load_archive_history(work_dir_root);
+    let Some(idx) = history.iter().position(|r| r.snapshot_id == snapshot_id) else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            format!("未找到归档快照 {snapshot_id}"),
+        ));
+    };
+    if history[idx].rolled_back {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("归档快照 {snapshot_id} 已经回滚过"),
+        ));
+    }
+
+    let rec = history[idx].clone();
+    let target_dir = PathBuf::from(&rec.target_dir);
+    validate_export_target_dir(&target_dir)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let target_canon = fs::canonicalize(&target_dir)
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("归档目标目录不存在或无法访问: {e}")))?;
+    let backup_root = PathBuf::from(work_dir_root).join("archive_backups");
+    let backup_root_canon = fs::canonicalize(&backup_root).ok();
+
+    let mut restored_dests = std::collections::HashSet::new();
+    let mut restored_count = 0usize;
+    let mut removed_count = 0usize;
+
+    // 1. Restore overwritten files from backups (fail-closed path checks)
+    for b in &rec.overwritten_backups {
+        let dest = Path::new(&b.dest_path);
+        let bak = Path::new(&b.backup_path);
+        let Some(ref broot) = backup_root_canon else {
+            continue;
+        };
+        let Ok(bak_canon) = fs::canonicalize(bak) else {
+            continue;
+        };
+        if !bak_canon.starts_with(broot) || !bak_canon.is_file() {
+            continue;
+        }
+        if let Some(parent) = dest.parent() {
+            if let Ok(p_canon) = fs::canonicalize(parent) {
+                if p_canon.starts_with(&target_canon) && fs::copy(&bak_canon, dest).is_ok() {
+                    restored_dests.insert(b.dest_path.clone());
+                    restored_count += 1;
+                }
+            }
+        }
+    }
+
+    // 2. Remove newly created files from this snapshot (only within validated target_dir)
+    for f in &rec.files_written {
+        if restored_dests.contains(f) {
+            continue;
+        }
+        let p = Path::new(f);
+        if let Ok(p_canon) = fs::canonicalize(p) {
+            if p_canon.starts_with(&target_canon) && p_canon.is_file() && fs::remove_file(&p_canon).is_ok() {
+                removed_count += 1;
+            }
+        }
+    }
+
+    history[idx].rolled_back = true;
+    history[idx].rolled_back_at = Some(chrono::Utc::now().to_rfc3339());
+    save_archive_history(work_dir_root, &history)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    let msg = format!(
+        "已回滚归档批次 {snapshot_id}：恢复 {restored_count} 个被覆盖原文件，清理 {removed_count} 个本次新建文件"
+    );
+    Ok((restored_count, removed_count, msg))
+}
+
 #[derive(Deserialize)]
 struct ExportSaveReq {
     file_path: String,
@@ -1734,6 +3030,9 @@ struct ExportSaveReq {
     export_cubes: Option<bool>,
     export_report: Option<bool>,
     export_log: Option<bool>,
+    export_xyz: Option<bool>,
+    xyz_content: Option<String>,
+    artifact_paths: Option<Vec<String>>,
     log_content: Option<String>,
 }
 
@@ -1782,6 +3081,12 @@ async fn export_save_handler(
         base_stem.as_str()
     };
 
+    let cfg = state.engine.get_config().await;
+    let snapshot_id = format!("exp_{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let backup_dir = PathBuf::from(&cfg.work_dir_root)
+        .join("archive_backups")
+        .join(&snapshot_id);
+    let mut backups: Vec<ArchiveBackupEntry> = Vec::new();
     let mut written = Vec::new();
 
     // 1. Export CSV
@@ -1798,9 +3103,7 @@ async fn export_save_handler(
                     p.dg_total.unwrap_or(0.0)
                 ));
             }
-            if std::fs::write(&csv_path, csv).is_ok() {
-                written.push(csv_path.to_string_lossy().to_string());
-            }
+            write_export_file_with_backup(&csv_path, csv, &backup_dir, &mut backups, &mut written);
         }
     }
 
@@ -1839,9 +3142,7 @@ async fn export_save_handler(
                 let i3 = m.indices[i * 3 + 2] + 1;
                 obj.push_str(&format!("f {} {} {}\n", i1, i2, i3));
             }
-            if std::fs::write(&obj_path, obj).is_ok() {
-                written.push(obj_path.to_string_lossy().to_string());
-            }
+            write_export_file_with_backup(&obj_path, obj, &backup_dir, &mut backups, &mut written);
         }
     }
 
@@ -1855,9 +3156,7 @@ async fn export_save_handler(
                 format!("{base_stem}_analysis_report.md")
             };
             let rpt_path = target_dir.join(&filename);
-            if std::fs::write(&rpt_path, rpt).is_ok() {
-                written.push(rpt_path.to_string_lossy().to_string());
-            }
+            write_export_file_with_backup(&rpt_path, rpt, &backup_dir, &mut backups, &mut written);
         }
     }
 
@@ -1865,9 +3164,7 @@ async fn export_save_handler(
     if req.export_log.unwrap_or(true) {
         if let Some(log) = &req.log_content {
             let log_path = target_dir.join(format!("{base_stem}_multiwfn.log"));
-            if std::fs::write(&log_path, log).is_ok() {
-                written.push(log_path.to_string_lossy().to_string());
-            }
+            write_export_file_with_backup(&log_path, log, &backup_dir, &mut backups, &mut written);
         }
     }
 
@@ -1877,22 +3174,90 @@ async fn export_save_handler(
             let primary_key = format!("cube_{tid}");
             if let Some(cube) = state.engine.get_cached_cube(&primary_key).await {
                 let p = target_dir.join(format!("{base_stem}_dg_inter.cub"));
-                if std::fs::write(&p, cube.to_cube_format()).is_ok() {
-                    written.push(p.to_string_lossy().to_string());
-                }
+                write_export_file_with_backup(
+                    &p,
+                    cube.to_cube_format(),
+                    &backup_dir,
+                    &mut backups,
+                    &mut written,
+                );
             }
             let color_key = format!("color_{tid}");
             if let Some(color_cube) = state.engine.get_cached_cube(&color_key).await {
                 let p = target_dir.join(format!("{base_stem}_sl2r.cub"));
-                if std::fs::write(&p, color_cube.to_cube_format()).is_ok() {
-                    written.push(p.to_string_lossy().to_string());
+                write_export_file_with_backup(
+                    &p,
+                    color_cube.to_cube_format(),
+                    &backup_dir,
+                    &mut backups,
+                    &mut written,
+                );
+            }
+        }
+    }
+
+    // 6. Export Cartesian Coordinates (.xyz)
+    if req.export_xyz.unwrap_or(false) {
+        if let Some(xyz) = &req.xyz_content {
+            if !xyz.trim().is_empty() {
+                let xyz_path = target_dir.join(format!("{base_stem}_coords.xyz"));
+                write_export_file_with_backup(&xyz_path, xyz, &backup_dir, &mut backups, &mut written);
+            }
+        }
+    }
+
+    // 7. Copy any generated Multiwfn artifact files (within work_dir_root only, fail-closed!)
+    if let Some(artifacts) = &req.artifact_paths {
+        if let Ok(work_root_canon) = fs::canonicalize(&cfg.work_dir_root) {
+            for art in artifacts {
+                let src = Path::new(art);
+                if let Ok(src_canon) = fs::canonicalize(src) {
+                    if src_canon.starts_with(&work_root_canon) && src_canon.is_file() {
+                        if let Some(fname) = src_canon.file_name().and_then(|n| n.to_str()) {
+                            let dest = target_dir.join(fname);
+                            copy_export_file_with_backup(
+                                &src_canon,
+                                &dest,
+                                &backup_dir,
+                                &mut backups,
+                                &mut written,
+                            );
+                        }
+                    }
                 }
             }
         }
     }
 
+    if !written.is_empty() {
+        let mut history = load_archive_history(&cfg.work_dir_root);
+        let mol_name = source_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(base_stem)
+            .to_string();
+        history.insert(
+            0,
+            ArchiveExportRecord {
+                snapshot_id: snapshot_id.clone(),
+                timestamp: chrono::Utc::now().to_rfc3339(),
+                molecule_name: mol_name,
+                target_dir: target_dir.to_string_lossy().to_string(),
+                files_written: written.clone(),
+                overwritten_backups: backups,
+                rolled_back: false,
+                rolled_back_at: None,
+            },
+        );
+        if history.len() > 100 {
+            history.truncate(100);
+        }
+        let _ = save_archive_history(&cfg.work_dir_root, &history);
+    }
+
     Ok(Json(serde_json::json!({
         "ok": true,
+        "snapshot_id": snapshot_id,
         "target_dir": target_dir.to_string_lossy(),
         "files_written": written,
         "count": written.len(),
@@ -1900,10 +3265,205 @@ async fn export_save_handler(
     })))
 }
 
+async fn archive_history_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let cfg = state.engine.get_config().await;
+    let history = load_archive_history(&cfg.work_dir_root);
+    Json(serde_json::json!({
+        "history": history,
+        "count": history.len(),
+    }))
+}
+
+async fn archive_rollback_handler(
+    State(state): State<AppState>,
+    AxumPath(snapshot_id): AxumPath<String>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
+    let cfg = state.engine.get_config().await;
+    let (restored_count, removed_count, message) =
+        execute_archive_rollback(&cfg.work_dir_root, &snapshot_id)
+            .map_err(|(code, msg)| err_resp(code, msg))?;
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "snapshot_id": snapshot_id,
+        "restored_count": restored_count,
+        "removed_count": removed_count,
+        "message": message,
+    })))
+}
+
+// --- Live Task Progress, Cancellation, Session Artifacts & Interactive Multiwfn Console ---
+
+async fn live_tasks_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let active = state.engine.list_active_tasks().await;
+    Json(serde_json::json!({ "active": active }))
+}
+
+async fn cancel_task_handler(
+    State(state): State<AppState>,
+    AxumPath(task_id): AxumPath<String>,
+) -> impl IntoResponse {
+    let cancelled = state.engine.cancel_active_task(&task_id).await;
+    Json(serde_json::json!({ "task_id": task_id, "cancelled": cancelled }))
+}
+
+async fn session_artifacts_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let files = state.engine.list_all_generated_files().await;
+    Json(serde_json::json!({ "files": files, "count": files.len() }))
+}
+
+#[derive(Deserialize)]
+struct InteractiveStartReq {
+    file_path: String,
+    initial_commands: Option<Vec<String>>,
+}
+
+async fn interactive_start_handler(
+    State(state): State<AppState>,
+    Json(req): Json<InteractiveStartReq>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
+    let init = req.initial_commands.unwrap_or_default();
+    if !init.is_empty() {
+        MultiwfnEngine::validate_raw_commands(&init)
+            .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
+    }
+    state
+        .engine
+        .start_interactive_session(&req.file_path, &init)
+        .await
+        .map(Json)
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))
+}
+
+#[derive(Deserialize)]
+struct InteractiveSendReq {
+    session_id: String,
+    input: String,
+}
+
+async fn interactive_send_handler(
+    State(state): State<AppState>,
+    Json(req): Json<InteractiveSendReq>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
+    state
+        .engine
+        .send_interactive_input(&req.session_id, &req.input)
+        .await
+        .map(|_| Json(serde_json::json!({ "ok": true })))
+        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))
+}
+
+#[derive(Deserialize)]
+struct InteractivePollQuery {
+    session_id: String,
+    cursor: Option<usize>,
+}
+
+async fn interactive_poll_handler(
+    State(state): State<AppState>,
+    Query(q): Query<InteractivePollQuery>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
+    state
+        .engine
+        .poll_interactive_session(&q.session_id, q.cursor.unwrap_or(0))
+        .await
+        .map(Json)
+        .map_err(|e| err_resp(StatusCode::NOT_FOUND, e))
+}
+
+#[derive(Deserialize)]
+struct InteractiveStopReq {
+    session_id: String,
+}
+
+async fn interactive_stop_handler(
+    State(state): State<AppState>,
+    Json(req): Json<InteractiveStopReq>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
+    state
+        .engine
+        .stop_interactive_session(&req.session_id)
+        .await
+        .map(|_| Json(serde_json::json!({ "ok": true })))
+        .map_err(|e| err_resp(StatusCode::NOT_FOUND, e))
+}
+
+#[derive(Deserialize)]
+struct InteractiveExportFilesReq {
+    session_id: String,
+    target_dir: String,
+    file_paths: Option<Vec<String>>,
+}
+
+async fn interactive_export_files_handler(
+    State(state): State<AppState>,
+    Json(req): Json<InteractiveExportFilesReq>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
+    let target = PathBuf::from(req.target_dir.trim());
+    validate_export_target_dir(&target).map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
+    fs::create_dir_all(&target)
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("创建目录失败: {e}")))?;
+    let poll = state
+        .engine
+        .poll_interactive_session(&req.session_id, 0)
+        .await
+        .map_err(|e| err_resp(StatusCode::NOT_FOUND, e))?;
+    let filter_set: Option<std::collections::HashSet<String>> =
+        req.file_paths.filter(|v| !v.is_empty()).map(|v| v.into_iter().collect());
+    let mut written = Vec::new();
+    for f in poll.generated_files {
+        if let Some(ref set) = filter_set {
+            if !set.contains(&f.path) && !set.contains(&f.name) {
+                continue;
+            }
+        }
+        let dest = target.join(&f.name);
+        if fs::copy(&f.path, &dest).is_ok() {
+            written.push(dest.to_string_lossy().to_string());
+        }
+    }
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "count": written.len(),
+        "files_written": written,
+        "target_dir": target.to_string_lossy(),
+    })))
+}
+
+fn discover_sobko_chunks_path(custom_path: Option<&str>) -> Option<PathBuf> {
+    if let Some(cp) = custom_path.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        let p = PathBuf::from(cp);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    for env_key in ["WAVECRAFT_SOBKO_CHUNKS", "SOBKO_CHUNKS_PATH"] {
+        if let Ok(val) = env::var(env_key) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                let p = PathBuf::from(trimmed);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    let mut candidates = Vec::new();
+    let data_root = WaveCraftConfig::data_root_dir();
+    candidates.push(data_root.join("data").join("sobko_chunks.jsonl"));
+    candidates.push(data_root.join("sobko_chunks.jsonl"));
+    if let Some(home) = env::var_os("USERPROFILE").or_else(|| env::var_os("HOME")) {
+        let hp = PathBuf::from(home);
+        candidates.push(hp.join(".sobko").join("chunks.jsonl"));
+        candidates.push(hp.join(".cache").join("sobko").join("chunks.jsonl"));
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
 #[derive(Deserialize)]
 struct SobkoSearchReq {
     query: String,
     top_k: Option<usize>,
+    chunks_path: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -1919,14 +3479,12 @@ async fn sobko_search_handler(
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
     let q = req.query.trim();
     if q.is_empty() {
-        return Ok(Json(serde_json::json!({ "results": [] })));
+        return Ok(Json(serde_json::json!({ "results": [], "kb_detected": false })));
     }
     let top_k = req.top_k.unwrap_or(4).min(10);
 
-    let chunks_path = env::var("WAVECRAFT_SOBKO_CHUNKS")
-        .ok()
-        .map(PathBuf::from)
-        .filter(|p| p.exists());
+    let chunks_path = discover_sobko_chunks_path(req.chunks_path.as_deref());
+    let detected_path_str = chunks_path.as_ref().map(|p| p.to_string_lossy().to_string());
     let mut results: Vec<SobkoSnippet> = Vec::new();
 
     if let Some(chunks_path) = chunks_path {
@@ -1997,6 +3555,8 @@ async fn sobko_search_handler(
     Ok(Json(serde_json::json!({
         "query": q,
         "count": results.len(),
+        "kb_detected": detected_path_str.is_some(),
+        "kb_path": detected_path_str,
         "results": results
     })))
 }
@@ -2067,7 +3627,7 @@ fn resolve_llm_defaults(
         } else {
             env::var("WAVECRAFT_LLM_MODEL")
                 .or_else(|_| env::var("OPENAI_MODEL"))
-                .unwrap_or_else(|_| "gpt-4o-mini".to_string())
+                .unwrap_or_default()
         };
     }
 
@@ -2432,31 +3992,7 @@ async fn remote_config_get_handler() -> impl IntoResponse {
             }
         }
     }
-    Json(serde_json::json!({
-        "servers": [
-            {
-                "id": "wsl-ubuntu",
-                "name": "本地 WSL2 Ubuntu (原生极速)",
-                "host": "wsl",
-                "port": 0,
-                "username": "ubuntu",
-                "remote_work_dir": "~/work",
-                "remote_multiwfn_path": "Multiwfn",
-                "is_wsl": true,
-                "distro": "Ubuntu"
-            },
-            {
-                "id": "cluster-1",
-                "name": "超算/课题组 Linux 计算节点",
-                "host": "cluster.example.edu",
-                "port": 22,
-                "username": "calc",
-                "remote_work_dir": "~/jobs",
-                "remote_multiwfn_path": "Multiwfn",
-                "is_wsl": false
-            }
-        ]
-    }))
+    Json(serde_json::json!({ "servers": [] }))
 }
 
 async fn remote_config_save_handler(
@@ -2515,16 +4051,33 @@ fn find_cli_in_path(names: &[&str]) -> Option<PathBuf> {
     None
 }
 
-async fn probe_ollama_local() -> (bool, Vec<String>) {
-    let client = match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_millis(1200))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-    {
-        Ok(c) => c,
-        Err(_) => return (false, Vec::new()),
+fn resolve_ollama_base_url(custom_base: Option<&str>) -> String {
+    let raw = custom_base
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| env::var("OLLAMA_HOST").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
+        .unwrap_or_else(|| "http://127.0.0.1:11434".to_string());
+    let mut u = if raw.starts_with("http://") || raw.starts_with("https://") {
+        raw
+    } else {
+        format!("http://{raw}")
     };
-    match client.get("http://127.0.0.1:11434/api/tags").send().await {
+    u = u.trim_end_matches('/').to_string();
+    if let Some(stripped) = u.strip_suffix("/v1") {
+        stripped.to_string()
+    } else {
+        u
+    }
+}
+
+async fn probe_ollama_local(custom_base: Option<&str>) -> (bool, String, Vec<String>) {
+    let base_root = resolve_ollama_base_url(custom_base);
+    let tags_url = format!("{base_root}/api/tags");
+    let v1_url = format!("{base_root}/v1");
+    let Ok((client, safe_url)) = build_safe_llm_client(&tags_url, 2).await else {
+        return (false, v1_url, Vec::new());
+    };
+    match client.get(safe_url).send().await {
         Ok(resp) if resp.status().is_success() => {
             if let Ok(v) = resp.json::<serde_json::Value>().await {
                 let models = v["models"]
@@ -2535,12 +4088,31 @@ async fn probe_ollama_local() -> (bool, Vec<String>) {
                             .collect::<Vec<_>>()
                     })
                     .unwrap_or_default();
-                return (true, models);
+                return (true, v1_url, models);
             }
-            (true, Vec::new())
+            (true, v1_url, Vec::new())
         }
-        _ => (false, Vec::new()),
+        _ => (false, v1_url, Vec::new()),
     }
+}
+
+fn detect_codex_configured_model() -> Option<String> {
+    let home = env::var_os("USERPROFILE").or_else(|| env::var_os("HOME"))?;
+    let p = PathBuf::from(home).join(".codex").join("config.toml");
+    let text = fs::read_to_string(p).ok()?;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("model") {
+            let rest = rest.trim();
+            if let Some(val) = rest.strip_prefix('=') {
+                let clean = val.trim().trim_matches('"').trim_matches('\'').to_string();
+                if !clean.is_empty() {
+                    return Some(clean);
+                }
+            }
+        }
+    }
+    None
 }
 
 async fn agent_bridges_handler() -> Json<serde_json::Value> {
@@ -2569,10 +4141,22 @@ async fn agent_bridges_handler() -> Json<serde_json::Value> {
     } else {
         find_cli_in_path(&["ollama"])
     };
-    let (ollama_running, ollama_models) = probe_ollama_local().await;
+    let (ollama_running, ollama_v1_url, ollama_models) = probe_ollama_local(None).await;
+    let sobko_path = discover_sobko_chunks_path(None);
+    let (server_base_url, _, server_model) = resolve_llm_defaults(None, None, None);
+    let codex_model = detect_codex_configured_model();
 
     Json(serde_json::json!({
         "ok": true,
+        "sobko_kb": {
+            "detected": sobko_path.is_some(),
+            "path": sobko_path.map(|p| p.to_string_lossy().to_string()),
+        },
+        "server_llm": {
+            "configured": !server_base_url.is_empty(),
+            "base_url": server_base_url,
+            "model": server_model,
+        },
         "recommended_zero_key": if gemini_bin.is_some() {
             "cli_bridge:gemini"
         } else if ollama_running && !ollama_models.is_empty() {
@@ -2586,17 +4170,18 @@ async fn agent_bridges_handler() -> Json<serde_json::Value> {
             {
                 "id": "prompt_handoff",
                 "mode": "prompt_handoff",
-                "name": "Prompt 接力 (官方 Gemini / 豆包网页)",
+                "name": "Prompt 接力 (DeepSeek / ChatGPT / Gemini / Claude / Kimi / 豆包)",
                 "available": true,
                 "risk_level": "zero_risk",
-                "description": "本地先跑完 Multiwfn 实测计算并生成科研提示词包，一键复制到官方 Gemini / 豆包网页对话，再粘贴回 WaveCraft 渲染 KaTeX 学术报告。零逆向、绝对零风控。",
+                "description": "本地先跑完 Multiwfn 实测计算并生成科研提示词包，一键复制到任意官方网页 AI 对话，再粘贴回 WaveCraft 渲染 KaTeX 学术报告。零逆向、绝对零风控。",
                 "setup_hint": "开箱即用，无需任何 API Key"
             },
             {
                 "id": "gemini",
                 "mode": "cli_bridge",
-                "name": "Google 官方 Gemini CLI (OAuth 免费额度)",
+                "name": "Google 官方 Gemini CLI",
                 "available": gemini_bin.is_some(),
+                "bin_path": gemini_bin.as_ref().map(|p| p.to_string_lossy().to_string()),
                 "risk_level": "low_risk",
                 "description": "复用 Google 官方开源 @google/gemini-cli 的 OAuth 登录态，无网页逆向风险。",
                 "setup_hint": "npm install -g @google/gemini-cli && gemini"
@@ -2606,6 +4191,8 @@ async fn agent_bridges_handler() -> Json<serde_json::Value> {
                 "mode": "cli_bridge",
                 "name": "OpenAI 官方 Codex CLI",
                 "available": codex_bin.is_some(),
+                "bin_path": codex_bin.as_ref().map(|p| p.to_string_lossy().to_string()),
+                "models": codex_model.into_iter().collect::<Vec<_>>(),
                 "risk_level": "low_risk",
                 "description": "复用本机已登录的官方 Codex CLI (codex exec) 进行科研问答与代码分析。",
                 "setup_hint": "npm install -g @openai/codex && codex login"
@@ -2615,6 +4202,7 @@ async fn agent_bridges_handler() -> Json<serde_json::Value> {
                 "mode": "cli_bridge",
                 "name": "Anthropic 官方 Claude Code CLI",
                 "available": claude_bin.is_some(),
+                "bin_path": claude_bin.as_ref().map(|p| p.to_string_lossy().to_string()),
                 "risk_level": "low_risk",
                 "description": "复用本机已登录的官方 Claude Code CLI (claude -p)。",
                 "setup_hint": "npm install -g @anthropic-ai/claude-code && claude"
@@ -2624,6 +4212,7 @@ async fn agent_bridges_handler() -> Json<serde_json::Value> {
                 "mode": "cli_bridge",
                 "name": "真实浏览器 Gemini 单次桥接 (local-browser-mcp)",
                 "available": local_browser_bin.is_some(),
+                "bin_path": local_browser_bin.as_ref().map(|p| p.to_string_lossy().to_string()),
                 "risk_level": "low_risk",
                 "description": "通过已登录官方账号的真实 Chrome/Edge CDP 通道单次确定性提问，不提取 Cookie。",
                 "setup_hint": "npm install -g local-browser-mcp"
@@ -2634,11 +4223,12 @@ async fn agent_bridges_handler() -> Json<serde_json::Value> {
                 "name": "本地免费模型 Ollama (离线 0 风控)",
                 "available": ollama_running,
                 "installed": ollama_bin.is_some(),
+                "bin_path": ollama_bin.as_ref().map(|p| p.to_string_lossy().to_string()),
                 "models": ollama_models,
-                "base_url": "http://127.0.0.1:11434/v1",
+                "base_url": ollama_v1_url,
                 "risk_level": "zero_risk",
                 "description": "纯本地推理，科研数据零外泄、零风控、零费用。",
-                "setup_hint": "ollama serve && ollama pull qwen2.5:7b"
+                "setup_hint": "ollama serve && ollama pull <model>"
             }
         ]
     }))
@@ -2683,7 +4273,11 @@ fn resolve_windows_npm_cmd_shim(cmd_path: &Path) -> Option<(PathBuf, PathBuf)> {
     None
 }
 
-async fn run_official_cli_bridge(provider: &str, prompt: &str) -> Result<String, String> {
+async fn run_official_cli_bridge(
+    provider: &str,
+    prompt: &str,
+    timeout_secs: u64,
+) -> Result<String, String> {
     let (bin_names, args, stdin_fallback_args): (&[&str], Vec<String>, Option<Vec<String>>) =
         match provider {
             "gemini" => (
@@ -2797,10 +4391,14 @@ async fn run_official_cli_bridge(provider: &str, prompt: &str) -> Result<String,
         }
     }
 
-    let output = tokio::time::timeout(std::time::Duration::from_secs(90), child.wait_with_output())
-        .await
-        .map_err(|_| format!("官方 CLI ({provider}) 响应超时（90s）"))?
-        .map_err(|e| format!("等待官方 CLI ({provider}) 输出失败: {e}"))?;
+    let cli_timeout = timeout_secs.clamp(15, 600);
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(cli_timeout),
+        child.wait_with_output(),
+    )
+    .await
+    .map_err(|_| format!("官方 CLI ({provider}) 响应超时（{cli_timeout}s）"))?
+    .map_err(|e| format!("等待官方 CLI ({provider}) 输出失败: {e}"))?;
 
     let stdout_text = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let stderr_text = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -2830,6 +4428,13 @@ struct AgentChatReq {
     images: Option<Vec<String>>,
     provider_mode: Option<String>,
     cli_provider: Option<String>,
+    temperature: Option<f64>,
+    grid_quality: Option<String>,
+    fragment_atoms: Option<String>,
+    multiwfn_timeout_secs: Option<u64>,
+    llm_timeout_secs: Option<u64>,
+    cli_timeout_secs: Option<u64>,
+    sobko_chunks_path: Option<String>,
 }
 
 async fn agent_chat_handler(
@@ -2851,9 +4456,27 @@ async fn agent_chat_handler(
     if mode == "openai_api" && api_url.is_empty() {
         return Err(err_resp(
             StatusCode::BAD_REQUEST,
-            "未配置 AI 模型接口地址 (api_url)。你可以直接切换顶部的「Prompt 接力 (Gemini/豆包 0风控)」「本机官方 CLI 桥接」或「本地 Ollama」模式，无需商业 API Key！",
+            "未配置 AI 模型接口地址 (api_url)。你可以直接切换顶部的「Prompt 接力」「本机官方 CLI 桥接」或「本地 Ollama」模式，无需商业 API Key！",
         ));
     }
+    if mode == "openai_api" && model.is_empty() {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "未指定模型 ID (model)。请点击「从服务器同步可用模型列表」或手动输入目标模型 ID。",
+        ));
+    }
+
+    let agent_grid = req
+        .grid_quality
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Coarse")
+        .to_string();
+    let multiwfn_timeout = req.multiwfn_timeout_secs.unwrap_or(600).clamp(15, 3600);
+    let llm_timeout = req.llm_timeout_secs.unwrap_or(120).clamp(10, 600);
+    let cli_timeout = req.cli_timeout_secs.unwrap_or(120).clamp(15, 600);
+    let temperature = req.temperature.unwrap_or(0.3).clamp(0.0, 2.0);
 
     let mut steps = Vec::new();
 
@@ -2930,43 +4553,96 @@ async fn agent_chat_handler(
             "detail": "检索关键词: NCI / IGMH 弱相互作用与 sign(λ2)ρ 判据"
         }));
 
-        sobko_context = "【弱相互作用判据参考】：\n1. δg / RDG 散点图以 sign(λ2)ρ 为横轴。\n2. 常见色阶对应：蓝色(<-0.015 a.u.)对应较强吸引（氢键/卤键等）；绿色(-0.015~+0.015 a.u.)对应范德华或 π-π 弱吸引接触；红色(>+0.015 a.u.)对应空间位阻与环张力排斥。".to_string();
+        let kb_found = discover_sobko_chunks_path(req.sobko_chunks_path.as_deref());
+        sobko_context = format!(
+            "【弱相互作用判据参考{}】：\n1. δg / RDG 散点图以 sign(λ2)ρ 为横轴。\n2. 常见色阶对应：蓝色(<-0.015 a.u.)对应较强吸引（氢键/卤键等）；绿色(-0.015~+0.015 a.u.)对应范德华或 π-π 弱吸引接触；红色(>+0.015 a.u.)对应空间位阻与环张力排斥。",
+            kb_found
+                .as_ref()
+                .map(|p| format!(" · 已检索本地知识库 {}", p.display()))
+                .unwrap_or_default()
+        );
 
         if let Some(fp) = &req.file_path {
             if atoms_count > 1 {
-                let frag = if atoms_count > 2 {
-                    Some(format!("1-{}", atoms_count / 2))
-                } else {
-                    None
-                };
+                let custom_frag = req
+                    .fragment_atoms
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                let frag = custom_frag.or_else(|| {
+                    if atoms_count > 2 {
+                        Some(format!("1-{}", atoms_count / 2))
+                    } else {
+                        None
+                    }
+                });
                 steps.push(serde_json::json!({
                     "type": "tool_call",
-                    "title": "启动 Multiwfn 3.8 执行 IGMH 计算",
-                    "detail": format!("Method=IGMH, Grid=Coarse, Fragment1={}", frag.as_deref().unwrap_or("whole"))
+                    "title": "启动 Multiwfn 执行 IGMH 计算",
+                    "detail": format!("Method=IGMH, Grid={}, Timeout={}s, Fragment={}", agent_grid, multiwfn_timeout, frag.as_deref().unwrap_or("whole"))
                 }));
                 let cmds = CommandGenerator::weak_interaction_commands_for_wfn(
                     "IGMH",
-                    "Coarse",
+                    &agent_grid,
                     "both",
                     frag.as_deref(),
                     CommandGenerator::path_likely_has_wavefunction(fp),
                 );
                 match state
                     .engine
-                    .run_multiwfn(fp, &cmds, "Agent IGMH Execution", 400)
+                    .run_multiwfn(fp, &cmds, "Agent IGMH Execution", multiwfn_timeout)
                     .await
                 {
                     Ok(calc) => {
-                        let pts = parse_nci_points(&calc.stdout, 8000);
-                        let max_y = pts.iter().map(|p| p.rdg).fold(0.0f64, f64::max);
-                        let min_x = pts.iter().map(|p| p.sign_lambda2_rho).fold(f64::INFINITY, f64::min);
-                        let max_x = pts.iter().map(|p| p.sign_lambda2_rho).fold(f64::NEG_INFINITY, f64::max);
+                        // Multiwfn writes IGMH/RDG scatter data to output.txt inside calc.run_dir (NOT stdout!)
+                        let out_txt_path = Path::new(&calc.run_dir).join("output.txt");
+                        let scatter_source = if out_txt_path.is_file() {
+                            fs::read_to_string(&out_txt_path).unwrap_or_else(|_| calc.stdout.clone())
+                        } else {
+                            calc.stdout.clone()
+                        };
+                        let (raw_xy, _) = parse_nci_points_raw_xy(&scatter_source);
+                        let (total_pts, max_y, min_x, max_x, n_attr, n_vdw, n_steric) = if !raw_xy.is_empty() {
+                            let cnt = raw_xy.len() / 2;
+                            let mut my = 0.0f64;
+                            let mut lx = f64::INFINITY;
+                            let mut rx = f64::NEG_INFINITY;
+                            let mut ca = 0usize;
+                            let mut cv = 0usize;
+                            let mut cs = 0usize;
+                            for i in 0..cnt {
+                                let x = raw_xy[i * 2] as f64;
+                                let y = raw_xy[i * 2 + 1] as f64;
+                                if y > my { my = y; }
+                                if x < lx { lx = x; }
+                                if x > rx { rx = x; }
+                                if y > 0.002 {
+                                    if x < -0.015 { ca += 1; }
+                                    else if x > 0.015 { cs += 1; }
+                                    else { cv += 1; }
+                                }
+                            }
+                            (cnt, my, lx, rx, ca, cv, cs)
+                        } else {
+                            let pts = parse_nci_points(&scatter_source, 8000);
+                            let my = pts.iter().map(|p| p.rdg).fold(0.0f64, f64::max);
+                            let lx = pts.iter().map(|p| p.sign_lambda2_rho).fold(f64::INFINITY, f64::min);
+                            let rx = pts.iter().map(|p| p.sign_lambda2_rho).fold(f64::NEG_INFINITY, f64::max);
+                            let ca = pts.iter().filter(|p| p.rdg > 0.002 && p.sign_lambda2_rho < -0.015).count();
+                            let cv = pts.iter().filter(|p| p.rdg > 0.002 && p.sign_lambda2_rho >= -0.015 && p.sign_lambda2_rho <= 0.015).count();
+                            let cs = pts.iter().filter(|p| p.rdg > 0.002 && p.sign_lambda2_rho > 0.015).count();
+                            (pts.len(), my, lx, rx, ca, cv, cs)
+                        };
                         weak_findings = format!(
-                            "IGMH 计算完成：采样 {} 个散点，δg_inter 最大值 = {:.4} a.u.，sign(λ2)ρ 实测范围 [{:.4}, {:.4}] a.u.。",
-                            pts.len(),
+                            "IGMH 计算完成：实测提取 {} 个有效散点，δg_inter 最大值 = {:.4} a.u.，sign(λ2)ρ 实测范围 [{:.4}, {:.4}] a.u.（强吸引区 < -0.015: {} 点；范德华/π-π 区: {} 点；位阻排斥区 > +0.015: {} 点）。",
+                            total_pts,
                             max_y,
                             if min_x.is_finite() { min_x } else { 0.0 },
-                            if max_x.is_finite() { max_x } else { 0.0 }
+                            if max_x.is_finite() { max_x } else { 0.0 },
+                            n_attr,
+                            n_vdw,
+                            n_steric
                         );
                         steps.push(serde_json::json!({
                             "type": "tool_result",
@@ -2999,10 +4675,10 @@ async fn agent_chat_handler(
         steps.push(serde_json::json!({
             "type": "final_answer",
             "title": "零风控科研提示词包已生成",
-            "detail": "已完成本地 WaveCraft/Multiwfn 实测数据提取，可直接一键复制至官方 Google Gemini 或豆包网页对话，零逆向、零封号风险。"
+            "detail": "已完成本地 WaveCraft/Multiwfn 实测数据提取，可直接一键复制至 DeepSeek / ChatGPT / Gemini / Claude / Kimi / 豆包 网页对话，零 API 消耗、零封号风险。"
         }));
         let answer_md = format!(
-            "### 零风控科研分析提示词包（已注入本地实测数据）\n\n> 请点击下方 **「一键复制 Prompt」**，打开官方 [Google Gemini](https://gemini.google.com) 或 [豆包](https://www.doubao.com) 粘贴发送；拿到回复后可点 **「粘贴外部 AI 回复」** 回到 WaveCraft 渲染 KaTeX 公式并导出报告。\n\n```markdown\n{}\n```",
+            "### 零风控科研分析提示词包（已注入本地 Multiwfn 实测数据）\n\n> **运行原理**：当前为免 API Key 的「Prompt 接力」模式——WaveCraft 已自动在本机调用 Multiwfn 算完真实定量数据并打包为专业提示词。点击下方 **「一键复制 Prompt」**，粘贴到 [DeepSeek](https://chat.deepseek.com) / [ChatGPT](https://chatgpt.com) / [Gemini](https://gemini.google.com) / [Claude](https://claude.ai) / [Kimi](https://kimi.moonshot.cn) / [豆包](https://www.doubao.com) 即可生成顶刊级分析；再点 **「粘贴外部 AI 回复渲染」** 即可在 WaveCraft 中渲染 KaTeX 公式并导出报告。\n\n```markdown\n{}\n```",
             ready_prompt
         );
         return Ok(Json(serde_json::json!({
@@ -3028,7 +4704,7 @@ async fn agent_chat_handler(
             "title": format!("调用本机官方 CLI 桥接 ({cli_prov})"),
             "detail": "通过无 Shell 参数数组调用已官方登录的本地 CLI，无需商业 API Key"
         }));
-        match run_official_cli_bridge(&cli_prov, &full_prompt).await {
+        match run_official_cli_bridge(&cli_prov, &full_prompt, cli_timeout).await {
             Ok(cli_answer) => {
                 steps.push(serde_json::json!({
                     "type": "final_answer",
@@ -3080,7 +4756,7 @@ async fn agent_chat_handler(
             { "role": "user", "content": user_msg_value }
         ]),
     );
-    payload_map.insert("temperature".into(), serde_json::json!(0.3));
+    payload_map.insert("temperature".into(), serde_json::json!(temperature));
 
     if let Some(effort) = &req.reasoning_effort {
         let model_lower = model.to_ascii_lowercase();
@@ -3101,7 +4777,7 @@ async fn agent_chat_handler(
         format!("{}/chat/completions", api_url.trim_end_matches('/'))
     };
 
-    let (report_content, reasoning_trace, upstream_err) = match build_safe_llm_client(&endpoint, 60).await {
+    let (report_content, reasoning_trace, upstream_err) = match build_safe_llm_client(&endpoint, llm_timeout).await {
         Ok((client, safe_url)) => match client
             .post(safe_url)
             .header("Authorization", format!("Bearer {api_key}"))
@@ -3212,9 +4888,28 @@ fn find_frontend_dist() -> Option<PathBuf> {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join("frontend").join("dist"));
             candidates.push(dir.join("dist"));
+            // Also walk up 2 levels (e.g. target/release/wavecraft-app.exe -> repo_root/frontend/dist)
+            if let Some(parent1) = dir.parent() {
+                candidates.push(parent1.join("frontend").join("dist"));
+                if let Some(parent2) = parent1.parent() {
+                    candidates.push(parent2.join("frontend").join("dist"));
+                }
+            }
         }
     }
     candidates.into_iter().find(|p| p.join("index.html").exists())
+}
+
+async fn no_cache_html_middleware(req: Request, next: Next) -> Response {
+    let is_html_route = req.uri().path() == "/" || req.uri().path().ends_with(".html");
+    let mut resp = next.run(req).await;
+    if is_html_route {
+        resp.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-store, no-cache, must-revalidate"),
+        );
+    }
+    resp
 }
 
 fn launch_desktop_browser(url: &str) {
@@ -3243,9 +4938,14 @@ fn launch_desktop_browser(url: &str) {
                 return;
             }
         }
-        let _ = std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .spawn();
+        let mut fallback = std::process::Command::new("cmd");
+        fallback.args(["/C", "start", "", url]);
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            fallback.creation_flags(CREATE_NO_WINDOW);
+        }
+        let _ = fallback.spawn();
     }
     #[cfg(target_os = "macos")]
     {
@@ -3284,10 +4984,47 @@ async fn main() {
              Options:\n  \
              --port <PORT>   HTTP server port (default: 18420)\n  \
              --no-open       Do not auto-open desktop browser window\n  \
+             --self-test     Run Multiwfn contract compatibility self-test and exit\n  \
              -V, --version   Print version and exit\n  \
              -h, --help      Print help and exit",
             env!("CARGO_PKG_VERSION")
         );
+        return;
+    }
+
+    if args.iter().any(|a| a == "--self-test") {
+        let cfg = WaveCraftConfig::load_or_create();
+        let engine = MultiwfnEngine::new(cfg);
+        let report = engine.run_contract_self_test(None).await;
+        println!(
+            "=== WaveCraft {} Multiwfn Contract Self-Test ===",
+            env!("CARGO_PKG_VERSION")
+        );
+        println!(
+            "Multiwfn: {} (release/update date: {})",
+            report.multiwfn_version.version.as_deref().unwrap_or("unknown"),
+            report.multiwfn_version.release_date.as_deref().unwrap_or("unknown")
+        );
+        println!("Sample: {}", report.sample_file);
+        for c in &report.checks {
+            println!(
+                "[{}] {} ({} ms) - {}",
+                if c.passed { "PASS" } else { "FAIL" },
+                c.name,
+                c.duration_ms,
+                c.detail
+            );
+        }
+        println!(
+            "SUMMARY: {}/{} passed in {} ms -> {}",
+            report.passed,
+            report.total,
+            report.duration_ms,
+            if report.ok { "OK" } else { "FAILED" }
+        );
+        if !report.ok {
+            std::process::exit(1);
+        }
         return;
     }
 
@@ -3317,11 +5054,13 @@ async fn main() {
         Uuid::new_v4().simple(),
         Uuid::new_v4().simple()
     ));
+    let restored_jobs = load_batch_jobs_from_disk(&cfg.work_dir_root);
     let engine = Arc::new(MultiwfnEngine::new(cfg));
     let state = AppState {
         engine,
         session_token,
         port,
+        batch_jobs: Arc::new(tokio::sync::RwLock::new(restored_jobs)),
     };
 
     let allowed_origins = [
@@ -3345,11 +5084,20 @@ async fn main() {
 
     let api_routes = Router::new()
         .route("/health", get(health_handler))
+        .route("/multiwfn/self-test", post(multiwfn_self_test_handler))
         .route("/session", get(session_handler))
         .route("/config", get(get_config_handler).post(update_config_handler))
         .route("/examples", get(examples_handler))
         .route("/menu-catalog", get(menu_catalog_handler))
         .route("/tasks", get(list_tasks_handler).delete(clear_tasks_handler))
+        .route("/tasks/live", get(live_tasks_handler))
+        .route("/tasks/{task_id}/cancel", post(cancel_task_handler))
+        .route("/session/artifacts", get(session_artifacts_handler))
+        .route("/multiwfn/interactive/start", post(interactive_start_handler))
+        .route("/multiwfn/interactive/send", post(interactive_send_handler))
+        .route("/multiwfn/interactive/poll", get(interactive_poll_handler))
+        .route("/multiwfn/interactive/stop", post(interactive_stop_handler))
+        .route("/multiwfn/interactive/export-files", post(interactive_export_files_handler))
         .route(
             "/upload",
             post(upload_handler).layer(DefaultBodyLimit::max(1024 * 1024 * 1024)),
@@ -3381,8 +5129,15 @@ async fn main() {
         .route("/planarity", post(planarity_handler))
         .route("/esp-surface", post(esp_surface_handler))
         .route("/workflow/osc-batch", post(batch_workflow_handler))
+        .route("/batch/scan-dir", post(batch_scan_dir_handler))
+        .route("/batch/jobs", get(batch_jobs_list_handler).post(batch_job_create_handler))
+        .route("/batch/jobs/{job_id}", get(batch_job_status_handler))
+        .route("/batch/jobs/{job_id}/cancel", post(batch_job_cancel_handler))
+        .route("/batch/jobs/{job_id}/rollback", post(batch_job_rollback_handler))
         .route("/export", post(export_handler))
         .route("/export-save", post(export_save_handler))
+        .route("/archive/history", get(archive_history_handler))
+        .route("/archive/rollback/{snapshot_id}", post(archive_rollback_handler))
         .route("/sobko/search", post(sobko_search_handler))
         .route("/agent/chat", post(agent_chat_handler))
         .route("/agent/models", post(agent_models_handler))
@@ -3419,7 +5174,7 @@ async fn main() {
         warn!("未检测到 frontend/dist，仅启动 API 模式 (请先执行前端构建或使用 Vite 开发服务器)");
     }
 
-    let app = app.layer(cors);
+    let app = app.layer(middleware::from_fn(no_cache_html_middleware)).layer(cors);
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let url = format!("http://127.0.0.1:{port}");
     info!("WaveCraft 服务监听于 {url}");
@@ -3618,5 +5373,64 @@ mod tests {
         assert!(resolve_windows_npm_cmd_shim(&bad_cmd).is_none());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_archive_export_backup_and_rollback() {
+        let tmp = env::temp_dir().join(format!("wc_arch_rb_{}", Uuid::new_v4().simple()));
+        let work_root = tmp.join("work_root");
+        let target_dir = tmp.join("exports");
+        fs::create_dir_all(&work_root).unwrap();
+        fs::create_dir_all(&target_dir).unwrap();
+
+        let existing_file = target_dir.join("mol_analysis_report.md");
+        let new_file = target_dir.join("mol_mpp_planarity.csv");
+        fs::write(&existing_file, "ORIGINAL_REPORT_V1").unwrap();
+
+        let snapshot_id = "exp_test_001".to_string();
+        let backup_dir = work_root.join("archive_backups").join(&snapshot_id);
+        let mut backups = Vec::new();
+        let mut written = Vec::new();
+
+        write_export_file_with_backup(
+            &existing_file,
+            "OVERWRITTEN_REPORT_V2",
+            &backup_dir,
+            &mut backups,
+            &mut written,
+        );
+        write_export_file_with_backup(
+            &new_file,
+            "atom,dev\n1,0.01\n",
+            &backup_dir,
+            &mut backups,
+            &mut written,
+        );
+        assert_eq!(fs::read_to_string(&existing_file).unwrap(), "OVERWRITTEN_REPORT_V2");
+        assert!(new_file.is_file());
+
+        let record = ArchiveExportRecord {
+            snapshot_id: snapshot_id.clone(),
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            molecule_name: "mol.fchk".to_string(),
+            target_dir: target_dir.to_string_lossy().to_string(),
+            files_written: written,
+            overwritten_backups: backups,
+            rolled_back: false,
+            rolled_back_at: None,
+        };
+        save_archive_history(work_root.to_str().unwrap(), &[record]).unwrap();
+
+        let (restored, removed, _) =
+            execute_archive_rollback(work_root.to_str().unwrap(), &snapshot_id).unwrap();
+        assert_eq!(restored, 1);
+        assert_eq!(removed, 1);
+        assert_eq!(fs::read_to_string(&existing_file).unwrap(), "ORIGINAL_REPORT_V1");
+        assert!(!new_file.exists());
+
+        // Second rollback must fail closed
+        assert!(execute_archive_rollback(work_root.to_str().unwrap(), &snapshot_id).is_err());
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

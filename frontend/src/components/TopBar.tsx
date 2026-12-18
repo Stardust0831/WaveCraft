@@ -39,7 +39,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   const summary = inspection?.summary;
 
   return (
-    <header className="h-14 shrink-0 border-b border-slate-800/80 bg-[#080c14]/95 backdrop-blur-xl px-4 flex items-center justify-between gap-3 z-30">
+    <header className="h-14 shrink-0 border-b border-slate-800 bg-[#080c14] px-4 flex items-center justify-between gap-3 z-30">
       {/* Brand */}
       <div className="flex items-center gap-3 min-w-0">
         <div

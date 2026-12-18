@@ -316,16 +316,16 @@ export function serializeStyledSvg(
     }
   });
 
-  // Remap neutral axis/grid line strokes in light/transparent mode
-  if (!dark) {
-    const lines = clone.querySelectorAll('line');
-    lines.forEach((ln) => {
-      const st = (ln.getAttribute('stroke') || '').toLowerCase();
-      if (st === '#334155' || st === '#475569' || st === '#1e293b') {
-        ln.setAttribute('stroke', ln.getAttribute('stroke-dasharray') ? style.gridColor : style.borderColor);
-      }
-    });
-  }
+  // Remap neutral axis/grid/frame strokes in exported SVG
+  const lines = clone.querySelectorAll('line, rect');
+  lines.forEach((ln) => {
+    const st = (ln.getAttribute('stroke') || '').toLowerCase();
+    if (!dark && (st === '#334155' || st === '#475569' || st === '#1e293b')) {
+      ln.setAttribute('stroke', ln.getAttribute('stroke-dasharray') ? style.gridColor : style.borderColor);
+    } else if (ln.tagName.toLowerCase() === 'rect' && st === '#475569') {
+      ln.setAttribute('stroke', style.borderColor);
+    }
+  });
 
   // Insert solid background rect if not transparent
   if (style.bgKind === 'solid') {

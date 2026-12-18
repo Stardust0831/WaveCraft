@@ -35,25 +35,21 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   }, [categories]);
 
   const matchedWorkspaces = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return NAV_ITEMS.slice(0, 6);
-    return NAV_ITEMS.filter(
-      (n) => n.label.toLowerCase().includes(q) || n.sublabel.toLowerCase().includes(q)
-    );
+    const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) return NAV_ITEMS;
+    return NAV_ITEMS.filter((n) => {
+      const hay = `${n.id} ${n.label} ${n.sublabel}`.toLowerCase();
+      return tokens.every((t) => hay.includes(t));
+    });
   }, [query]);
 
   const matchedFunctions = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return flatFunctions.slice(0, 12);
-    return flatFunctions
-      .filter(
-        ({ cat, fn }) =>
-          fn.name.toLowerCase().includes(q) ||
-          fn.description.toLowerCase().includes(q) ||
-          fn.id.toLowerCase().includes(q) ||
-          cat.name.toLowerCase().includes(q)
-      )
-      .slice(0, 18);
+    const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) return flatFunctions;
+    return flatFunctions.filter(({ cat, fn }) => {
+      const hay = `${fn.id} ${fn.name} ${fn.description} ${cat.id} ${cat.name} ${cat.description}`.toLowerCase();
+      return tokens.every((t) => hay.includes(t));
+    });
   }, [query, flatFunctions]);
 
   if (!open) return null;
@@ -64,7 +60,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl rounded-2xl glass-panel border border-sky-500/30 shadow-2xl overflow-hidden"
+        className="w-full max-w-3xl rounded-2xl glass-panel border border-sky-500/30 shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-3 px-4 py-3.5 border-b border-slate-800">
@@ -84,11 +80,16 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           </button>
         </div>
 
-        <div className="max-h-[440px] overflow-y-auto p-3 space-y-4">
+        <div className="min-h-[260px] max-h-[68vh] resize-y overflow-y-auto p-3 space-y-4">
+          {matchedWorkspaces.length === 0 && matchedFunctions.length === 0 && (
+            <div className="py-10 text-center text-xs text-slate-500">
+              未匹配到相关工作台或 Multiwfn 指令，请尝试缩短关键词（如 <code className="text-sky-400">ESP</code>、<code className="text-sky-400">IR</code>、<code className="text-sky-400">键级</code>、<code className="text-sky-400">SSH</code>）。
+            </div>
+          )}
           {matchedWorkspaces.length > 0 && (
             <div>
               <div className="px-2 pb-1.5 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
-                快速切换工作台
+                快速切换工作台 ({matchedWorkspaces.length}/{NAV_ITEMS.length})
               </div>
               <div className="grid grid-cols-2 gap-1.5">
                 {matchedWorkspaces.map((w) => {
@@ -121,7 +122,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           {matchedFunctions.length > 0 && (
             <div>
               <div className="px-2 pb-1.5 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
-                Multiwfn 3.8 命令菜单 ({matchedFunctions.length})
+                Multiwfn 3.8 命令菜单 ({matchedFunctions.length}/{flatFunctions.length})
               </div>
               <div className="space-y-1">
                 {matchedFunctions.map(({ cat, fn }) => (

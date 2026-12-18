@@ -84,6 +84,9 @@ def to_wsl_unc_path(linux_path: str, distro: str = "Ubuntu") -> str:
     return unc1
 
 
+_WIN_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+
+
 def run_wsl_argv(argv: Sequence[str], distro: str = "Ubuntu", timeout: int = 60, input_bytes: bytes = None):
     distro = get_wsl_distro({"distro": distro})
     args = ["wsl", "-d", distro, "--", *argv]
@@ -92,6 +95,7 @@ def run_wsl_argv(argv: Sequence[str], distro: str = "Ubuntu", timeout: int = 60,
         stdin=subprocess.PIPE if input_bytes is not None else None,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        creationflags=_WIN_NO_WINDOW,
     )
     out, err = p.communicate(input=input_bytes, timeout=timeout)
     return p.returncode, out, err
@@ -107,10 +111,18 @@ def run_wsl_command(cmd: str, distro: str = "Ubuntu", timeout: int = 60, input_d
         stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
-        errors="replace"
+        errors="replace",
+        creationflags=_WIN_NO_WINDOW,
     )
     out, err = p.communicate(input=input_data, timeout=timeout)
     return p.returncode, out, err
+
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+
+
+def strip_ansi(text: str) -> str:
+    return _ANSI_RE.sub("", text or "")
 
 
 def create_ssh_client(config: Dict[str, Any]):
@@ -119,16 +131,41 @@ def create_ssh_client(config: Dict[str, Any]):
     except ImportError:
         raise RuntimeError("Python 环境未安装 paramiko 库，请先执行 pip install paramiko 以启用远程 SSH")
 
-    host = config.get("host", "").strip()
-    port = int(config.get("port", 22))
+    raw_host = config.get("host", "").strip()
+    port = int(config.get("port", 22) or 22)
     username = config.get("username", "").strip()
     password = config.get("password")
     key_path = config.get("key_path")
     key_data = config.get("key_data")
     timeout = float(config.get("timeout", 10.0))
 
+    # Automatically resolve ~/.ssh/config Host aliases (HostName, User, Port, IdentityFile)
+    host = raw_host
+    cfg_identity = None
+    ssh_cfg_path = os.path.expanduser("~/.ssh/config")
+    if raw_host and os.path.isfile(ssh_cfg_path):
+        try:
+            ssh_cfg = paramiko.SSHConfig()
+            with open(ssh_cfg_path, "r", encoding="utf-8", errors="replace") as f:
+                ssh_cfg.parse(f)
+            looked = ssh_cfg.lookup(raw_host)
+            if looked.get("hostname"):
+                host = looked["hostname"]
+            if not username and looked.get("user"):
+                username = looked["user"]
+            if looked.get("port") and (not config.get("port") or int(config.get("port", 22)) == 22):
+                port = int(looked["port"])
+            if looked.get("identityfile"):
+                for cand in looked["identityfile"]:
+                    expanded = os.path.expanduser(cand)
+                    if os.path.isfile(expanded):
+                        cfg_identity = expanded
+                        break
+        except Exception:
+            pass
+
     if not host or not username:
-        raise ValueError("必须提供 host 与 username")
+        raise ValueError("必须提供 host 与 username（或选择 ~/.ssh/config 中已配置的主机别名）")
 
     client = paramiko.SSHClient()
     client.load_system_host_keys()
@@ -151,10 +188,13 @@ def create_ssh_client(config: Dict[str, Any]):
         "banner_timeout": timeout,
     }
 
+    expanded_key = os.path.expanduser(key_path.strip()) if isinstance(key_path, str) and key_path.strip() else ""
     if password:
         connect_kwargs["password"] = password
-    elif key_path and os.path.exists(key_path):
-        connect_kwargs["key_filename"] = key_path
+    elif expanded_key and os.path.isfile(expanded_key):
+        connect_kwargs["key_filename"] = expanded_key
+    elif cfg_identity:
+        connect_kwargs["key_filename"] = cfg_identity
     elif key_data:
         import io
         try:
@@ -171,48 +211,61 @@ def handle_test(payload: Dict[str, Any]) -> Dict[str, Any]:
     if is_wsl_mode(payload):
         distro = get_wsl_distro(payload)
         test_cmd = (
-            "uname -a; echo '---'; "
-            "command -v Multiwfn 2>/dev/null || command -v Multiwfn_noGUI 2>/dev/null || command -v multiwfn 2>/dev/null || "
-            "(test -x \"$HOME/opt/Multiwfn/bin/Multiwfn\" && printf '%s\\n' \"$HOME/opt/Multiwfn/bin/Multiwfn\") || true; "
+            "echo \"$HOME\"; echo '---'; uname -a; echo '---'; "
+            "command -v Multiwfn_noGUI 2>/dev/null || command -v Multiwfn 2>/dev/null || command -v multiwfn 2>/dev/null || "
+            "ls -1 \"$HOME\"/opt/Multiwfn*/Multiwfn* \"$HOME\"/Multiwfn*/Multiwfn* 2>/dev/null | head -n 1 || true; "
             "echo '---'; "
-            "lscpu 2>/dev/null | grep 'Model name' | head -n 1 || true"
+            "lscpu 2>/dev/null | grep 'Model name' | head -n 1 || true; "
+            "echo '---'; nproc 2>/dev/null || true"
         )
-        code, out, err = run_wsl_command(test_cmd, distro=distro, timeout=12)
+        code, out, err = run_wsl_command(test_cmd, distro=distro, timeout=15)
         if code != 0 and not out:
             raise RuntimeError(f"WSL2 ({distro}) 测试连接失败: {err.strip()}")
 
         parts = out.split('---')
-        uname = parts[0].strip() if len(parts) > 0 else ""
-        multiwfn_path = parts[1].strip() if len(parts) > 1 else ""
-        cpu_model = parts[2].strip() if len(parts) > 2 else ""
+        remote_home = parts[0].strip() if len(parts) > 0 and parts[0].strip() else "~"
+        uname = parts[1].strip() if len(parts) > 1 else ""
+        multiwfn_path = parts[2].strip() if len(parts) > 2 else ""
+        cpu_model = parts[3].strip() if len(parts) > 3 else ""
+        cpu_cores = parts[4].strip() if len(parts) > 4 else ""
 
         return {
             "ok": True,
             "message": f"本地 WSL2 ({distro}) 原生连接成功",
+            "remote_home": remote_home,
             "uname": uname,
             "cpu_model": cpu_model,
-            "remote_multiwfn_path": multiwfn_path if multiwfn_path else "Multiwfn",
+            "cpu_cores": int(cpu_cores) if cpu_cores.isdigit() else None,
+            "remote_multiwfn_path": multiwfn_path if multiwfn_path else None,
             "is_wsl": True,
             "distro": distro,
         }
 
     client = create_ssh_client(payload)
     try:
-        stdin, stdout, stderr = client.exec_command(
-            "uname -a; echo '---'; which multiwfn 2>/dev/null || true; echo '---'; lscpu 2>/dev/null | grep 'Model name' | head -n 1 || true",
-            timeout=10
+        probe_sh = (
+            "echo \"$HOME\"; echo '---'; uname -a; echo '---'; "
+            "command -v Multiwfn_noGUI 2>/dev/null || command -v Multiwfn 2>/dev/null || command -v multiwfn 2>/dev/null || "
+            "ls -1 \"$HOME\"/Multiwfn*/Multiwfn* \"$HOME\"/opt/Multiwfn*/Multiwfn* /opt/Multiwfn*/Multiwfn* 2>/dev/null | head -n 1 || true; "
+            "echo '---'; lscpu 2>/dev/null | grep 'Model name' | head -n 1 || true; "
+            "echo '---'; nproc 2>/dev/null || true"
         )
-        out = stdout.read().decode('utf-8', errors='replace').strip()
+        stdin, stdout, stderr = client.exec_command(probe_sh, timeout=12)
+        out = strip_ansi(stdout.read().decode('utf-8', errors='replace')).strip()
         parts = out.split('---')
-        uname = parts[0].strip() if len(parts) > 0 else ""
-        multiwfn_path = parts[1].strip() if len(parts) > 1 else ""
-        cpu_model = parts[2].strip() if len(parts) > 2 else ""
+        remote_home = parts[0].strip() if len(parts) > 0 and parts[0].strip() else "~"
+        uname = parts[1].strip() if len(parts) > 1 else ""
+        multiwfn_path = parts[2].strip() if len(parts) > 2 else ""
+        cpu_model = parts[3].strip() if len(parts) > 3 else ""
+        cpu_cores = parts[4].strip() if len(parts) > 4 else ""
 
         return {
             "ok": True,
             "message": "SSH 连接成功",
+            "remote_home": remote_home,
             "uname": uname,
             "cpu_model": cpu_model,
+            "cpu_cores": int(cpu_cores) if cpu_cores.isdigit() else None,
             "remote_multiwfn_path": multiwfn_path if multiwfn_path else None,
             "is_wsl": False,
         }
@@ -429,8 +482,8 @@ def handle_exec_cmd(payload: Dict[str, Any]) -> Dict[str, Any]:
     client = create_ssh_client(payload)
     try:
         stdin, stdout, stderr = client.exec_command(full_cmd, timeout=timeout)
-        out_text = stdout.read().decode('utf-8', errors='replace')
-        err_text = stderr.read().decode('utf-8', errors='replace')
+        out_text = strip_ansi(stdout.read().decode('utf-8', errors='replace'))
+        err_text = strip_ansi(stderr.read().decode('utf-8', errors='replace'))
         exit_code = stdout.channel.recv_exit_status()
 
         return {
@@ -488,8 +541,8 @@ def handle_exec_multiwfn(payload: Dict[str, Any]) -> Dict[str, Any]:
             stdin.flush()
             stdin.channel.shutdown_write()
 
-        out_text = stdout.read().decode('utf-8', errors='replace')
-        err_text = stderr.read().decode('utf-8', errors='replace')
+        out_text = strip_ansi(stdout.read().decode('utf-8', errors='replace'))
+        err_text = strip_ansi(stderr.read().decode('utf-8', errors='replace'))
         exit_code = stdout.channel.recv_exit_status()
 
         return {
@@ -542,21 +595,121 @@ def _parse_profile_env(path: Path) -> Dict[str, Any]:
     }
 
 
+def _discover_ssh_config_hosts() -> List[Dict[str, Any]]:
+    """Zero-plugin discovery of standard ~/.ssh/config Host aliases."""
+    cfg_path = Path.home() / ".ssh" / "config"
+    if not cfg_path.is_file():
+        return []
+    hosts: List[Dict[str, Any]] = []
+    seen = set()
+    try:
+        current_aliases: List[str] = []
+        current_hostname = ""
+        current_user = ""
+        def _flush():
+            for alias in current_aliases:
+                if alias in seen or not _SSH_HOST_RE.match(alias):
+                    continue
+                seen.add(alias)
+                hosts.append({
+                    "id": f"sshcfg_{alias}",
+                    "name": f"{alias} (~/.ssh/config)",
+                    "source": "ssh_config",
+                    "transport": "ssh",
+                    "scheduler": "auto",
+                    "ssh_host": alias,
+                    "hostname": current_hostname or alias,
+                    "username": current_user,
+                    "default_partition": "",
+                    "max_cpus_safe": "",
+                    "max_mem_gb_safe": "",
+                    "allowed_nodes": "",
+                    "exclude_nodes": "",
+                    "allowed_workdir": "",
+                    "scratch_root": "/tmp",
+                    "remote_multiwfn_path": "Multiwfn",
+                })
+        for raw_line in cfg_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw_line.split("#", 1)[0].strip()
+            if not line:
+                continue
+            parts = line.split(None, 1)
+            if len(parts) < 2:
+                continue
+            key, val = parts[0].lower(), parts[1].strip()
+            if key == "host":
+                _flush()
+                current_aliases = [
+                    tok for tok in val.split()
+                    if "*" not in tok and "?" not in tok and not tok.startswith("!")
+                ]
+                current_hostname = ""
+                current_user = ""
+            elif key == "hostname" and not current_hostname:
+                current_hostname = val
+            elif key == "user" and not current_user:
+                current_user = val
+        _flush()
+    except Exception:
+        return []
+    return hosts
+
+
+def _discover_wsl_distros() -> List[str]:
+    """Detect real installed WSL2 distributions (never hardcode 'Ubuntu' if not present)."""
+    wsl_bin = shutil.which("wsl")
+    if not wsl_bin:
+        return []
+    try:
+        p = subprocess.Popen(
+            [wsl_bin, "-l", "-q"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            creationflags=_WIN_NO_WINDOW,
+        )
+        out_b, _ = p.communicate(timeout=4)
+        if p.returncode != 0 or not out_b:
+            return []
+        text = out_b.decode("utf-16-le", errors="ignore") if b"\x00" in out_b else out_b.decode("utf-8", errors="ignore")
+        distros = []
+        for raw in text.splitlines():
+            name = raw.replace("\ufeff", "").replace("\x00", "").strip()
+            if name and _DISTRO_RE.match(name) and "docker-desktop" not in name.lower():
+                distros.append(name)
+        return distros
+    except Exception:
+        return []
+
+
 def handle_hpc_profiles(_payload: Dict[str, Any]) -> Dict[str, Any]:
-    """Read-only discovery of ~/.hpc-web-copilot/profiles/*.profile.env (zero hardcoding)."""
+    """Read-only discovery of ~/.ssh/config hosts, WSL distros, & optional HPC profiles."""
     profiles_dir = Path.home() / ".hpc-web-copilot" / "profiles"
     profiles: List[Dict[str, Any]] = []
+    seen_ssh_hosts = set()
     if profiles_dir.is_dir():
         for p in sorted(profiles_dir.glob("*.profile.env")):
             try:
-                profiles.append(_parse_profile_env(p))
+                parsed = _parse_profile_env(p)
+                parsed["source"] = "hpc_profile"
+                profiles.append(parsed)
+                if parsed.get("ssh_host"):
+                    seen_ssh_hosts.add(parsed["ssh_host"])
             except Exception:
                 continue
+    ssh_hosts = _discover_ssh_config_hosts()
+    for sh in ssh_hosts:
+        if sh["ssh_host"] not in seen_ssh_hosts:
+            profiles.append(sh)
+    # Prioritize direct SSH-probeable clusters ahead of web-portal-only (web-cdp) profiles
+    profiles.sort(key=lambda p: (0 if p.get("transport") == "ssh" else 1, p.get("name", "")))
+    wsl_distros = _discover_wsl_distros()
     return {
         "ok": True,
         "profiles_dir": str(profiles_dir),
         "count": len(profiles),
         "profiles": profiles,
+        "ssh_config_count": len(ssh_hosts),
+        "wsl_distros": wsl_distros,
         "tools": {
             "ssh": bool(shutil.which("ssh")),
             "wsl": bool(shutil.which("wsl")),
@@ -588,6 +741,7 @@ def _run_readonly_ssh_alias(ssh_host: str, remote_cmd: str, timeout: int = 15):
         text=True,
         encoding="utf-8",
         errors="replace",
+        creationflags=_WIN_NO_WINDOW,
     )
     out, err = p.communicate(timeout=timeout)
     return p.returncode, out, err
@@ -672,6 +826,23 @@ def handle_hpc_probe(payload: Dict[str, Any]) -> Dict[str, Any]:
                     "free_mem_mb": cols[5] if len(cols) > 5 else "",
                     "load": cols[6] if len(cols) > 6 else "",
                 })
+    elif detected_sched == "sge" and nodes_raw:
+        for line in nodes_raw.splitlines():
+            s = line.strip()
+            if not s or s.startswith("HOSTNAME") or s.startswith("-") or s.startswith("global"):
+                continue
+            cols = s.split()
+            if len(cols) >= 9:
+                load_val = cols[6]
+                nodes_parsed.append({
+                    "node": cols[0],
+                    "partition": "all.q",
+                    "state": "down" if load_val == "-" else "idle/mix",
+                    "cpus_aiot": f"{cols[2]} cores",
+                    "mem_mb": cols[7],
+                    "free_mem_mb": f"used {cols[8]}",
+                    "load": load_val,
+                })
 
     queue_parsed: List[Dict[str, Any]] = []
     if detected_sched == "slurm" and queue_raw:
@@ -685,6 +856,28 @@ def handle_hpc_probe(payload: Dict[str, Any]) -> Dict[str, Any]:
                     "elapsed": cols[3],
                     "nodes": cols[4] if len(cols) > 4 else "",
                     "partition": cols[5] if len(cols) > 5 else "",
+                })
+    elif detected_sched == "sge" and queue_raw:
+        for line in queue_raw.splitlines():
+            s = line.strip()
+            if not s or s.startswith("job-ID") or s.startswith("-"):
+                continue
+            cols = s.split()
+            if len(cols) >= 8 and cols[0].isdigit():
+                q_and_node = cols[7] if "@" in cols[7] else ""
+                if "@" in q_and_node:
+                    part, nd = q_and_node.split("@", 1)
+                    slots = cols[8] if len(cols) > 8 else ""
+                else:
+                    part, nd = "pending", "queued"
+                    slots = cols[7]
+                queue_parsed.append({
+                    "job_id": cols[0],
+                    "name": cols[2],
+                    "state": cols[4],
+                    "elapsed": f"{cols[5]} {cols[6]}",
+                    "nodes": f"{nd} ({slots}c)" if slots else nd,
+                    "partition": part,
                 })
 
     software: Dict[str, str] = {}
@@ -762,6 +955,8 @@ def handle_hpc_gen_job(payload: Dict[str, Any]) -> Dict[str, Any]:
         lines.append(f"#SBATCH --error={job_name}_%j.err")
     elif scheduler == "sge":
         lines.append(f"#$ -N {job_name}")
+        if partition:
+            lines.append(f"#$ -q {partition}")
         lines.append(f"#$ -pe smp {req_cpus}")
         lines.append("#$ -cwd")
         lines.append("#$ -j y")
@@ -792,19 +987,28 @@ def handle_hpc_gen_job(payload: Dict[str, Any]) -> Dict[str, Any]:
             'export GAUSS_SCRDIR="$SCRATCH_DIR"',
         ])
 
+    g16_mem_ratio = float(payload.get("g16_mem_ratio") or 0.82)
+    g16_mem_ratio = min(0.95, max(0.30, g16_mem_ratio))
+    kmp_stack = str(payload.get("kmp_stacksize") or "200000000").strip()
+    if not kmp_stack.isdigit():
+        kmp_stack = "200000000"
+    remote_mwfn = str(payload.get("remote_multiwfn_path") or "Multiwfn_noGUI").strip() or "Multiwfn_noGUI"
+    if not _SAFE_TOKEN_RE.match(remote_mwfn):
+        remote_mwfn = "Multiwfn_noGUI"
+
     safe_in = shlex.quote(input_file)
     lines.append("")
     if software == "gaussian":
-        g16_mem = max(1, int(req_mem_gb * 0.82))
+        g16_mem = max(1, int(req_mem_gb * g16_mem_ratio))
         lines.extend([
-            f"# Recommended %mem={g16_mem}GB (~82% of --mem={req_mem_gb}G), %nprocshared={req_cpus}",
+            f"# %mem={g16_mem}GB ({int(round(g16_mem_ratio*100))}% of {req_mem_gb}G), %nprocshared={req_cpus}",
             f"g16 {safe_in}",
             'for chk in *.chk; do [ -f "$chk" ] && formchk "$chk" "${chk%.chk}.fchk"; done',
         ])
     elif software == "multiwfn":
         lines.extend([
-            "export KMP_STACKSIZE=200000000",
-            f"Multiwfn_noGUI {safe_in} < multiwfn_cmds.txt > {job_name}_mwfn.log",
+            f"export KMP_STACKSIZE={kmp_stack}",
+            f"{shlex.quote(remote_mwfn)} {safe_in} < multiwfn_cmds.txt > {job_name}_mwfn.log",
         ])
     elif software == "orca":
         maxcore = max(256, int((req_mem_gb * 1024) / (req_cpus * 1.3)))

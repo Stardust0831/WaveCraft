@@ -35,47 +35,31 @@ interface LinuxServerWorkspaceProps {
   onSelectFile?: (path: string) => void;
 }
 
-const WSL_DEFAULT_SERVER: RemoteServerProfile = {
-  id: 'wsl-ubuntu',
-  name: '本地 WSL2 Ubuntu (原生极速)',
-  host: 'wsl',
-  port: 0,
-  username: 'ubuntu',
-  password: '',
-  key_path: '',
-  remote_work_dir: '~/work',
-  remote_multiwfn_path: 'Multiwfn',
-  is_wsl: true,
-  distro: 'Ubuntu',
-};
-
-const CLUSTER_SERVER: RemoteServerProfile = {
-  id: 'cluster-default',
-  name: '超算 / 课题组 Linux 计算节点',
-  host: 'cluster.example.edu',
+const EMPTY_SERVER: RemoteServerProfile = {
+  id: 'unconfigured',
+  name: '未检测到预置集群 (点击「+ 添加节点」或配置 ~/.ssh/config)',
+  host: '',
   port: 22,
-  username: 'calc',
+  username: '',
   password: '',
   key_path: '',
-  remote_work_dir: '~/jobs',
-  remote_multiwfn_path: 'multiwfn',
+  remote_work_dir: '~',
+  remote_multiwfn_path: '',
   is_wsl: false,
 };
-
-const INITIAL_SERVERS = [WSL_DEFAULT_SERVER, CLUSTER_SERVER];
 
 export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
   inspection,
   onSelectFile,
 }) => {
-  // Server Profiles
-  const [servers, setServers] = useState<RemoteServerProfile[]>(INITIAL_SERVERS);
-  const [selectedServerId, setSelectedServerId] = useState<string>(WSL_DEFAULT_SERVER.id);
+  // Server Profiles (populated deterministically from disk config + ~/.ssh/config + wsl -l -q)
+  const [servers, setServers] = useState<RemoteServerProfile[]>([]);
+  const [selectedServerId, setSelectedServerId] = useState<string>('');
   const [showConfig, setShowConfig] = useState(false);
 
   // Active Server Config
   const activeServer =
-    servers.find((s) => s.id === selectedServerId) || servers[0] || WSL_DEFAULT_SERVER;
+    servers.find((s) => s.id === selectedServerId) || servers[0] || EMPTY_SERVER;
 
   // Connection & System Status
   const [testing, setTesting] = useState(false);
@@ -86,7 +70,7 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
   const [remoteMultiwfnFound, setRemoteMultiwfnFound] = useState<string | null>(null);
 
   // Remote File Browser
-  const [currentRemoteDir, setCurrentRemoteDir] = useState<string>(activeServer.remote_work_dir || '/home');
+  const [currentRemoteDir, setCurrentRemoteDir] = useState<string>('~');
   const [filterPattern, setFilterPattern] = useState<string>('*.fchk');
   const [remoteFiles, setRemoteFiles] = useState<RemoteFileInfo[]>([]);
   const [loadingFiles, setLoadingFiles] = useState(false);
@@ -94,18 +78,21 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
   const [fetchNotice, setFetchNotice] = useState<string | null>(null);
 
   // Remote Terminal & Shell Execution
-  const [shellCmd, setShellCmd] = useState<string>('squeue -u $USER');
+  const [shellCmd, setShellCmd] = useState<string>('');
   const [runningCmd, setRunningCmd] = useState(false);
   const [cmdStdout, setCmdStdout] = useState<string>('');
   const [cmdExitCode, setCmdExitCode] = useState<number | null>(null);
 
-  // Remote Multiwfn Execution
+  // Remote Multiwfn Execution & Customizable Timeouts
   const [remoteTargetFile, setRemoteTargetFile] = useState<string>('');
   const [remoteCommands, setRemoteCommands] = useState<string>('0\n1\nq');
   const [runningMultiwfn, setRunningMultiwfn] = useState(false);
   const [multiwfnStdout, setMultiwfnStdout] = useState<string>('');
+  const [probeTimeoutSecs, setProbeTimeoutSecs] = useState<number>(18);
+  const [cmdTimeoutSecs, setCmdTimeoutSecs] = useState<number>(60);
+  const [remoteMwfnTimeoutSecs, setRemoteMwfnTimeoutSecs] = useState<number>(300);
 
-  // HPC Copilot Profile & Read-Only Probe / Guardrailed Job Generator
+  // HPC Copilot Profile & Read-Only Probe / Guardrailed Job Generator (editable thresholds)
   const [hpcProfiles, setHpcProfiles] = useState<Array<{
     id: string;
     name: string;
@@ -120,37 +107,48 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
     max_mem_gb_safe: number | null;
     scratch_mode: string;
     scratch_root: string;
+    remote_multiwfn_path?: string;
   }>>([]);
   const [selectedHpcId, setSelectedHpcId] = useState<string>('');
   const [probingHpc, setProbingHpc] = useState(false);
   const [hpcProbeOut, setHpcProbeOut] = useState<string>('');
   const [jobSoftware, setJobSoftware] = useState<'gaussian' | 'multiwfn' | 'orca' | 'gromacs'>('gaussian');
+  const [jobSchedulerOverride, setJobSchedulerOverride] = useState<'auto' | 'slurm' | 'sge' | 'pbs'>('auto');
+  const [jobPartition, setJobPartition] = useState<string>('');
+  const [jobExcludeNodes, setJobExcludeNodes] = useState<string>('');
+  const [jobScratchRoot, setJobScratchRoot] = useState<string>('/tmp');
   const [jobCpus, setJobCpus] = useState<number>(8);
   const [jobMemGb, setJobMemGb] = useState<number>(16);
+  const [jobMaxCpusSafe, setJobMaxCpusSafe] = useState<string>('');
+  const [jobMaxMemSafe, setJobMaxMemSafe] = useState<string>('');
+  const [jobG16MemRatio, setJobG16MemRatio] = useState<number>(0.82);
+  const [jobKmpStacksize, setJobKmpStacksize] = useState<string>('200000000');
   const [jobScriptPreview, setJobScriptPreview] = useState<string>('');
   const [jobWarnings, setJobWarnings] = useState<string[]>([]);
 
   const activeHpcProfile = hpcProfiles.find((p) => p.id === selectedHpcId) || null;
 
   useEffect(() => {
-    api.getHpcProfiles()
-      .then((res) => {
-        if (res?.ok && Array.isArray(res.profiles)) {
-          setHpcProfiles(res.profiles);
-          if (res.profiles.length > 0) {
-            setSelectedHpcId(res.profiles[0].id);
-          }
-        }
-      })
-      .catch(() => {});
-  }, []);
+    if (!activeHpcProfile) return;
+    if (activeHpcProfile.default_partition) setJobPartition(activeHpcProfile.default_partition);
+    if (activeHpcProfile.exclude_nodes) setJobExcludeNodes(activeHpcProfile.exclude_nodes);
+    if (activeHpcProfile.scratch_root) setJobScratchRoot(activeHpcProfile.scratch_root);
+    setJobMaxCpusSafe(activeHpcProfile.max_cpus_safe ? String(activeHpcProfile.max_cpus_safe) : '');
+    setJobMaxMemSafe(activeHpcProfile.max_mem_gb_safe ? String(activeHpcProfile.max_mem_gb_safe) : '');
+  }, [selectedHpcId]);
 
   const handleHpcReadonlyProbe = async () => {
+    if (activeHpcProfile && activeHpcProfile.transport === 'web-cdp') {
+      setHpcProbeOut(
+        `[提示] 「${activeHpcProfile.name}」为纯 Web 门户超算（通道 web-cdp，无直连 22 端口 SSH）。\n请在上方下拉框切换为 SSH 直连集群（例如 ~/.ssh/config 发现的节点）执行探空，或直接使用右侧安全作业脚本生成器生成脚本复制到 Web 门户提交。`
+      );
+      return;
+    }
     setProbingHpc(true);
     setHpcProbeOut('');
     try {
       const payload = activeHpcProfile && activeHpcProfile.transport === 'ssh' && activeHpcProfile.ssh_host
-        ? { ssh_host: activeHpcProfile.ssh_host, scheduler: activeHpcProfile.scheduler }
+        ? { ssh_host: activeHpcProfile.ssh_host, scheduler: activeHpcProfile.scheduler, timeout: probeTimeoutSecs }
         : {
             is_wsl: activeServer.is_wsl,
             distro: activeServer.distro,
@@ -160,8 +158,16 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
             password: activeServer.password,
             key_path: activeServer.key_path,
             scheduler: 'auto',
+            timeout: probeTimeoutSecs,
           };
       const res = await api.probeHpcCluster(payload);
+      if (res.scheduler === 'slurm' || res.scheduler === 'sge' || res.scheduler === 'pbs') {
+        setJobSchedulerOverride(res.scheduler);
+      }
+      if (res.nodes && res.nodes.length > 0 && !jobPartition) {
+        const firstPart = res.nodes[0].partition;
+        if (firstPart) setJobPartition(firstPart);
+      }
       const swLines = Object.entries(res.software || {}).map(([k, v]) => `  - ${k}: ${v}`).join('\n');
       setHpcProbeOut(
         `[只读探针] 通道: ${res.transport} | 调度器: ${res.scheduler}\n主机: ${res.host_info}\n\n--- 节点与资源 ---\n${res.nodes_raw || '(无输出)'}\n\n--- 个人队列 ---\n${res.queue_raw || '(当前无排队/运行作业)'}\n\n--- 已探测计算软件 ---\n${swLines || '(未在 PATH 检测到常用计算软件)'}`
@@ -175,20 +181,31 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
 
   const handleGenerateHpcScript = async () => {
     try {
+      const effSched =
+        jobSchedulerOverride !== 'auto'
+          ? jobSchedulerOverride
+          : ((activeHpcProfile?.scheduler === 'sge' || activeHpcProfile?.scheduler === 'pbs' || activeHpcProfile?.scheduler === 'slurm'
+              ? activeHpcProfile.scheduler
+              : 'slurm') as 'slurm' | 'sge' | 'pbs');
+      const maxCpusNum = parseInt(jobMaxCpusSafe, 10);
+      const maxMemNum = parseInt(jobMaxMemSafe, 10);
       const res = await api.generateHpcJobScript({
         software: jobSoftware,
-        scheduler: (activeHpcProfile?.scheduler as any) || 'slurm',
+        scheduler: effSched,
         job_name: inspection?.file_name?.replace(/\.[^.]+$/, '') || 'wavecraft_job',
         input_file: inspection?.file_name || 'input.gjf',
         cpus: jobCpus,
         mem_gb: jobMemGb,
-        partition: activeHpcProfile?.default_partition || '',
-        exclude_nodes: activeHpcProfile?.exclude_nodes || '',
+        partition: jobPartition.trim(),
+        exclude_nodes: jobExcludeNodes.trim(),
         allowed_workdir: activeHpcProfile?.allowed_workdir || '',
-        max_cpus_safe: activeHpcProfile?.max_cpus_safe ?? null,
-        max_mem_gb_safe: activeHpcProfile?.max_mem_gb_safe ?? null,
+        max_cpus_safe: Number.isFinite(maxCpusNum) && maxCpusNum > 0 ? maxCpusNum : null,
+        max_mem_gb_safe: Number.isFinite(maxMemNum) && maxMemNum > 0 ? maxMemNum : null,
         scratch_mode: activeHpcProfile?.scratch_mode || 'tmp',
-        scratch_root: activeHpcProfile?.scratch_root || '/tmp',
+        scratch_root: jobScratchRoot.trim() || '/tmp',
+        g16_mem_ratio: jobG16MemRatio,
+        kmp_stacksize: jobKmpStacksize.trim() || '200000000',
+        remote_multiwfn_path: activeServer.remote_multiwfn_path || activeHpcProfile?.remote_multiwfn_path || 'Multiwfn_noGUI',
       });
       setJobScriptPreview(res.script);
       setJobWarnings(res.warnings || []);
@@ -227,26 +244,109 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
     window.addEventListener('mouseup', onMouseUp);
   };
 
-  // Load Saved Configurations on Mount
+  // Unified real discovery on mount: saved config + ~/.ssh/config + WSL distros + HPC profiles (zero race conditions!)
   useEffect(() => {
-    api
-      .getRemoteConfig()
-      .then((res) => {
-        if (res?.servers && res.servers.length > 0) {
-          setServers(res.servers);
-          setSelectedServerId(res.servers[0].id);
-          if (res.servers[0].remote_work_dir) {
-            setCurrentRemoteDir(res.servers[0].remote_work_dir);
+    Promise.all([
+      api.getRemoteConfig().catch(() => ({ servers: [] })),
+      api.getHpcProfiles().catch(() => null),
+    ]).then(([cfgRes, hpcRes]) => {
+      const merged: RemoteServerProfile[] = [];
+      const seenIds = new Set<string>();
+
+      // 1. Saved user servers from config/remote_servers.json
+      for (const s of cfgRes?.servers || []) {
+        if (s?.id && !seenIds.has(s.id)) {
+          seenIds.add(s.id);
+          merged.push(s);
+        }
+      }
+
+      // 2. Discovered ~/.ssh/config & HPC profiles
+      if (hpcRes?.ok && Array.isArray(hpcRes.profiles)) {
+        setHpcProfiles(hpcRes.profiles);
+        if (hpcRes.profiles.length > 0) {
+          const firstSsh = hpcRes.profiles.find((p) => p.transport === 'ssh');
+          setSelectedHpcId((firstSsh || hpcRes.profiles[0]).id);
+        }
+        for (const p of hpcRes.profiles) {
+          if (p.transport === 'ssh' && p.ssh_host && !seenIds.has(p.id)) {
+            seenIds.add(p.id);
+            merged.push({
+              id: p.id,
+              name: p.name,
+              host: p.ssh_host,
+              port: 22,
+              username: p.username || '',
+              password: '',
+              key_path: '',
+              remote_work_dir: p.allowed_workdir || '~',
+              remote_multiwfn_path: p.remote_multiwfn_path || '',
+              is_wsl: false,
+            });
           }
         }
-      })
-      .catch(() => {});
+      }
+
+      // 3. Real detected local WSL distributions (from wsl -l -q)
+      const detectedDistros: string[] = Array.isArray(hpcRes?.wsl_distros)
+        ? hpcRes!.wsl_distros
+        : [];
+      for (const distro of detectedDistros) {
+        const wslId = `wsl-${distro.toLowerCase()}`;
+        if (!seenIds.has(wslId)) {
+          seenIds.add(wslId);
+          merged.push({
+            id: wslId,
+            name: `本地 WSL2 ${distro}`,
+            host: 'wsl',
+            port: 0,
+            username: '',
+            password: '',
+            key_path: '',
+            remote_work_dir: '~',
+            remote_multiwfn_path: '',
+            is_wsl: true,
+            distro,
+          });
+        }
+      }
+
+      setServers(merged);
+      if (merged.length > 0) {
+        setSelectedServerId(merged[0].id);
+        setCurrentRemoteDir(merged[0].remote_work_dir || '~');
+      }
+    });
   }, []);
 
+  const handleAddCustomSshNode = () => {
+    const id = `custom-${Date.now().toString(36)}`;
+    const node: RemoteServerProfile = {
+      id,
+      name: '新建 SSH 计算节点',
+      host: '',
+      port: 22,
+      username: '',
+      password: '',
+      key_path: '',
+      remote_work_dir: '~',
+      remote_multiwfn_path: '',
+      is_wsl: false,
+    };
+    setServers((prev) => [node, ...prev]);
+    setSelectedServerId(id);
+    setShowConfig(true);
+    setConnected(null);
+  };
+
   const updateActiveServer = (partial: Partial<RemoteServerProfile>) => {
-    setServers((prev) =>
-      prev.map((s) => (s.id === selectedServerId ? { ...s, ...partial } : s))
-    );
+    setServers((prev) => {
+      const exists = prev.some((s) => s.id === selectedServerId);
+      if (!exists) {
+        return [{ ...EMPTY_SERVER, id: selectedServerId || 'custom-1', ...partial }];
+      }
+      return prev.map((s) => (s.id === selectedServerId ? { ...s, ...partial } : s));
+    });
   };
 
   const saveConfiguration = async () => {
@@ -279,10 +379,23 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
         setConnected(true);
         setStatusMsg(res.message);
         setRemoteUname(res.uname || 'Linux');
-        setRemoteCpu(res.cpu_model || '标准 HPC 节点');
+        setRemoteCpu(res.cpu_model || (res.cpu_cores ? `${res.cpu_cores} 核心` : 'Linux 节点'));
         setRemoteMultiwfnFound(res.remote_multiwfn_path || null);
-        // Auto refresh files
-        refreshRemoteFiles(currentRemoteDir);
+        if (res.remote_multiwfn_path && !activeServer.remote_multiwfn_path) {
+          updateActiveServer({ remote_multiwfn_path: res.remote_multiwfn_path });
+        }
+        const dirToList =
+          (!currentRemoteDir || currentRemoteDir === '~' || currentRemoteDir === '/home') &&
+          res.remote_home
+            ? res.remote_home
+            : currentRemoteDir;
+        if (dirToList !== currentRemoteDir) {
+          setCurrentRemoteDir(dirToList);
+        }
+        // Also sync HPC probe selector if matching ssh_host
+        const matchedProfile = hpcProfiles.find((p) => p.ssh_host === activeServer.host);
+        if (matchedProfile) setSelectedHpcId(matchedProfile.id);
+        refreshRemoteFiles(dirToList);
       } else {
         setConnected(false);
         setStatusMsg(res.error || '连接被拒绝');
@@ -369,6 +482,7 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
         work_dir: currentRemoteDir,
         is_wsl: activeServer.is_wsl,
         distro: activeServer.distro,
+        exec_timeout: cmdTimeoutSecs,
       });
       setCmdStdout(res.stdout || res.stderr || '命令执行完成（无输出）');
       setCmdExitCode(res.exit_code);
@@ -397,10 +511,11 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
         key_path: activeServer.key_path || undefined,
         remote_file: remoteTargetFile,
         commands: cmds,
-        multiwfn_bin: activeServer.remote_multiwfn_path || 'multiwfn',
+        multiwfn_bin: activeServer.remote_multiwfn_path || 'Multiwfn_noGUI',
         work_dir: currentRemoteDir,
         is_wsl: activeServer.is_wsl,
         distro: activeServer.distro,
+        exec_timeout: remoteMwfnTimeoutSecs,
       });
       setMultiwfnStdout(res.stdout || res.stderr || 'Multiwfn 执行完成');
     } catch (e: any) {
@@ -466,7 +581,39 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <select
+            value={selectedServerId}
+            onChange={(e) => {
+              const id = e.target.value;
+              setSelectedServerId(id);
+              const found = servers.find((s) => s.id === id);
+              if (found?.remote_work_dir) setCurrentRemoteDir(found.remote_work_dir);
+              setConnected(null);
+            }}
+            className="bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-xs text-cyan-200 font-mono"
+            title="切换已保存的服务器或自动发现的 ~/.ssh/config 集群别名"
+          >
+            {servers.length === 0 ? (
+              <option value="">(未检测到节点 · 点击添加或配置 ~/.ssh/config)</option>
+            ) : (
+              servers.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))
+            )}
+          </select>
+
+          <button
+            type="button"
+            onClick={handleAddCustomSshNode}
+            className="px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-200 cursor-pointer"
+            title="手动添加一个 SSH 计算节点"
+          >
+            + 新增 SSH 节点
+          </button>
+
           <button
             disabled={testing}
             onClick={testConnection}
@@ -514,7 +661,7 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
               本地 WSL2 原生极速 (免 SSH 服务)
             </button>
             <button
-              onClick={() => updateActiveServer({ is_wsl: false, host: activeServer.host === 'wsl' ? 'cluster.example.edu' : activeServer.host })}
+              onClick={() => updateActiveServer({ is_wsl: false, host: activeServer.host === 'wsl' ? '' : activeServer.host })}
               className={`px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer transition ${
                 !activeServer.is_wsl
                   ? 'bg-sky-500/20 text-sky-300 border border-sky-400/40 shadow-sm'
@@ -555,7 +702,7 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
                     : updateActiveServer({ host: e.target.value })
                 }
                 className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-xs font-mono text-slate-200"
-                placeholder={activeServer.is_wsl ? 'Ubuntu' : 'cluster.example.edu'}
+                placeholder={activeServer.is_wsl ? '填写 wsl -l -q 查到的发行版名' : '填写 IP / 域名 或 ~/.ssh/config 别名'}
               />
             </div>
 
@@ -614,13 +761,56 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
 
             <div>
               <label className="text-[11px] font-semibold text-slate-400 block mb-1">
-                远程 Multiwfn 路径
+                远程 Multiwfn 路径 (连接时自动探测)
               </label>
               <input
                 value={activeServer.remote_multiwfn_path || ''}
                 onChange={(e) => updateActiveServer({ remote_multiwfn_path: e.target.value })}
                 className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-xs font-mono text-slate-200"
-                placeholder="Multiwfn 或 ~/opt/Multiwfn/bin/Multiwfn"
+                placeholder="连接时自动检测或手动填写可执行路径"
+              />
+            </div>
+          </div>
+
+          {/* Customizable Timeout Thresholds for HPC */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2 border-t border-slate-800/80">
+            <div>
+              <label className="text-[11px] font-semibold text-slate-400 block mb-1">
+                只读探针超时阈值 (s)
+              </label>
+              <input
+                type="number"
+                min={5}
+                max={120}
+                value={probeTimeoutSecs}
+                onChange={(e) => setProbeTimeoutSecs(Math.max(5, Number(e.target.value) || 18))}
+                className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-xs font-mono text-slate-200"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] font-semibold text-slate-400 block mb-1">
+                远程终端指令超时 (s)
+              </label>
+              <input
+                type="number"
+                min={10}
+                max={1800}
+                value={cmdTimeoutSecs}
+                onChange={(e) => setCmdTimeoutSecs(Math.max(10, Number(e.target.value) || 60))}
+                className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-xs font-mono text-slate-200"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] font-semibold text-slate-400 block mb-1">
+                远程 Multiwfn 卸载超时 (s)
+              </label>
+              <input
+                type="number"
+                min={30}
+                max={3600}
+                value={remoteMwfnTimeoutSecs}
+                onChange={(e) => setRemoteMwfnTimeoutSecs(Math.max(30, Number(e.target.value) || 300))}
+                className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-xs font-mono text-slate-200"
               />
             </div>
           </div>
@@ -653,7 +843,7 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
           <div
             className={`${
               sftpMaximized
-                ? 'fixed inset-4 z-[9999] rounded-2xl bg-slate-950/95 border border-cyan-500/50 shadow-2xl p-6 flex flex-col backdrop-blur-2xl'
+                ? 'fixed inset-4 z-[9999] rounded-2xl bg-[#070b12] border border-cyan-500/50 shadow-2xl p-6 flex flex-col'
                 : 'glass-panel rounded-2xl p-4 space-y-3 flex flex-col'
             }`}
           >
@@ -865,8 +1055,10 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
             <div className="flex items-center gap-1.5 flex-wrap">
               <span className="text-[11px] text-slate-400">快速指令:</span>
               {[
-                { label: 'squeue (作业排队)', cmd: 'squeue -u $USER' },
-                { label: 'sinfo (节点负载)', cmd: 'sinfo' },
+                { label: 'qa (SGE队列)', cmd: 'bash -lc "qa"' },
+                { label: 'pestat (SGE节点)', cmd: 'bash -lc "pestat"' },
+                { label: 'squeue (Slurm队列)', cmd: 'squeue -u $USER' },
+                { label: 'sinfo (Slurm节点)', cmd: 'sinfo' },
                 { label: 'nvidia-smi (显卡)', cmd: 'nvidia-smi' },
                 { label: 'ls -lh (文件)', cmd: 'ls -lh' },
                 { label: 'df -h (磁盘)', cmd: 'df -h' },
@@ -937,7 +1129,7 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
                     value={remoteTargetFile}
                     onChange={(e) => setRemoteTargetFile(e.target.value)}
                     className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-200"
-                    placeholder="~/jobs/dimer_opt.fchk"
+                    placeholder="点击左侧文件名自动填入，或手动输入远端文件路径"
                   />
                 </div>
 
@@ -989,7 +1181,7 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
           <div className="flex items-center gap-2">
             <Server className="w-4 h-4 text-emerald-400" />
             <span className="text-xs font-bold text-slate-100">
-              HPC Copilot 超算协同引擎 (复用 ~/.hpc-web-copilot/profiles · 100% 只读探空 · 安全护栏脚本)
+              超算集群只读探针与安全作业脚本引擎 (自动发现 ~/.ssh/config · 100% 只读探空 · 安全护栏)
             </span>
           </div>
           <div className="flex items-center gap-2">
@@ -1006,15 +1198,20 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
                 ))}
               </select>
             ) : (
-              <span className="text-[11px] text-slate-400">未检测到外部 Profile（将对当前选中节点只读探测）</span>
+              <span className="text-[11px] text-slate-400">未检测到 SSH 别名或外部 Profile（将对上方手动配置的节点执行只读探测）</span>
             )}
             <button
-              disabled={probingHpc}
+              disabled={probingHpc || activeHpcProfile?.transport === 'web-cdp'}
               onClick={handleHpcReadonlyProbe}
+              title={
+                activeHpcProfile?.transport === 'web-cdp'
+                  ? '该配置为纯 Web 门户集群 (web-cdp)，无法直连 22 端口 SSH；请切换为 SSH 集群或在右侧生成作业脚本'
+                  : '100% 只读探测集群节点空闲与个人作业队列（不修改任何文件或任务）'
+              }
               className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               {probingHpc ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-              <span>100% 只读节点探空</span>
+              <span>{activeHpcProfile?.transport === 'web-cdp' ? 'Web 门户无直连 SSH' : '100% 只读节点探空'}</span>
             </button>
           </div>
         </div>
@@ -1044,7 +1241,7 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
             )}
             {activeHpcProfile.transport === 'web-cdp' && (
               <span className="text-cyan-300">
-                提示: Web 超算门户 (KKVIEW/Open OnDemand) 请通过 agy-hpc-copilot 侧边栏一键拉起 CDP + xterm.js 终端协同。
+                提示: 仅支持浏览器 Web 门户的超算集群（KKVIEW/Open OnDemand），可直接复制右侧生成的安全脚本粘贴至网页终端提交。
               </span>
             )}
           </div>
@@ -1061,8 +1258,8 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
 
           <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-cyan-300">安全护栏作业脚本预览 (零写盘)</span>
-              <div className="flex items-center gap-1.5 text-xs">
+              <span className="text-xs font-semibold text-cyan-300">安全护栏作业脚本预览 (零写盘 · 阈值可改)</span>
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
                 <select
                   value={jobSoftware}
                   onChange={(e) => setJobSoftware(e.target.value as any)}
@@ -1073,10 +1270,21 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
                   <option value="orca">ORCA</option>
                   <option value="gromacs">GROMACS</option>
                 </select>
+                <select
+                  value={jobSchedulerOverride}
+                  onChange={(e) => setJobSchedulerOverride(e.target.value as any)}
+                  className="bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-slate-200 font-mono"
+                  title="调度器类型 (探测后自动识别，可手动改)"
+                >
+                  <option value="auto">调度器: 自动</option>
+                  <option value="slurm">Slurm</option>
+                  <option value="sge">SGE</option>
+                  <option value="pbs">PBS</option>
+                </select>
                 <input
                   type="number"
                   min={1}
-                  max={256}
+                  max={512}
                   value={jobCpus}
                   onChange={(e) => setJobCpus(Number(e.target.value) || 8)}
                   className="w-14 bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-slate-200 font-mono"
@@ -1086,7 +1294,7 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
                 <input
                   type="number"
                   min={1}
-                  max={1024}
+                  max={2048}
                   value={jobMemGb}
                   onChange={(e) => setJobMemGb(Number(e.target.value) || 16)}
                   className="w-14 bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-slate-200 font-mono"
@@ -1100,6 +1308,39 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
                   生成脚本
                 </button>
               </div>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[11px] font-mono">
+              <input
+                value={jobPartition}
+                onChange={(e) => setJobPartition(e.target.value)}
+                placeholder="队列/分区 (如 all.q)"
+                className="bg-slate-900 border border-slate-700 rounded px-2 py-0.5 text-slate-200"
+                title="目标队列或分区 (可手动填写/修改)"
+              />
+              <input
+                value={jobScratchRoot}
+                onChange={(e) => setJobScratchRoot(e.target.value)}
+                placeholder="暂存路径 (/tmp)"
+                className="bg-slate-900 border border-slate-700 rounded px-2 py-0.5 text-slate-200"
+                title="计算节点高速暂存根目录 (默认 /tmp)"
+              />
+              <input
+                value={jobMaxCpusSafe}
+                onChange={(e) => setJobMaxCpusSafe(e.target.value)}
+                placeholder="安全核上限 (可选)"
+                className="bg-slate-900 border border-slate-700 rounded px-2 py-0.5 text-slate-200"
+                title="MAX_CPUS_SAFE 上限，超出自动钳制；留空则不限"
+              />
+              <input
+                type="number"
+                min={0.3}
+                max={0.95}
+                step={0.02}
+                value={jobG16MemRatio}
+                onChange={(e) => setJobG16MemRatio(Number(e.target.value) || 0.82)}
+                className="bg-slate-900 border border-slate-700 rounded px-2 py-0.5 text-slate-200"
+                title="Gaussian %mem 占物理内存安全比例 (默认 0.82)"
+              />
             </div>
             {jobWarnings.length > 0 && (
               <div className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded px-2 py-1">

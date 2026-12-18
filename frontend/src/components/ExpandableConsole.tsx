@@ -109,7 +109,7 @@ export const ExpandableConsole: React.FC<ExpandableConsoleProps> = ({
 
   if (isMaximized) {
     return (
-      <div className="fixed inset-4 z-[9999] rounded-2xl bg-slate-950/95 border border-cyan-500/50 shadow-2xl p-4 flex flex-col backdrop-blur-2xl">
+      <div className="fixed inset-4 z-[9999] rounded-2xl bg-[#070b12] border border-cyan-500/50 shadow-2xl p-4 flex flex-col">
         <div className="flex items-center justify-between pb-3 border-b border-slate-800">
           <div className="flex items-center gap-2">
             {icon || <Terminal className="w-4 h-4 text-cyan-400" />}

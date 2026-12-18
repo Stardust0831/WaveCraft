@@ -49,6 +49,8 @@ export const FileHubWorkspace: React.FC<FileHubWorkspaceProps> = ({
   const [threadsInput, setThreadsInput] = useState(config?.default_threads || 8);
   const [savedNotice, setSavedNotice] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+  const [dialogError, setDialogError] = useState<string | null>(null);
+  const nativeFallbackInputRef = React.useRef<HTMLInputElement>(null);
 
   React.useEffect(() => {
     if (config) {
@@ -133,6 +135,7 @@ export const FileHubWorkspace: React.FC<FileHubWorkspaceProps> = ({
 
           <label className="mt-4 border-2 border-dashed border-slate-700 hover:border-sky-400/60 rounded-xl p-4 text-center cursor-pointer transition bg-slate-950/50 block">
             <input
+              ref={nativeFallbackInputRef}
               type="file"
               className="hidden"
               accept=".fch,.fchk,.wfn,.wfx,.mwfn,.molden,.gbw,.chk,.pdb,.xyz,.cub,.cube,.out,.log,.gjf,.com,.mol,.cml"
@@ -152,16 +155,18 @@ export const FileHubWorkspace: React.FC<FileHubWorkspaceProps> = ({
           </label>
 
           {/* Native Explorer Button for Zero-Copy Multi-GB instant loading */}
-          <div className="mt-3">
+          <div className="mt-3 space-y-1.5">
             <button
               onClick={async () => {
+                setDialogError(null);
                 try {
                   const res = await api.openNativeFileDialog();
                   if (res.file_path && !res.cancelled) {
                     onSelectFile(res.file_path);
                   }
-                } catch (e) {
-                  console.warn('Native open error', e);
+                } catch (e: any) {
+                  setDialogError(e?.message || '系统文件窗口繁忙，已自动切换为浏览器文件选择器');
+                  nativeFallbackInputRef.current?.click();
                 }
               }}
               disabled={loading}
@@ -171,6 +176,9 @@ export const FileHubWorkspace: React.FC<FileHubWorkspaceProps> = ({
               <FolderOpen className="w-4 h-4 text-sky-400" />
               <span>📁 浏览本地文件打开（零拷贝直读 · 支持几GB大型文件）</span>
             </button>
+            {dialogError && (
+              <div className="text-[11px] text-amber-300 px-2">{dialogError}</div>
+            )}
           </div>
 
           <div className="mt-3 flex items-center gap-2 min-w-0">
@@ -369,7 +377,7 @@ export const FileHubWorkspace: React.FC<FileHubWorkspaceProps> = ({
             <History className="w-4 h-4 text-violet-400" />
             <h3 className="text-sm font-bold text-slate-100">最近加载记录</h3>
           </div>
-          <div className="space-y-1.5 max-h-[300px] overflow-y-auto">
+          <div className="space-y-1.5 min-h-[180px] max-h-[70vh] resize-y overflow-y-auto">
             {(config?.recent_files || []).length === 0 ? (
               <div className="text-xs text-slate-500 py-8 text-center">
                 暂无历史记录

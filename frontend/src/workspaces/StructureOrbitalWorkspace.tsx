@@ -1,10 +1,19 @@
 import React, { useEffect, useState } from 'react';
-import { Boxes, Loader2, Sparkles } from 'lucide-react';
+import { Boxes, Check, Copy, Download, Loader2, Palette, Sparkles } from 'lucide-react';
 import { api } from '../api/client';
 import type { DualIsosurfaceResult, MoleculeInspection } from '../types/quantum';
 import { Molecule3DCanvas } from '../components/Molecule3DCanvas';
 import { ExportToolbar } from '../components/ExportToolbar';
 import { ResizableSplitPane } from '../components/ResizableSplitPane';
+
+const ORBITAL_COLOR_PRESETS: Array<{ id: string; label: string; pos: string; neg: string }> = [
+  { id: 'blue-red', label: '经典蓝/红', pos: '#0ea5e9', neg: '#f43f5e' },
+  { id: 'cyan-violet', label: '期刊青/紫', pos: '#06b6d4', neg: '#8b5cf6' },
+  { id: 'gaussview', label: 'GaussView 绿/红', pos: '#16a34a', neg: '#dc2626' },
+  { id: 'green-purple', label: '绿/紫 (Chem. Mater.)', pos: '#10b981', neg: '#9333ea' },
+  { id: 'okabe', label: '蓝/金 (Nature 色盲友好)', pos: '#0072B2', neg: '#E69F00' },
+  { id: 'teal-orange', label: '青/橙 (Adv. Mater.)', pos: '#0d9488', neg: '#f97316' },
+];
 
 interface Props {
   inspection: MoleculeInspection | null;
@@ -15,6 +24,9 @@ export const StructureOrbitalWorkspace: React.FC<Props> = ({ inspection }) => {
   const [gridQuality, setGridQuality] = useState<string>('Coarse');
   const [isovalue, setIsovalue] = useState<number>(0.03);
   const [isoOpacity, setIsoOpacity] = useState<number>(0.68);
+  const [isoPosColor, setIsoPosColor] = useState<string>('#0ea5e9');
+  const [isoNegColor, setIsoNegColor] = useState<string>('#f43f5e');
+  const [copiedXyz, setCopiedXyz] = useState(false);
   const [cubeId, setCubeId] = useState<string | null>(null);
   const [isosurface, setIsosurface] = useState<DualIsosurfaceResult | null>(null);
   const [busy, setBusy] = useState(false);
@@ -66,6 +78,48 @@ export const StructureOrbitalWorkspace: React.FC<Props> = ({ inspection }) => {
     }
   };
 
+  const buildXyzText = () => {
+    const atoms = inspection?.atoms || [];
+    const lines = [
+      String(atoms.length),
+      `${inspection?.file_name || 'molecule'} exported by WaveCraft (Angstrom)`,
+      ...atoms.map(
+        (a) =>
+          `${a.symbol.padEnd(4, ' ')} ${a.x.toFixed(6).padStart(13, ' ')} ${a.y.toFixed(6).padStart(13, ' ')} ${a.z.toFixed(6).padStart(13, ' ')}`
+      ),
+    ];
+    return lines.join('\n') + '\n';
+  };
+
+  const handleDownloadXyz = () => {
+    if (!inspection?.atoms?.length) return;
+    const blob = new Blob([buildXyzText()], { type: 'chemical/x-xyz;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const base = (inspection.file_name || 'molecule').replace(/\.[^.]+$/, '');
+    a.download = `${base}_coords.xyz`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleCopyXyz = async () => {
+    if (!inspection?.atoms?.length) return;
+    const body = inspection.atoms
+      .map(
+        (a) =>
+          `${a.symbol.padEnd(4, ' ')} ${a.x.toFixed(6).padStart(13, ' ')} ${a.y.toFixed(6).padStart(13, ' ')} ${a.z.toFixed(6).padStart(13, ' ')}`
+      )
+      .join('\n');
+    try {
+      await navigator.clipboard.writeText(body);
+      setCopiedXyz(true);
+      setTimeout(() => setCopiedXyz(false), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
   const homo = inspection?.summary?.homo_index;
   const lumo = inspection?.summary?.lumo_index;
   const selectedOrbInfo = inspection?.orbitals.find((o) => o.index === orbitalIdx);
@@ -81,6 +135,8 @@ export const StructureOrbitalWorkspace: React.FC<Props> = ({ inspection }) => {
             bonds={inspection?.bonds || []}
             isosurface={isosurface}
             isoOpacity={isoOpacity}
+            isoPosColor={isoPosColor}
+            isoNegColor={isoNegColor}
             onIsoOpacityChange={setIsoOpacity}
             title={
               isosurface
@@ -210,19 +266,92 @@ export const StructureOrbitalWorkspace: React.FC<Props> = ({ inspection }) => {
             )}
 
             <div>
-              <div className="flex justify-between text-[11px] text-slate-400 mb-1">
+              <div className="flex justify-between items-center text-[11px] text-slate-300 mb-1">
                 <span>等值面阈值 (Isovalue)</span>
-                <span className="font-mono text-sky-300">±{isovalue.toFixed(3)} a.u.</span>
+                <div className="flex items-center gap-1 font-mono text-sky-300">
+                  <span>±</span>
+                  <input
+                    type="number"
+                    step={0.002}
+                    min={0.0005}
+                    value={isovalue}
+                    onChange={(e) => {
+                      const v = parseFloat(e.target.value);
+                      if (Number.isFinite(v) && v > 0) handleIsoChange(v);
+                    }}
+                    className="w-20 bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-[11px] text-sky-300"
+                    title="可直接输入任意正等值面阈值"
+                  />
+                  <span>a.u.</span>
+                </div>
               </div>
               <input
                 type="range"
                 min={0.005}
                 max={0.12}
                 step={0.005}
-                value={isovalue}
+                value={Math.min(0.12, Math.max(0.005, isovalue))}
                 onChange={(e) => handleIsoChange(parseFloat(e.target.value))}
                 className="w-full accent-sky-400 cursor-pointer"
               />
+            </div>
+
+            {/* Orbital Dual-Phase Color Scheme + Custom Pickers */}
+            <div className="space-y-2 pt-1 border-t border-slate-800/80">
+              <div className="flex items-center justify-between text-[11px] text-slate-300">
+                <span className="flex items-center gap-1.5 font-semibold">
+                  <Palette className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>轨道正负相位配色</span>
+                </span>
+                <div className="flex items-center gap-2">
+                  <label className="inline-flex items-center gap-1 text-[10px] text-slate-300 cursor-pointer">
+                    <input
+                      type="color"
+                      value={isoPosColor}
+                      onChange={(e) => setIsoPosColor(e.target.value)}
+                      className="w-4 h-4 rounded bg-transparent border-0 p-0 cursor-pointer"
+                      title="自选正相位 (+) 颜色"
+                    />
+                    <span>正相(+)</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1 text-[10px] text-slate-300 cursor-pointer">
+                    <input
+                      type="color"
+                      value={isoNegColor}
+                      onChange={(e) => setIsoNegColor(e.target.value)}
+                      className="w-4 h-4 rounded bg-transparent border-0 p-0 cursor-pointer"
+                      title="自选负相位 (-) 颜色"
+                    />
+                    <span>负相(-)</span>
+                  </label>
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {ORBITAL_COLOR_PRESETS.map((p) => {
+                  const active =
+                    isoPosColor.toLowerCase() === p.pos.toLowerCase() &&
+                    isoNegColor.toLowerCase() === p.neg.toLowerCase();
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => {
+                        setIsoPosColor(p.pos);
+                        setIsoNegColor(p.neg);
+                      }}
+                      className={`px-2 py-1 rounded-lg border text-[10px] flex items-center gap-1.5 transition cursor-pointer ${
+                        active
+                          ? 'bg-sky-500/20 border-sky-400 text-sky-100 font-semibold'
+                          : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-600'
+                      }`}
+                    >
+                      <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: p.pos }} />
+                      <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: p.neg }} />
+                      <span className="truncate">{p.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <button
@@ -247,10 +376,46 @@ export const StructureOrbitalWorkspace: React.FC<Props> = ({ inspection }) => {
 
           {/* Atom Coordinates Table */}
           <div className="glass-panel rounded-2xl p-4">
-            <h3 className="text-xs font-bold text-slate-200 uppercase tracking-wider mb-2.5">
-              笛卡尔原子坐标 (Å)
-            </h3>
-            <div className="max-h-[250px] overflow-y-auto rounded-xl border border-slate-800/80">
+            <div className="flex items-center justify-between gap-2 mb-2.5 flex-wrap">
+              <h3 className="text-xs font-bold text-slate-200 uppercase tracking-wider">
+                笛卡尔原子坐标 (Å) · {inspection?.atoms.length || 0} 原子
+              </h3>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {inspection && inspection.atoms.length > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleDownloadXyz}
+                      title="导出标准 .xyz 分子坐标文件（可直接导入 GaussView/VMD/ORCA/Multiwfn）"
+                      className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 border border-sky-400/40 font-semibold transition cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>.xyz</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCopyXyz}
+                      title="复制纯笛卡尔坐标块（可直接粘贴进 Gaussian .gjf / ORCA .inp）"
+                      className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] bg-slate-800/90 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 transition cursor-pointer"
+                    >
+                      {copiedXyz ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedXyz ? '已复制坐标' : '复制坐标'}</span>
+                    </button>
+                  </>
+                )}
+                <ExportToolbar
+                  title={`${inspection?.file_name || 'molecule'}_xyz_coords`}
+                  rows={inspection?.atoms.map((a) => ({
+                    序号: a.index,
+                    元素: a.symbol,
+                    X_A: Number(a.x.toFixed(6)),
+                    Y_A: Number(a.y.toFixed(6)),
+                    Z_A: Number(a.z.toFixed(6)),
+                  }))}
+                />
+              </div>
+            </div>
+            <div className="min-h-[160px] max-h-[70vh] resize-y overflow-y-auto rounded-xl border border-slate-800/80">
               <table className="w-full text-xs font-mono">
                 <thead className="bg-slate-900/90 text-slate-400 sticky top-0">
                   <tr>

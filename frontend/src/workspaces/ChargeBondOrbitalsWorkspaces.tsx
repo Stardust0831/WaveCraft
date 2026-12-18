@@ -181,8 +181,52 @@ export const ChargeAnalysisWorkspace: React.FC<{
             </div>
 
             {/* Data Table */}
-            <div className="glass-panel rounded-2xl p-4">
-              <div className="max-h-[210px] overflow-y-auto rounded-xl border border-slate-800">
+            <div className="glass-panel rounded-2xl p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <h3 className="text-xs font-bold text-slate-200 uppercase tracking-wider">
+                  原子净电荷数据表 ({charges.length})
+                </h3>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {charges.length > 0 && inspection && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const lines = charges.map((c) => {
+                          const a = inspection.atoms.find((x) => x.index === c.index);
+                          return `${c.element.padEnd(4, ' ')} ${(a?.x ?? 0).toFixed(6).padStart(12, ' ')} ${(a?.y ?? 0).toFixed(6).padStart(12, ' ')} ${(a?.z ?? 0).toFixed(6).padStart(12, ' ')} ${c.charge.toFixed(6).padStart(12, ' ')}`;
+                        });
+                        const blob = new Blob([lines.join('\n') + '\n'], { type: 'text/plain;charset=utf-8' });
+                        const url = URL.createObjectURL(blob);
+                        const link = document.createElement('a');
+                        link.href = url;
+                        link.download = `${(inspection.file_name || 'mol').replace(/\.[^.]+$/, '')}_${method}.chg`;
+                        link.click();
+                        URL.revokeObjectURL(url);
+                      }}
+                      title="导出标准 Multiwfn / Sobtop / GROMACS .chg 电荷坐标文件"
+                      className="px-2 py-1 rounded-lg text-[11px] bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 border border-sky-400/40 font-semibold transition cursor-pointer"
+                    >
+                      .chg
+                    </button>
+                  )}
+                  <ExportToolbar
+                    title={`${inspection?.file_name || 'mol'}_${method}_charge_table`}
+                    rows={charges.map((c) => {
+                      const row: Record<string, any> = {
+                        序号: c.index,
+                        元素: c.element,
+                        [`${method}_e`]: Number(c.charge.toFixed(5)),
+                      };
+                      for (const s of compareSeries.filter((x) => x.method !== method)) {
+                        const m = s.charges.find((x) => x.index === c.index);
+                        row[`${s.method}_e`] = m ? Number(m.charge.toFixed(5)) : '';
+                      }
+                      return row;
+                    })}
+                  />
+                </div>
+              </div>
+              <div className="min-h-[140px] max-h-[70vh] resize-y overflow-y-auto rounded-xl border border-slate-800">
                 <table className="w-full text-xs font-mono">
                   <thead className="bg-slate-900 text-slate-400 sticky top-0">
                     <tr>
@@ -342,8 +386,21 @@ export const BondOrderWorkspace: React.FC<{
               )}
             </div>
 
-            <div className="glass-panel rounded-2xl p-4">
-              <div className="max-h-[200px] overflow-y-auto rounded-xl border border-slate-800">
+            <div className="glass-panel rounded-2xl p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <h3 className="text-xs font-bold text-slate-200 uppercase tracking-wider">
+                  化学键级明细表 ({bonds.length})
+                </h3>
+                <ExportToolbar
+                  title={`${inspection?.file_name || 'mol'}_${method}_table`}
+                  rows={bonds.map((b) => ({
+                    原子1: b.atom1,
+                    原子2: b.atom2,
+                    键级值: Number(b.bond_order.toFixed(5)),
+                  }))}
+                />
+              </div>
+              <div className="min-h-[140px] max-h-[70vh] resize-y overflow-y-auto rounded-xl border border-slate-800">
                 <table className="w-full text-xs font-mono">
                   <thead className="bg-slate-900 text-slate-400 sticky top-0">
                     <tr>
@@ -475,12 +532,22 @@ export const OrbitalAnalysisWorkspace: React.FC<{
         }
         right={
           <div className="glass-panel rounded-2xl p-4 space-y-3">
-            <h3 className="text-xs font-bold text-slate-200 uppercase tracking-wider">
-              原子轨道成分贡献 (MO #{orbitalIdx} · {method})
-            </h3>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <h3 className="text-xs font-bold text-slate-200 uppercase tracking-wider">
+                原子轨道成分贡献 (MO #{orbitalIdx} · {method})
+              </h3>
+              <ExportToolbar
+                title={`${inspection?.file_name || 'mol'}_MO${orbitalIdx}_${method}`}
+                rows={comps.map((c) => ({
+                  原子序号: c.atom_index,
+                  元素: c.element,
+                  贡献百分比: Number(c.percentage.toFixed(3)),
+                }))}
+              />
+            </div>
 
             {comps.length > 0 ? (
-              <div className="space-y-2 max-h-[340px] overflow-y-auto pr-1">
+              <div className="space-y-2 min-h-[180px] max-h-[70vh] resize-y overflow-y-auto pr-1">
                 {comps.map((c) => (
                   <div key={c.atom_index} className="space-y-1">
                     <div className="flex justify-between text-xs font-mono">

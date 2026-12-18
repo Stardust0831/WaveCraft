@@ -71,10 +71,109 @@ pub struct MoleculeInspection {
     pub raw_output: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct MultiwfnVersionInfo {
+    pub version: Option<String>,
+    pub release_date: Option<String>,
+    pub banner_line: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SelfTestCheck {
+    pub id: String,
+    pub name: String,
+    pub passed: bool,
+    pub duration_ms: u64,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SelfTestReport {
+    pub ok: bool,
+    pub multiwfn_version: MultiwfnVersionInfo,
+    pub sample_file: String,
+    pub passed: usize,
+    pub total: usize,
+    pub duration_ms: u64,
+    pub checks: Vec<SelfTestCheck>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PromptStep {
+    pub expect_any: Vec<String>,
+    pub send: String,
+    pub optional: bool,
+    pub timeout_secs: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActiveTaskProgress {
+    pub task_id: String,
+    pub name: String,
+    pub input_file: String,
+    pub started_at: String,
+    pub elapsed_ms: u64,
+    pub latest_line: String,
+    pub progress_pct: Option<f32>,
+    pub low_mem_retry: bool,
+}
+
+pub struct ActiveTaskSlot {
+    pub progress: ActiveTaskProgress,
+    pub started_instant: Instant,
+    pub cancel_tx: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GeneratedFileInfo {
+    pub name: String,
+    pub path: String,
+    pub extension: String,
+    pub size_bytes: u64,
+    pub task_name: String,
+    pub task_id: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub molecule_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InteractivePollResponse {
+    pub session_id: String,
+    pub alive: bool,
+    pub exit_code: Option<i32>,
+    pub chunk: String,
+    pub next_cursor: usize,
+    pub work_dir: String,
+    pub input_file: String,
+    pub command_history: Vec<String>,
+    pub generated_files: Vec<GeneratedFileInfo>,
+}
+
+pub struct InteractiveBuffer {
+    pub text: String,
+    pub alive: bool,
+    pub exit_code: Option<i32>,
+    pub command_history: Vec<String>,
+}
+
+pub struct InteractiveSessionHandle {
+    pub session_id: String,
+    pub input_file: String,
+    pub work_dir: PathBuf,
+    pub stdin_tx: tokio::sync::mpsc::UnboundedSender<String>,
+    pub kill_tx: Option<tokio::sync::oneshot::Sender<()>>,
+    pub buffer: Arc<tokio::sync::Mutex<InteractiveBuffer>>,
+}
+
 pub struct MultiwfnEngine {
     pub config: RwLock<WaveCraftConfig>,
     pub tasks: RwLock<Vec<TaskRecord>>,
     pub cube_cache: RwLock<HashMap<String, Arc<CubeData>>>,
+    pub version_cache: RwLock<Option<(String, MultiwfnVersionInfo)>>,
+    pub active_runs: RwLock<HashMap<String, ActiveTaskSlot>>,
+    pub interactive_sessions: RwLock<HashMap<String, InteractiveSessionHandle>>,
 }
 
 fn strip_matching_quotes(s: &str) -> &str {
@@ -94,7 +193,443 @@ impl MultiwfnEngine {
             config: RwLock::new(config),
             tasks: RwLock::new(Vec::new()),
             cube_cache: RwLock::new(HashMap::new()),
+            version_cache: RwLock::new(None),
+            active_runs: RwLock::new(HashMap::new()),
+            interactive_sessions: RwLock::new(HashMap::new()),
         }
+    }
+
+    pub async fn list_active_tasks(&self) -> Vec<ActiveTaskProgress> {
+        let guard = self.active_runs.read().await;
+        guard
+            .values()
+            .map(|slot| {
+                let mut p = slot.progress.clone();
+                p.elapsed_ms = slot.started_instant.elapsed().as_millis() as u64;
+                p
+            })
+            .collect()
+    }
+
+    pub async fn cancel_active_task(&self, task_id: &str) -> bool {
+        let mut guard = self.active_runs.write().await;
+        if let Some(slot) = guard.get_mut(task_id) {
+            if let Some(tx) = slot.cancel_tx.take() {
+                let _ = tx.send(());
+                return true;
+            }
+        }
+        false
+    }
+
+    pub async fn register_task_artifact(&self, task_id: &str, file_path: String) {
+        let mut list = self.tasks.write().await;
+        if let Some(t) = list.iter_mut().find(|x| x.id == task_id) {
+            if !t.generated_files.contains(&file_path) {
+                t.generated_files.push(file_path);
+            }
+        }
+    }
+
+    pub async fn record_synthetic_task_artifact(
+        &self,
+        name: &str,
+        input_file: &str,
+        file_path: String,
+    ) {
+        let task_id = format!("art_{}", &Uuid::new_v4().simple().to_string()[..8]);
+        let now = Utc::now().to_rfc3339();
+        let rec = TaskRecord {
+            id: task_id,
+            name: name.to_string(),
+            input_file: input_file.to_string(),
+            commands: Vec::new(),
+            status: TaskStatus::Completed,
+            started_at: now.clone(),
+            completed_at: Some(now),
+            duration_ms: Some(0),
+            error: None,
+            generated_files: vec![file_path],
+        };
+        let mut list = self.tasks.write().await;
+        list.insert(0, rec);
+        if list.len() > 150 {
+            list.truncate(150);
+        }
+    }
+
+    pub async fn list_all_generated_files(&self) -> Vec<GeneratedFileInfo> {
+        let mut out: Vec<GeneratedFileInfo> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let tasks_snap = self.tasks.read().await.clone();
+        for t in tasks_snap {
+            let mol_name = Path::new(&t.input_file)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_string();
+            let ts = t.completed_at.clone().unwrap_or_else(|| t.started_at.clone());
+            for f in &t.generated_files {
+                let p = Path::new(f);
+                if !p.is_file() || !seen.insert(f.clone()) {
+                    continue;
+                }
+                let name = p
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(f)
+                    .to_string();
+                if name.eq_ignore_ascii_case("settings.ini") || name.eq_ignore_ascii_case("wavecraft_geom.xyz") {
+                    continue;
+                }
+                let extension = p
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_lowercase();
+                let size_bytes = fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+                out.push(GeneratedFileInfo {
+                    name,
+                    path: f.clone(),
+                    extension,
+                    size_bytes,
+                    task_name: t.name.clone(),
+                    task_id: t.id.clone(),
+                    created_at: ts.clone(),
+                    molecule_name: mol_name.clone(),
+                });
+            }
+        }
+        let sessions_snap: Vec<(String, PathBuf, String)> = {
+            let guard = self.interactive_sessions.read().await;
+            guard
+                .values()
+                .map(|s| (s.session_id.clone(), s.work_dir.clone(), s.input_file.clone()))
+                .collect()
+        };
+        for (sid, dir, inp) in sessions_snap {
+            let mol_name = Path::new(&inp)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_string();
+            for mut f in scan_workdir_files(&dir, "交互式 Multiwfn 终端", &sid) {
+                if seen.insert(f.path.clone()) {
+                    f.molecule_name = mol_name.clone();
+                    out.push(f);
+                }
+            }
+        }
+        // Sort reverse-chronologically (newest first)
+        out.sort_by(|a, b| b.created_at.cmp(&a.created_at).then_with(|| a.name.cmp(&b.name)));
+        out
+    }
+
+    pub async fn start_interactive_session(
+        &self,
+        input_file: &str,
+        initial_commands: &[String],
+    ) -> Result<InteractivePollResponse, String> {
+        use tokio::io::AsyncReadExt;
+
+        let clean_input = strip_matching_quotes(input_file);
+        let clean_input = clean_input.strip_prefix(r"\\?\").unwrap_or(clean_input);
+        let cfg = self.config.read().await.clone();
+        let mwfn_path = cfg
+            .multiwfn_path
+            .as_deref()
+            .filter(|p| Path::new(p).exists())
+            .ok_or_else(|| {
+                "未找到 Multiwfn.exe，请在系统设置中配置正确路径或设置 Multiwfnpath 环境变量"
+                    .to_string()
+            })?;
+        if !Path::new(clean_input).exists() {
+            return Err(format!("输入文件不存在: {clean_input}"));
+        }
+
+        // Stop existing old sessions if more than 3 are open to prevent zombie buildup
+        {
+            let mut sessions = self.interactive_sessions.write().await;
+            if sessions.len() >= 3 {
+                let oldest_keys: Vec<String> = sessions.keys().take(sessions.len() - 2).cloned().collect();
+                for k in oldest_keys {
+                    if let Some(mut old) = sessions.remove(&k) {
+                        if let Some(tx) = old.kill_tx.take() {
+                            let _ = tx.send(());
+                        }
+                    }
+                }
+            }
+        }
+
+        let session_id = format!("int_{}", &Uuid::new_v4().simple().to_string()[..8]);
+        let work_dir = PathBuf::from(&cfg.work_dir_root).join(format!("run_{session_id}"));
+        fs::create_dir_all(&work_dir).map_err(|e| format!("无法创建交互工作目录: {e}"))?;
+        write_safe_settings_ini(mwfn_path, &work_dir, cfg.default_threads, false);
+
+        let mut cmd = Command::new(mwfn_path);
+        cmd.arg(clean_input)
+            .current_dir(&work_dir)
+            .kill_on_drop(true)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(mwfn_parent) = Path::new(mwfn_path).parent() {
+            cmd.env("Multiwfnpath", mwfn_parent);
+        }
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("启动 Multiwfn 交互终端失败: {e}"))?;
+        let mut child_stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "无法连接 Multiwfn 标准输入".to_string())?;
+        let mut child_stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "无法连接 Multiwfn 标准输出".to_string())?;
+        let mut child_stderr = child.stderr.take();
+
+        let (stdin_tx, mut stdin_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let (kill_tx, mut kill_rx) = tokio::sync::oneshot::channel::<()>();
+        let buffer = Arc::new(tokio::sync::Mutex::new(InteractiveBuffer {
+            text: String::new(),
+            alive: true,
+            exit_code: None,
+            command_history: Vec::new(),
+        }));
+
+        // Reader task for stdout
+        let buf_out = buffer.clone();
+        tokio::spawn(async move {
+            let mut chunk = [0u8; 4096];
+            loop {
+                match child_stdout.read(&mut chunk).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let decoded = decode_process_bytes(&chunk[..n]);
+                        let mut b = buf_out.lock().await;
+                        b.text.push_str(&decoded);
+                        if b.text.len() > 2 * 1024 * 1024 {
+                            let trim_at = b.text.len() - 1024 * 1024;
+                            let safe_at = b.text.ceil_char_boundary(trim_at);
+                            b.text.drain(..safe_at);
+                        }
+                    }
+                }
+            }
+        });
+
+        // Reader task for stderr
+        if let Some(mut se) = child_stderr.take() {
+            let buf_err = buffer.clone();
+            tokio::spawn(async move {
+                let mut chunk = [0u8; 2048];
+                loop {
+                    match se.read(&mut chunk).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            let decoded = decode_process_bytes(&chunk[..n]);
+                            let mut b = buf_err.lock().await;
+                            b.text.push_str(&decoded);
+                        }
+                    }
+                }
+            });
+        }
+
+        // Writer + lifecycle supervisor task
+        let buf_life = buffer.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    maybe_line = stdin_rx.recv() => {
+                        match maybe_line {
+                            Some(line) => {
+                                let payload = format!("{line}\n");
+                                #[cfg(windows)]
+                                let bytes: Vec<u8> = {
+                                    let (enc, _, _) = GBK.encode(&payload);
+                                    enc.into_owned()
+                                };
+                                #[cfg(not(windows))]
+                                let bytes: Vec<u8> = payload.into_bytes();
+                                if child_stdin.write_all(&bytes).await.is_err() {
+                                    break;
+                                }
+                                let _ = child_stdin.flush().await;
+                            }
+                            None => break,
+                        }
+                    }
+                    _ = &mut kill_rx => {
+                        let _ = child.kill().await;
+                        break;
+                    }
+                    status = child.wait() => {
+                        let code = status.ok().and_then(|s| s.code());
+                        let mut b = buf_life.lock().await;
+                        b.alive = false;
+                        b.exit_code = code;
+                        return;
+                    }
+                }
+            }
+            let code = child.wait().await.ok().and_then(|s| s.code());
+            let mut b = buf_life.lock().await;
+            b.alive = false;
+            b.exit_code = code;
+        });
+
+        // Feed optional template prefix commands (stripping trailing 'q' so session stays alive!)
+        let mut prefix_cmds: Vec<String> = initial_commands.to_vec();
+        while prefix_cmds
+            .last()
+            .is_some_and(|c| c.trim().eq_ignore_ascii_case("q") || c.trim().is_empty())
+        {
+            prefix_cmds.pop();
+        }
+        if !prefix_cmds.is_empty() {
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            for line in &prefix_cmds {
+                {
+                    let mut b = buffer.lock().await;
+                    b.command_history.push(line.clone());
+                    b.text.push_str(&format!("\n>>> [模板注入] {line}\n"));
+                }
+                let _ = stdin_tx.send(line.clone());
+                tokio::time::sleep(Duration::from_millis(180)).await;
+            }
+        } else {
+            tokio::time::sleep(Duration::from_millis(280)).await;
+        }
+
+        let handle = InteractiveSessionHandle {
+            session_id: session_id.clone(),
+            input_file: clean_input.to_string(),
+            work_dir: work_dir.clone(),
+            stdin_tx,
+            kill_tx: Some(kill_tx),
+            buffer: buffer.clone(),
+        };
+        {
+            let mut sessions = self.interactive_sessions.write().await;
+            sessions.insert(session_id.clone(), handle);
+        }
+
+        self.poll_interactive_session(&session_id, 0).await
+    }
+
+    pub async fn send_interactive_input(&self, session_id: &str, input: &str) -> Result<(), String> {
+        if input.len() > 512 || input.contains('\0') {
+            return Err("输入指令包含非法字符或超过 512 字符限制".to_string());
+        }
+        let (tx, buf) = {
+            let guard = self.interactive_sessions.read().await;
+            let Some(sess) = guard.get(session_id) else {
+                return Err("交互式 Multiwfn 会话不存在或已关闭".to_string());
+            };
+            (sess.stdin_tx.clone(), sess.buffer.clone())
+        };
+        {
+            let mut b = buf.lock().await;
+            if !b.alive {
+                return Err("当前 Multiwfn 进程已退出，请点击「启动/重启交互窗口」".to_string());
+            }
+            b.command_history.push(input.to_string());
+            b.text.push_str(&format!("\n>>> {input}\n"));
+        }
+        tx.send(input.to_string())
+            .map_err(|_| "向 Multiwfn 发送指令失败（通道已断开）".to_string())
+    }
+
+    pub async fn poll_interactive_session(
+        &self,
+        session_id: &str,
+        cursor: usize,
+    ) -> Result<InteractivePollResponse, String> {
+        let (buf, work_dir, input_file) = {
+            let guard = self.interactive_sessions.read().await;
+            let Some(sess) = guard.get(session_id) else {
+                return Err("交互式 Multiwfn 会话不存在".to_string());
+            };
+            (
+                sess.buffer.clone(),
+                sess.work_dir.clone(),
+                sess.input_file.clone(),
+            )
+        };
+        let (chunk, next_cursor, alive, exit_code, command_history) = {
+            let b = buf.lock().await;
+            let len = b.text.len();
+            let start = if cursor <= len {
+                b.text.ceil_char_boundary(cursor)
+            } else {
+                0
+            };
+            (
+                b.text[start..].to_string(),
+                len,
+                b.alive,
+                b.exit_code,
+                b.command_history.clone(),
+            )
+        };
+        let generated_files = scan_workdir_files(&work_dir, "交互式 Multiwfn 终端", session_id);
+        Ok(InteractivePollResponse {
+            session_id: session_id.to_string(),
+            alive,
+            exit_code,
+            chunk,
+            next_cursor,
+            work_dir: work_dir.to_string_lossy().to_string(),
+            input_file,
+            command_history,
+            generated_files,
+        })
+    }
+
+    pub async fn stop_interactive_session(&self, session_id: &str) -> Result<(), String> {
+        let mut guard = self.interactive_sessions.write().await;
+        if let Some(sess) = guard.get_mut(session_id) {
+            let _ = sess.stdin_tx.send("q".to_string());
+            if let Some(tx) = sess.kill_tx.take() {
+                let _ = tx.send(());
+            }
+            let mut b = sess.buffer.lock().await;
+            b.alive = false;
+            return Ok(());
+        }
+        Err("未找到对应的交互式会话".to_string())
+    }
+
+    /// Probe and cache Multiwfn's startup banner (`Version 3.8, update date: YYYY-Mon-D`).
+    pub async fn probe_multiwfn_version(&self) -> MultiwfnVersionInfo {
+        let mwfn_path = {
+            let cfg = self.config.read().await;
+            cfg.multiwfn_path.clone()
+        };
+        let Some(mwfn_path) = mwfn_path.filter(|p| Path::new(p).is_file()) else {
+            return MultiwfnVersionInfo::default();
+        };
+        {
+            let guard = self.version_cache.read().await;
+            if let Some((cached_path, info)) = guard.as_ref() {
+                if cached_path == &mwfn_path {
+                    return info.clone();
+                }
+            }
+        }
+        let info = probe_multiwfn_banner_exe(Path::new(&mwfn_path)).await;
+        let mut guard = self.version_cache.write().await;
+        *guard = Some((mwfn_path, info.clone()));
+        info
     }
 
     pub async fn get_config(&self) -> WaveCraftConfig {
@@ -205,6 +740,23 @@ impl MultiwfnEngine {
                     } else {
                         orca_conv_err = Some(gbw_e);
                     }
+                }
+            }
+        } else if extension == "chk" {
+            let cfg_snap = self.config.read().await.clone();
+            match convert_gaussian_chk_to_fchk(
+                path,
+                &cfg_snap.work_dir_root,
+                cfg_snap.multiwfn_path.as_deref(),
+            )
+            .await
+            {
+                Ok(fchk_path) => {
+                    effective_path_buf = fchk_path;
+                    effective_ext = "fchk".to_string();
+                }
+                Err(chk_e) => {
+                    orca_conv_err = Some(chk_e);
                 }
             }
         } else if extension == "json" && looks_like_orca_json(path) {
@@ -334,9 +886,14 @@ impl MultiwfnEngine {
                 ));
             }
             if extension == "chk" {
-                let detail = multiwfn_err.unwrap_or_default();
+                let detail = match (orca_conv_err.as_deref(), multiwfn_err.as_deref()) {
+                    (Some(a), Some(b)) if !a.is_empty() && !b.is_empty() => format!("{a} | Multiwfn: {b}"),
+                    (Some(a), _) if !a.is_empty() => a.to_string(),
+                    (_, Some(b)) => b.to_string(),
+                    _ => String::new(),
+                };
                 return Err(format!(
-                    "无法通过 Multiwfn 读取 Gaussian .chk 文件 ({file_name})。请确认已在 Multiwfn 安装目录的 settings.ini 中正确配置 formchkpath= 指向 formchk 可执行文件，或先用 formchk 转为 .fchk。{}",
+                    "无法通过 Multiwfn 读取 Gaussian .chk 文件 ({file_name})。请确认已在 Multiwfn 安装目录的 settings.ini 中正确配置 formchkpath= 指向 formchk 可执行文件（或将 formchk 加入系统 PATH / GAUSS_EXEDIR），或先用 formchk 转为 .fchk。{}",
                     if detail.is_empty() { String::new() } else { format!(" 详情: {detail}") }
                 ));
             }
@@ -366,6 +923,69 @@ impl MultiwfnEngine {
         })
     }
 
+    /// Validate raw/custom Multiwfn command sequences before spawning a subprocess.
+    pub fn validate_raw_commands(commands: &[String]) -> Result<(), String> {
+        if commands.is_empty() || commands.iter().all(|c| c.trim().is_empty()) {
+            return Err("命令序列不能为空，请输入至少一条有效的 Multiwfn 菜单指令。".to_string());
+        }
+        if commands.len() > 200 {
+            return Err(format!(
+                "命令序列行数 ({}) 超过安全上限（最多 200 行），请精简后重试。",
+                commands.len()
+            ));
+        }
+        for (idx, line) in commands.iter().enumerate() {
+            if line.len() > 512 {
+                return Err(format!(
+                    "第 {} 行命令长度超过 512 字符上限，已拒绝执行。",
+                    idx + 1
+                ));
+            }
+            if line.contains('\0')
+                || line.chars().any(|ch| ch.is_control() && ch != '\t')
+            {
+                return Err(format!(
+                    "第 {} 行命令包含非法控制字符或空字节，已拒绝执行。",
+                    idx + 1
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Prune oldest `run_*` working directories beyond `keep_latest` to prevent disk bloat.
+    fn prune_old_run_dirs(work_dir_root: &str, keep_latest: usize) {
+        let Ok(entries) = fs::read_dir(work_dir_root) else {
+            return;
+        };
+        let mut runs: Vec<(std::time::SystemTime, PathBuf)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let p = e.path();
+                if !p.is_dir() {
+                    return None;
+                }
+                let name = p.file_name()?.to_str()?;
+                if !name.starts_with("run_") {
+                    return None;
+                }
+                let mtime = e
+                    .metadata()
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .unwrap_or(std::time::UNIX_EPOCH);
+                Some((mtime, p))
+            })
+            .collect();
+        if runs.len() <= keep_latest {
+            return;
+        }
+        runs.sort_by_key(|a| std::cmp::Reverse(a.0));
+        for (_, old_dir) in runs.into_iter().skip(keep_latest) {
+            let _ = fs::remove_dir_all(old_dir);
+        }
+    }
+
     pub async fn run_multiwfn(
         &self,
         input_file: &str,
@@ -392,17 +1012,7 @@ impl MultiwfnEngine {
         let task_id = Uuid::new_v4().to_string()[..8].to_string();
         let run_dir = PathBuf::from(&cfg.work_dir_root).join(format!("run_{task_id}"));
         fs::create_dir_all(&run_dir).map_err(|e| format!("无法创建计算工作目录: {e}"))?;
-
-        // Copy Multiwfn settings.ini with isilent=1 so CLI runs never block on Dislin GUI popups
-        if let Some(mwfn_parent) = Path::new(mwfn_path).parent() {
-            let src_ini = mwfn_parent.join("settings.ini");
-            if src_ini.exists() {
-                if let Ok(ini_text) = fs::read_to_string(&src_ini) {
-                    let silent_ini = ini_text.replace("isilent= 0", "isilent= 1");
-                    let _ = fs::write(run_dir.join("settings.ini"), silent_ini);
-                }
-            }
-        }
+        Self::prune_old_run_dirs(&cfg.work_dir_root, 50);
 
         let started_at = Utc::now().to_rfc3339();
         let task_record = TaskRecord {
@@ -411,7 +1021,7 @@ impl MultiwfnEngine {
             input_file: clean_input.to_string(),
             commands: commands.to_vec(),
             status: TaskStatus::Running,
-            started_at,
+            started_at: started_at.clone(),
             completed_at: None,
             duration_ms: None,
             error: None,
@@ -426,67 +1036,90 @@ impl MultiwfnEngine {
         }
 
         let start = Instant::now();
-        let mut cmd = Command::new(mwfn_path);
-        cmd.arg(clean_input)
-            .current_dir(&run_dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        let mut low_mem_mode = false;
+        let mut auto_retried_oom = false;
 
-        // Ensure Multiwfn locates settings.ini reliably on Linux/macOS/Windows
-        if let Some(mwfn_parent) = Path::new(mwfn_path).parent() {
-            cmd.env("Multiwfnpath", mwfn_parent);
-        }
+        let (stdout, stderr, exit_code, success) = loop {
+            write_safe_settings_ini(mwfn_path, &run_dir, cfg.default_threads, low_mem_mode);
 
-        #[cfg(windows)]
-        {
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
+            let (cancel_tx, mut cancel_rx) = tokio::sync::oneshot::channel::<()>();
+            {
+                let mut active = self.active_runs.write().await;
+                active.insert(
+                    task_id.clone(),
+                    ActiveTaskSlot {
+                        progress: ActiveTaskProgress {
+                            task_id: task_id.clone(),
+                            name: task_name.to_string(),
+                            input_file: clean_input.to_string(),
+                            started_at: started_at.clone(),
+                            elapsed_ms: start.elapsed().as_millis() as u64,
+                            latest_line: if low_mem_mode {
+                                "检测到内存受限 (forrtl 41)，已自动切换低内存引擎 (iESPcode=1) 重新计算中...".to_string()
+                            } else {
+                                "正在启动 Multiwfn 引擎并读取波函数...".to_string()
+                            },
+                            progress_pct: None,
+                            low_mem_retry: low_mem_mode,
+                        },
+                        started_instant: start,
+                        cancel_tx: Some(cancel_tx),
+                    },
+                );
+            }
 
-        let mut child = cmd.spawn().map_err(|e| {
-            format!("启动 Multiwfn 进程失败: {e}")
-        })?;
-
-        let joined = format!("{}\n", commands.join("\n"));
-        #[cfg(windows)]
-        let stdin_bytes: Vec<u8> = {
-            let (encoded, _, _) = GBK.encode(&joined);
-            encoded.into_owned()
-        };
-        #[cfg(not(windows))]
-        let stdin_bytes: Vec<u8> = joined.into_bytes();
-
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(&stdin_bytes).await;
-            let _ = stdin.flush().await;
-            drop(stdin);
-        }
-
-        let wait_res =
-            tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait_with_output())
+            let exec_res = self
+                .spawn_and_stream_multiwfn(
+                    mwfn_path,
+                    clean_input,
+                    &run_dir,
+                    commands,
+                    &task_id,
+                    timeout_secs,
+                    &mut cancel_rx,
+                )
                 .await;
 
-        let duration_ms = start.elapsed().as_millis();
+            self.active_runs.write().await.remove(&task_id);
 
-        let output = match wait_res {
-            Ok(Ok(out)) => out,
-            Ok(Err(e)) => {
-                let err_msg = format!("等待 Multiwfn 进程失败: {e}");
-                self.finish_task_failed(&task_id, duration_ms, &err_msg)
-                    .await;
-                return Err(err_msg);
+            let (out_str, err_str, code, ok) = match exec_res {
+                Ok(v) => v,
+                Err(err_msg) => {
+                    let duration_ms = start.elapsed().as_millis();
+                    self.finish_task_failed(&task_id, duration_ms, &err_msg)
+                        .await;
+                    return Err(err_msg);
+                }
+            };
+
+            let combined_lower = format!("{out_str}\n{err_str}").to_ascii_lowercase();
+            let is_oom = code == 41
+                || combined_lower.contains("forrtl: severe (41)")
+                || combined_lower.contains("insufficient virtual memory");
+
+            if is_oom && !low_mem_mode {
+                low_mem_mode = true;
+                auto_retried_oom = true;
+                // Clean partial files from failed OOM attempt before retrying
+                if let Ok(entries) = fs::read_dir(&run_dir) {
+                    for entry in entries.flatten() {
+                        let _ = fs::remove_file(entry.path());
+                    }
+                }
+                continue;
             }
-            Err(_) => {
-                let err_msg = format!("Multiwfn 计算超时（超过 {timeout_secs} 秒）");
-                self.finish_task_failed(&task_id, duration_ms, &err_msg)
-                    .await;
-                return Err(err_msg);
-            }
+
+            let final_stdout = if auto_retried_oom && ok {
+                format!(
+                    "[WaveCraft 自动容错] 检测到 LIBRETA 虚拟内存不足 (forrtl 41)，已自动切换低内存 ESP 引擎 (iESPcode=1, ompstacksize=64MB) 并计算成功。\n{out_str}"
+                )
+            } else {
+                out_str
+            };
+            break (final_stdout, err_str, code, ok);
         };
 
-        let stdout = decode_process_bytes(&output.stdout);
-        let stderr = decode_process_bytes(&output.stderr);
+        let duration_ms = start.elapsed().as_millis();
 
         let mut generated_files = Vec::new();
         let mut cube_path: Option<String> = None;
@@ -496,6 +1129,10 @@ impl MultiwfnEngine {
             for entry in entries.flatten() {
                 let p = entry.path();
                 if p.is_file() {
+                    let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                    if fname.eq_ignore_ascii_case("settings.ini") {
+                        continue;
+                    }
                     let s = p.to_string_lossy().to_string();
                     let lower = s.to_lowercase();
                     if lower.ends_with(".cub") || lower.ends_with(".cube") {
@@ -531,11 +1168,29 @@ impl MultiwfnEngine {
             }
         }
 
-        if !output.status.success() {
-            let code = output.status.code().unwrap_or(-1);
+        let combined_lower = format!("{stdout}\n{stderr}").to_ascii_lowercase();
+        let has_forrtl_syntax = combined_lower.contains("forrtl: severe (59)")
+            || combined_lower.contains("list-directed i/o syntax error");
+        let has_forrtl_eof = combined_lower.contains("forrtl: severe (24)")
+            || combined_lower.contains("end-of-file during read");
+        let has_forrtl_oom = exit_code == 41
+            || combined_lower.contains("forrtl: severe (41)")
+            || combined_lower.contains("insufficient virtual memory");
+        let has_unrecognized_cmd = combined_lower.contains("unable to recognize the command")
+            || combined_lower.contains("error: invalid input");
+
+        if !success
+            || has_unrecognized_cmd
+            || (generated_files.is_empty() && (has_forrtl_syntax || has_forrtl_eof))
+        {
+            let code = exit_code;
             // Multiwfn exits with code 24 (forrtl end-of-file) after cleanly exporting
-            // output.txt / .cub in IGM/IGMH workflows (EXPERIENCE E12).
-            if !(code == 24 && !generated_files.is_empty()) {
+            // real output files (output.txt / .cub, excluding settings.ini) in IGM/IGMH workflows.
+            if !(code == 24
+                && !generated_files.is_empty()
+                && !has_forrtl_syntax
+                && !has_unrecognized_cmd)
+            {
                 let tail: String = stdout
                     .lines()
                     .rev()
@@ -545,7 +1200,17 @@ impl MultiwfnEngine {
                     .rev()
                     .collect::<Vec<_>>()
                     .join("\n");
-                let err_msg = format!("Multiwfn 非零退出码 ({code}): {stderr}\n{tail}");
+                let err_msg = if has_forrtl_oom {
+                    format!("系统可用虚拟内存不足 (forrtl 41)：WaveCraft 已自动尝试切换低内存引擎 (iESPcode=1) 仍内存不足，请关闭部分高内存程序或将并行线程数调低至 2 后重试。\n{stderr}\n{tail}")
+                } else if has_unrecognized_cmd {
+                    format!("Multiwfn 无法识别输入命令（Error: Unable to recognize the command），请检查菜单编号或命令拼写。\n{tail}")
+                } else if has_forrtl_syntax {
+                    format!("Multiwfn 输入格式错误 (forrtl 59)：命令参数类型与当前菜单要求不匹配，请检查指令行内容。\n{stderr}\n{tail}")
+                } else if has_forrtl_eof || code == 24 {
+                    format!("Multiwfn 提前遇到输入结束 (forrtl 24)：命令序列不完整、菜单号错误或缺少退出指令 q。\n{stderr}\n{tail}")
+                } else {
+                    format!("Multiwfn 非零退出码 ({code}): {stderr}\n{tail}")
+                };
                 self.finish_task_failed(&task_id, duration_ms, &err_msg)
                     .await;
                 return Err(err_msg);
@@ -587,6 +1252,163 @@ impl MultiwfnEngine {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    async fn spawn_and_stream_multiwfn(
+        &self,
+        mwfn_path: &str,
+        clean_input: &str,
+        run_dir: &Path,
+        commands: &[String],
+        task_id: &str,
+        timeout_secs: u64,
+        cancel_rx: &mut tokio::sync::oneshot::Receiver<()>,
+    ) -> Result<(String, String, i32, bool), String> {
+        use tokio::io::AsyncReadExt;
+
+        let mut cmd = Command::new(mwfn_path);
+        cmd.arg(clean_input)
+            .current_dir(run_dir)
+            .kill_on_drop(true)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        if let Some(mwfn_parent) = Path::new(mwfn_path).parent() {
+            cmd.env("Multiwfnpath", mwfn_parent);
+        }
+
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("启动 Multiwfn 进程失败: {e}"))?;
+
+        let joined = format!("{}\n", commands.join("\n"));
+        #[cfg(windows)]
+        let stdin_bytes: Vec<u8> = {
+            let (encoded, _, _) = GBK.encode(&joined);
+            encoded.into_owned()
+        };
+        #[cfg(not(windows))]
+        let stdin_bytes: Vec<u8> = joined.into_bytes();
+
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(&stdin_bytes).await;
+            let _ = stdin.flush().await;
+            drop(stdin);
+        }
+
+        let mut child_stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "无法接管 Multiwfn stdout".to_string())?;
+        let mut child_stderr = child.stderr.take();
+
+        const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+        let mut stdout_buf: Vec<u8> = Vec::with_capacity(8192);
+        let mut stdout_truncated = false;
+        let stderr_arc = Arc::new(tokio::sync::Mutex::new(Vec::<u8>::new()));
+        let stderr_clone = stderr_arc.clone();
+        let stderr_task = tokio::spawn(async move {
+            if let Some(mut se) = child_stderr.take() {
+                let mut tmp = [0u8; 2048];
+                while let Ok(n) = se.read(&mut tmp).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut g = stderr_clone.lock().await;
+                    if g.len() < MAX_OUTPUT_BYTES {
+                        let take = (MAX_OUTPUT_BYTES - g.len()).min(n);
+                        g.extend_from_slice(&tmp[..take]);
+                    }
+                }
+            }
+        });
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
+        let mut chunk = [0u8; 4096];
+        let mut timed_out = false;
+        let mut cancelled = false;
+
+        loop {
+            let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if rem.is_zero() {
+                timed_out = true;
+                break;
+            }
+            tokio::select! {
+                _ = &mut *cancel_rx => {
+                    cancelled = true;
+                    break;
+                }
+                read_res = tokio::time::timeout(rem, child_stdout.read(&mut chunk)) => {
+                    match read_res {
+                        Ok(Ok(0)) => break,
+                        Ok(Ok(n)) => {
+                            if stdout_buf.len() < MAX_OUTPUT_BYTES {
+                                let take = (MAX_OUTPUT_BYTES - stdout_buf.len()).min(n);
+                                stdout_buf.extend_from_slice(&chunk[..take]);
+                                if take < n {
+                                    stdout_truncated = true;
+                                }
+                            } else {
+                                stdout_truncated = true;
+                            }
+                            let decoded_chunk = decode_process_bytes(&chunk[..n]);
+                            if let Some(last_meaningful) = decoded_chunk
+                                .split(['\r', '\n'])
+                                .map(str::trim)
+                                .rfind(|s| !s.is_empty() && s.len() > 2)
+                            {
+                                let pct = extract_progress_pct(last_meaningful);
+                                let mut active = self.active_runs.write().await;
+                                if let Some(slot) = active.get_mut(task_id) {
+                                    slot.progress.latest_line = last_meaningful.chars().take(160).collect();
+                                    if pct.is_some() {
+                                        slot.progress.progress_pct = pct;
+                                    }
+                                }
+                            }
+                        }
+                        Ok(Err(_)) => break,
+                        Err(_) => {
+                            timed_out = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        if cancelled {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Err("用户已手动中止当前 Multiwfn 计算任务。".to_string());
+        }
+        if timed_out {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Err(format!("Multiwfn 计算超时（超过 {timeout_secs} 秒），可减小网格精度或点击取消重跑。"));
+        }
+
+        let status = tokio::time::timeout(Duration::from_secs(15), child.wait())
+            .await
+            .map_err(|_| "等待 Multiwfn 退出超时".to_string())?
+            .map_err(|e| format!("等待 Multiwfn 进程失败: {e}"))?;
+        let _ = tokio::time::timeout(Duration::from_secs(3), stderr_task).await;
+
+        let mut stdout = decode_process_bytes(&stdout_buf);
+        if stdout_truncated {
+            stdout.push_str("\n\n...[WaveCraft: 标准输出超过 4 MB 安全上限，已自动截断]...");
+        }
+        let stderr = decode_process_bytes(&stderr_arc.lock().await);
+        Ok((stdout, stderr, status.code().unwrap_or(-1), status.success()))
+    }
+
     async fn finish_task_ok(&self, task_id: &str, duration_ms: u128, files: Vec<String>) {
         let mut list = self.tasks.write().await;
         if let Some(t) = list.iter_mut().find(|x| x.id == task_id) {
@@ -606,6 +1428,701 @@ impl MultiwfnEngine {
             t.error = Some(err.to_string());
         }
     }
+    /// Prompt-Aware interactive state-machine runner for Multiwfn menus that may vary across
+    /// Multiwfn 3.8(dev) release dates (e.g. Menu 20 optional `which kind of sign(lambda2)rho?`).
+    /// Reads stdout incrementally and only sends each command when its expected prompt appears,
+    /// cleanly skipping `optional: true` steps if the next step's prompt appears first.
+    pub async fn run_multiwfn_interactive(
+        &self,
+        input_file: &str,
+        steps: &[PromptStep],
+        task_name: &str,
+        total_timeout_secs: u64,
+    ) -> Result<CalculationResult, String> {
+        use tokio::io::AsyncReadExt;
+
+        let clean_input = strip_matching_quotes(input_file);
+        let clean_input = clean_input.strip_prefix(r"\\?\").unwrap_or(clean_input);
+        let cfg = self.config.read().await.clone();
+        let mwfn_path = cfg
+            .multiwfn_path
+            .as_deref()
+            .filter(|p| Path::new(p).exists())
+            .ok_or_else(|| {
+                "未找到 Multiwfn.exe，请在系统设置中配置正确路径或设置 Multiwfnpath 环境变量"
+                    .to_string()
+            })?;
+
+        let task_id = Uuid::new_v4().simple().to_string()[..8].to_string();
+        let run_dir = PathBuf::from(&cfg.work_dir_root).join(format!("run_{task_id}"));
+        fs::create_dir_all(&run_dir).map_err(|e| format!("无法创建任务工作目录: {e}"))?;
+
+        let mut ini_content = String::new();
+        if let Some(mwfn_dir) = Path::new(mwfn_path).parent() {
+            let orig_ini = mwfn_dir.join("settings.ini");
+            if orig_ini.is_file() {
+                if let Ok(orig) = fs::read_to_string(&orig_ini) {
+                    ini_content = orig;
+                }
+            }
+        }
+        if !ini_content.is_empty() {
+            ini_content.push('\n');
+        }
+        ini_content.push_str(&format!(
+            "isilent= 1\nnthreads= {}\niloadasxyz= 0\n",
+            cfg.default_threads.clamp(1, 32)
+        ));
+        let _ = fs::write(run_dir.join("settings.ini"), ini_content);
+
+        let started = Instant::now();
+        let mut cmd = Command::new(mwfn_path);
+        cmd.arg(clean_input)
+            .current_dir(&run_dir)
+            .kill_on_drop(true)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .env("KMP_STACKSIZE", "200000000")
+            .env("OMP_NUM_THREADS", cfg.default_threads.clamp(1, 32).to_string());
+
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("启动 Multiwfn 交互进程失败: {e}"))?;
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "无法接管 Multiwfn stdin".to_string())?;
+        let mut stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "无法接管 Multiwfn stdout".to_string())?;
+
+        let mut all_bytes: Vec<u8> = Vec::with_capacity(16384);
+        let mut scan_offset: usize = 0;
+        let mut step_idx: usize = 0;
+        let mut buf = [0u8; 4096];
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(total_timeout_secs.max(15));
+
+        while step_idx < steps.len() {
+            let step = &steps[step_idx];
+            let step_deadline = std::cmp::min(
+                deadline,
+                tokio::time::Instant::now() + Duration::from_secs(step.timeout_secs.max(5)),
+            );
+
+            let matched_idx: Option<usize> = loop {
+                let tail = decode_process_bytes(&all_bytes[scan_offset..]);
+                let tail_lower = tail.to_ascii_lowercase();
+
+                if step.expect_any.is_empty()
+                    || step
+                        .expect_any
+                        .iter()
+                        .any(|pat| tail_lower.contains(&pat.to_ascii_lowercase()))
+                {
+                    break Some(step_idx);
+                }
+
+                // If current step is optional, check whether a subsequent step's prompt already arrived!
+                if step.optional {
+                    let mut skipped_to = None;
+                    for (next_i, next_step) in steps.iter().enumerate().skip(step_idx + 1) {
+                        if next_step
+                            .expect_any
+                            .iter()
+                            .any(|pat| tail_lower.contains(&pat.to_ascii_lowercase()))
+                        {
+                            skipped_to = Some(next_i);
+                            break;
+                        }
+                        if !next_step.optional {
+                            break;
+                        }
+                    }
+                    if let Some(target_i) = skipped_to {
+                        break Some(target_i);
+                    }
+                }
+
+                let now = tokio::time::Instant::now();
+                if now >= step_deadline {
+                    break None;
+                }
+                match tokio::time::timeout(step_deadline - now, stdout.read(&mut buf)).await {
+                    Ok(Ok(0)) => break None, // EOF
+                    Ok(Ok(n)) => all_bytes.extend_from_slice(&buf[..n]),
+                    Ok(Err(_)) | Err(_) => break None,
+                }
+            };
+
+            match matched_idx {
+                Some(idx) => {
+                    let line = format!("{}\n", steps[idx].send);
+                    stdin
+                        .write_all(line.as_bytes())
+                        .await
+                        .map_err(|e| format!("向 Multiwfn 交互写入指令失败: {e}"))?;
+                    let _ = stdin.flush().await;
+                    scan_offset = all_bytes.len();
+                    step_idx = idx + 1;
+                }
+                None => {
+                    if step.optional {
+                        step_idx += 1;
+                        continue;
+                    }
+                    let _ = child.kill().await;
+                    let recent_txt = decode_process_bytes(&all_bytes[all_bytes.len().saturating_sub(600)..]);
+                    return Err(format!(
+                        "Multiwfn 交互状态机在步骤 #{} ({task_name}) 未匹配到预期提示 {:?}（可能是新版 Multiwfn 菜单变更）。最后输出: {}",
+                        step_idx + 1,
+                        step.expect_any,
+                        recent_txt.trim()
+                    ));
+                }
+            }
+        }
+
+        // Send graceful exit and drain remaining stdout
+        let _ = stdin.write_all(b"q\n").await;
+        let _ = stdin.shutdown().await;
+        drop(stdin);
+
+        let drain_rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let _ = tokio::time::timeout(drain_rem.max(Duration::from_secs(5)), async {
+            while let Ok(n) = stdout.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+                all_bytes.extend_from_slice(&buf[..n]);
+            }
+        })
+        .await;
+
+        let exit_status = tokio::time::timeout(Duration::from_secs(10), child.wait())
+            .await
+            .ok()
+            .and_then(|r| r.ok());
+        let _ = exit_status;
+        let stdout_text = decode_process_bytes(&all_bytes);
+
+        let mut generated_files = Vec::new();
+        if let Ok(entries) = fs::read_dir(&run_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file() {
+                    let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                    if name != "settings.ini" {
+                        generated_files.push(p.to_string_lossy().to_string());
+                    }
+                }
+            }
+        }
+
+        Ok(CalculationResult {
+            task_id,
+            run_dir: run_dir.to_string_lossy().to_string(),
+            stdout: stdout_text,
+            stderr: String::new(),
+            duration_ms: started.elapsed().as_millis(),
+            generated_files,
+            cube_id: None,
+            cube_path: None,
+            color_cube_id: None,
+            color_cube_path: None,
+        })
+    }
+
+    /// Built-in Multiwfn Contract Self-Test (Contract Smoke):
+    /// Verifies that the installed Multiwfn binary still matches WaveCraft's menu sequences & parsers
+    /// across 8 core scientific modules in ~10-20s.
+    pub async fn run_contract_self_test(&self, custom_sample: Option<&str>) -> SelfTestReport {
+        use crate::parser::{
+            build_dos_curve, parse_aromaticity, parse_bond_orders, parse_charges,
+            parse_critical_points, parse_mpp_planarity, parse_nci_points_packed,
+        };
+
+        let t_total = Instant::now();
+        let version_info = self.probe_multiwfn_version().await;
+        let cfg = self.config.read().await.clone();
+
+        // Pick built-in benzene.fch or CH3Cl.fchk unless custom sample provided
+        let sample_path = if let Some(s) = custom_sample.filter(|x| Path::new(x).is_file()) {
+            s.to_string()
+        } else if let Some(ref ex) = cfg.examples_dir {
+            let ex_p = Path::new(ex);
+            let candidates = [ex_p.join("benzene.fch"), ex_p.join("CH3Cl.fchk")];
+            candidates
+                .into_iter()
+                .find(|p| p.is_file())
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+
+        let mut checks: Vec<SelfTestCheck> = Vec::new();
+        if sample_path.is_empty() {
+            checks.push(SelfTestCheck {
+                id: "sample_discovery".to_string(),
+                name: "内置示例波函数探测".to_string(),
+                passed: false,
+                duration_ms: 0,
+                detail: "未找到 benzene.fch 或 CH3Cl.fchk，请在设置中配置 Multiwfn examples 目录或指定测试文件".to_string(),
+            });
+            return SelfTestReport {
+                ok: false,
+                multiwfn_version: version_info,
+                sample_file: sample_path,
+                passed: 0,
+                total: 1,
+                duration_ms: t_total.elapsed().as_millis() as u64,
+                checks,
+            };
+        }
+
+        // 1. Inspect wavefunction
+        let t0 = Instant::now();
+        let mut insp_orbitals = Vec::new();
+        match self.inspect_molecule(&sample_path).await {
+            Ok(insp) => {
+                let ok = !insp.atoms.is_empty() && !insp.orbitals.is_empty();
+                let atom_count = insp.atoms.len();
+                let orb_count = insp.orbitals.len();
+                insp_orbitals = insp.orbitals;
+                checks.push(SelfTestCheck {
+                    id: "inspect".to_string(),
+                    name: "波函数加载与前线轨道解析".to_string(),
+                    passed: ok,
+                    duration_ms: t0.elapsed().as_millis() as u64,
+                    detail: format!("atoms={atom_count} orbitals={orb_count}"),
+                });
+            }
+            Err(e) => checks.push(SelfTestCheck {
+                id: "inspect".to_string(),
+                name: "波函数加载与前线轨道解析".to_string(),
+                passed: false,
+                duration_ms: t0.elapsed().as_millis() as u64,
+                detail: e,
+            }),
+        }
+
+        // 2. Menu 7: Hirshfeld charges
+        let t0 = Instant::now();
+        if let Ok(cmds) = CommandGenerator::charge_commands("Hirshfeld") {
+            match self.run_multiwfn(&sample_path, &cmds, "自检: Hirshfeld 电荷", 60).await {
+                Ok(res) => {
+                    let chg = parse_charges(&res.stdout);
+                    checks.push(SelfTestCheck {
+                        id: "charges_hirshfeld".to_string(),
+                        name: "Menu 7 · Hirshfeld 原子电荷".to_string(),
+                        passed: !chg.is_empty(),
+                        duration_ms: t0.elapsed().as_millis() as u64,
+                        detail: format!("parsed_atoms={}", chg.len()),
+                    });
+                }
+                Err(e) => checks.push(SelfTestCheck {
+                    id: "charges_hirshfeld".to_string(),
+                    name: "Menu 7 · Hirshfeld 原子电荷".to_string(),
+                    passed: false,
+                    duration_ms: t0.elapsed().as_millis() as u64,
+                    detail: e,
+                }),
+            }
+        }
+
+        // 3. Menu 9: Mayer bond orders
+        let t0 = Instant::now();
+        if let Ok(cmds) = CommandGenerator::bond_order_commands("Mayer") {
+            match self.run_multiwfn(&sample_path, &cmds, "自检: Mayer 键级", 60).await {
+                Ok(res) => {
+                    let bos = parse_bond_orders(&res.stdout);
+                    checks.push(SelfTestCheck {
+                        id: "bonds_mayer".to_string(),
+                        name: "Menu 9 · Mayer 键级".to_string(),
+                        passed: !bos.is_empty(),
+                        duration_ms: t0.elapsed().as_millis() as u64,
+                        detail: format!("parsed_bonds={}", bos.len()),
+                    });
+                }
+                Err(e) => checks.push(SelfTestCheck {
+                    id: "bonds_mayer".to_string(),
+                    name: "Menu 9 · Mayer 键级".to_string(),
+                    passed: false,
+                    duration_ms: t0.elapsed().as_millis() as u64,
+                    detail: e,
+                }),
+            }
+        }
+
+        // 4. Menu 5: Orbital Cube + Marching Cubes
+        let t0 = Instant::now();
+        let orb_cmds = CommandGenerator::orbital_cube_commands(1, "Coarse");
+        match self.run_multiwfn(&sample_path, &orb_cmds, "自检: MO Cube", 60).await {
+            Ok(res) => {
+                let mut tris = 0usize;
+                if let Some(ref cid) = res.cube_id {
+                    if let Some(cube) = self.get_cached_cube(cid).await {
+                        let iso = cube.extract_dual_isosurface(0.05);
+                        tris = iso.positive.triangle_count
+                            + iso.negative.as_ref().map(|m| m.triangle_count).unwrap_or(0);
+                    }
+                }
+                checks.push(SelfTestCheck {
+                    id: "cube_mo".to_string(),
+                    name: "Menu 5 · MO Cube 导出与 Marching Cubes".to_string(),
+                    passed: res.cube_id.is_some() && tris > 0,
+                    duration_ms: t0.elapsed().as_millis() as u64,
+                    detail: format!("cube_id={:?} triangles={tris}", res.cube_id),
+                });
+            }
+            Err(e) => checks.push(SelfTestCheck {
+                id: "cube_mo".to_string(),
+                name: "Menu 5 · MO Cube 导出与 Marching Cubes".to_string(),
+                passed: false,
+                duration_ms: t0.elapsed().as_millis() as u64,
+                detail: e,
+            }),
+        }
+
+        // 5. Menu 2: QTAIM topology CPprop.txt
+        let t0 = Instant::now();
+        let aim_cmds = CommandGenerator::aim_topology_commands();
+        match self.run_multiwfn(&sample_path, &aim_cmds, "自检: QTAIM 临界点", 60).await {
+            Ok(res) => {
+                let mut cps_opt = None;
+                let mut cpprop_opt = None;
+                for gf in &res.generated_files {
+                    let lower = gf.to_ascii_lowercase();
+                    if lower.ends_with("cps.txt") {
+                        cps_opt = fs::read_to_string(gf).ok();
+                    } else if lower.ends_with("cpprop.txt") {
+                        cpprop_opt = fs::read_to_string(gf).ok();
+                    }
+                }
+                let cps =
+                    parse_critical_points(&res.stdout, cps_opt.as_deref(), cpprop_opt.as_deref());
+                let has_rho = cps.iter().any(|c| c.rho.is_some());
+                checks.push(SelfTestCheck {
+                    id: "qtaim_aim".to_string(),
+                    name: "Menu 2 · QTAIM 临界点与 CPprop.txt".to_string(),
+                    passed: !cps.is_empty() && has_rho,
+                    duration_ms: t0.elapsed().as_millis() as u64,
+                    detail: format!("critical_points={} has_rho={has_rho}", cps.len()),
+                });
+            }
+            Err(e) => checks.push(SelfTestCheck {
+                id: "qtaim_aim".to_string(),
+                name: "Menu 2 · QTAIM 临界点与 CPprop.txt".to_string(),
+                passed: false,
+                duration_ms: t0.elapsed().as_millis() as u64,
+                detail: e,
+            }),
+        }
+
+        // 6. Menu 200/21: MPP Planarity
+        let t0 = Instant::now();
+        let mpp_cmds = CommandGenerator::mpp_planarity_commands(true);
+        match self.run_multiwfn(&sample_path, &mpp_cmds, "自检: MPP 平面性", 60).await {
+            Ok(res) => {
+                let mpp = parse_mpp_planarity(&res.stdout);
+                checks.push(SelfTestCheck {
+                    id: "planarity_mpp".to_string(),
+                    name: "Menu 200/21 · MPP/SDP 平面性".to_string(),
+                    passed: mpp.mpp_angstrom.is_some(),
+                    duration_ms: t0.elapsed().as_millis() as u64,
+                    detail: format!("mpp={:?} sdp={:?}", mpp.mpp_angstrom, mpp.sdp_angstrom),
+                });
+            }
+            Err(e) => checks.push(SelfTestCheck {
+                id: "planarity_mpp".to_string(),
+                name: "Menu 200/21 · MPP/SDP 平面性".to_string(),
+                passed: false,
+                duration_ms: t0.elapsed().as_millis() as u64,
+                detail: e,
+            }),
+        }
+
+        // 7. TDOS curve built from inspected orbitals
+        let t0 = Instant::now();
+        let dos = build_dos_curve(&insp_orbitals, 0.6, "Gaussian", 200);
+        checks.push(SelfTestCheck {
+            id: "tdos".to_string(),
+            name: "TDOS 态密度曲线构建".to_string(),
+            passed: !dos.points.is_empty(),
+            duration_ms: t0.elapsed().as_millis() as u64,
+            detail: format!("points={} gap_ev={:?}", dos.points.len(), dos.gap_ev),
+        });
+
+        // 8. Menu 20 (Prompt-Aware Interactive): NCI / RDG scatter
+        let t0 = Instant::now();
+        let nci_steps = vec![
+            PromptStep {
+                expect_any: vec!["main function menu".into(), "please select".into()],
+                send: "20".into(),
+                optional: false,
+                timeout_secs: 15,
+            },
+            PromptStep {
+                expect_any: vec!["visual study of weak interaction".into(), "nci".into()],
+                send: "1".into(),
+                optional: false,
+                timeout_secs: 15,
+            },
+            PromptStep {
+                expect_any: vec!["grid".into(), "spacing".into(), "quality".into()],
+                send: "1".into(),
+                optional: false,
+                timeout_secs: 15,
+            },
+            PromptStep {
+                expect_any: vec!["output".into(), "scatter".into(), "0 return".into()],
+                send: "2".into(),
+                optional: false,
+                timeout_secs: 45,
+            },
+            PromptStep {
+                expect_any: vec!["0 return".into(), "output".into()],
+                send: "0".into(),
+                optional: true,
+                timeout_secs: 15,
+            },
+        ];
+        match self
+            .run_multiwfn_interactive(&sample_path, &nci_steps, "自检: Menu 20 交互式 NCI", 90)
+            .await
+        {
+            Ok(res) => {
+                let out_txt = Path::new(&res.run_dir).join("output.txt");
+                let packed_cnt = if out_txt.is_file() {
+                    fs::read_to_string(&out_txt)
+                        .map(|t| parse_nci_points_packed(&t, 1000, 10000).packed_xy.len() / 2)
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
+                checks.push(SelfTestCheck {
+                    id: "weak_nci_interactive".to_string(),
+                    name: "Menu 20 · Prompt-Aware 交互式 NCI/RDG".to_string(),
+                    passed: packed_cnt > 100,
+                    duration_ms: t0.elapsed().as_millis() as u64,
+                    detail: format!("packed_points={packed_cnt}"),
+                });
+            }
+            Err(e) => checks.push(SelfTestCheck {
+                id: "weak_nci_interactive".to_string(),
+                name: "Menu 20 · Prompt-Aware 交互式 NCI/RDG".to_string(),
+                passed: false,
+                duration_ms: t0.elapsed().as_millis() as u64,
+                detail: e,
+            }),
+        }
+
+        // Optional 9. Aromaticity HOMA (if benzene.fch)
+        if sample_path.to_ascii_lowercase().contains("benzene") {
+            let t0 = Instant::now();
+            if let Ok(cmds) = CommandGenerator::aromaticity_commands("HOMA", "1,2,3,4,5,6") {
+                match self.run_multiwfn(&sample_path, &cmds, "自检: 苯环 HOMA", 60).await {
+                    Ok(res) => {
+                        let arom = parse_aromaticity(&res.stdout);
+                        let ok = arom.homa.is_some_and(|v| (v - 0.987).abs() < 0.05);
+                        checks.push(SelfTestCheck {
+                            id: "aromaticity_homa".to_string(),
+                            name: "Menu 25 · 芳香性 HOMA (苯环)".to_string(),
+                            passed: ok,
+                            duration_ms: t0.elapsed().as_millis() as u64,
+                            detail: format!("homa={:?}", arom.homa),
+                        });
+                    }
+                    Err(e) => checks.push(SelfTestCheck {
+                        id: "aromaticity_homa".to_string(),
+                        name: "Menu 25 · 芳香性 HOMA (苯环)".to_string(),
+                        passed: false,
+                        duration_ms: t0.elapsed().as_millis() as u64,
+                        detail: e,
+                    }),
+                }
+            }
+        }
+
+        let passed = checks.iter().filter(|c| c.passed).count();
+        let total = checks.len();
+        SelfTestReport {
+            ok: passed == total && total > 0,
+            multiwfn_version: version_info,
+            sample_file: sample_path,
+            passed,
+            total,
+            duration_ms: t_total.elapsed().as_millis() as u64,
+            checks,
+        }
+    }
+}
+
+/// Parse Multiwfn's startup banner (`Version 3.8, update date: 2026-Jan-7` or `release date: ...`).
+pub fn parse_multiwfn_banner(output: &str) -> MultiwfnVersionInfo {
+    for line in output.lines() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("version ") {
+            let after_ver = trimmed[8..].trim();
+            let mut parts = after_ver.splitn(2, ',');
+            let version = parts
+                .next()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let release_date = parts.next().and_then(|rest| {
+                let r_lower = rest.to_ascii_lowercase();
+                for marker in ["update date:", "release date:", "date:"] {
+                    if let Some(idx) = r_lower.find(marker) {
+                        let d = rest[idx + marker.len()..].trim();
+                        if !d.is_empty() {
+                            return Some(d.to_string());
+                        }
+                    }
+                }
+                None
+            });
+            return MultiwfnVersionInfo {
+                version,
+                release_date,
+                banner_line: Some(trimmed.to_string()),
+            };
+        }
+    }
+    MultiwfnVersionInfo::default()
+}
+
+async fn probe_multiwfn_banner_exe(mwfn_exe: &Path) -> MultiwfnVersionInfo {
+    let mut cmd = Command::new(mwfn_exe);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(dir) = mwfn_exe.parent() {
+        cmd.current_dir(dir);
+    }
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let Ok(child) = cmd.spawn() else {
+        return MultiwfnVersionInfo::default();
+    };
+    let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(5), child.wait_with_output()).await
+    else {
+        return MultiwfnVersionInfo::default();
+    };
+    let text = decode_process_bytes(&out.stdout);
+    parse_multiwfn_banner(&text)
+}
+
+/// Discover locally installed Gaussian `formchk` executables across Multiwfn's `settings.ini`,
+/// `GAUSS_EXEDIR`, `PATH`, and standard OS roots (zero hardcoded personal paths).
+pub(crate) fn discover_gaussian_formchk_candidates(multiwfn_path: Option<&str>) -> Vec<PathBuf> {
+    let exe_name = if cfg!(windows) { "formchk.exe" } else { "formchk" };
+    let mut found: Vec<PathBuf> = Vec::new();
+    let mut seen: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+
+    let mut push_if_file = |cand: PathBuf| {
+        if cand.is_file() {
+            let key = fs::canonicalize(&cand).unwrap_or_else(|_| cand.clone());
+            if seen.insert(key) {
+                found.push(cand);
+            }
+        }
+    };
+
+    // 1. Multiwfn settings.ini `formchkpath=`
+    if let Some(mwfn) = multiwfn_path {
+        if let Some(ini) = Path::new(mwfn).parent().map(|d| d.join("settings.ini")) {
+            if let Ok(content) = fs::read_to_string(ini) {
+                for line in content.lines() {
+                    let trimmed = line.trim();
+                    let lower = trimmed.to_ascii_lowercase();
+                    if let Some(rest) = lower.strip_prefix("formchkpath=") {
+                        let raw_val = &trimmed[trimmed.len() - rest.len()..];
+                        let val = raw_val
+                            .split("//")
+                            .next()
+                            .unwrap_or("")
+                            .trim()
+                            .trim_matches('"')
+                            .trim_matches('\'');
+                        if !val.is_empty() {
+                            push_if_file(PathBuf::from(val));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. GAUSS_EXEDIR / G16ROOT env vars
+    for env_key in ["GAUSS_EXEDIR", "G16ROOT", "G09ROOT"] {
+        if let Some(val) = std::env::var_os(env_key) {
+            for dir in std::env::split_paths(&val) {
+                push_if_file(dir.join(exe_name));
+                push_if_file(dir.join("g16").join(exe_name));
+            }
+        }
+    }
+
+    // 3. PATH
+    if let Some(path_os) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_os) {
+            push_if_file(dir.join(exe_name));
+        }
+    }
+
+    found
+}
+
+/// Convert a Gaussian `.chk` binary checkpoint file into an ASCII-safe `.fchk` inside an isolated workspace dir.
+async fn convert_gaussian_chk_to_fchk(
+    chk_path: &Path,
+    work_dir_root: &str,
+    multiwfn_path: Option<&str>,
+) -> Result<PathBuf, String> {
+    let candidates = discover_gaussian_formchk_candidates(multiwfn_path);
+    if candidates.is_empty() {
+        return Err("本机未探测到 formchk 可执行文件".to_string());
+    }
+
+    let conv_dir = PathBuf::from(work_dir_root)
+        .join("gaussian_converted")
+        .join(format!("chk_{}", &Uuid::new_v4().simple().to_string()[..8]));
+    fs::create_dir_all(&conv_dir).map_err(|e| format!("创建 formchk 转换目录失败: {e}"))?;
+    let staged_chk = conv_dir.join("wavecraft_g16.chk");
+    let out_fchk = conv_dir.join("wavecraft_g16.fchk");
+    fs::copy(chk_path, &staged_chk).map_err(|e| format!("复制 .chk 到临时目录失败: {e}"))?;
+
+    let mut errors = Vec::new();
+    for fchk_bin in &candidates {
+        let _ = fs::remove_file(&out_fchk);
+        match run_orca_cli(fchk_bin, &["wavecraft_g16.chk", "wavecraft_g16.fchk"], &conv_dir, 60).await {
+            Ok(_) if out_fchk.is_file() && fs::metadata(&out_fchk).map(|m| m.len()).unwrap_or(0) > 64 => {
+                let _ = fs::remove_file(&staged_chk);
+                return Ok(out_fchk);
+            }
+            Ok(out) => errors.push(format!(
+                "{} 未生成有效 .fchk ({})",
+                fchk_bin.display(),
+                out.lines().last().unwrap_or("").trim()
+            )),
+            Err(e) => errors.push(e),
+        }
+    }
+    let _ = fs::remove_dir_all(&conv_dir);
+    Err(errors.join(" ; "))
 }
 
 fn decode_process_bytes(bytes: &[u8]) -> String {
@@ -842,6 +2359,7 @@ async fn run_orca_cli(bin: &Path, args: &[&str], cwd: &Path, timeout_secs: u64) 
     let mut cmd = Command::new(bin);
     cmd.args(args)
         .current_dir(cwd)
+        .kill_on_drop(true)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -995,9 +2513,205 @@ async fn convert_orca_json_to_molden(
     Err(errors.join(" ; "))
 }
 
+/// Safely rewrite Multiwfn's `settings.ini` for headless CLI execution and virtual-memory protection.
+///
+/// - Forces `isilent= 1` so Dislin GUI popups never block.
+/// - Applies `nthreads` (capped to `<= 4` in `low_mem_mode`).
+/// - Caps `ompstacksize` to `100_000_000` (100 MB/thread) normally or `64_000_000` (64 MB/thread)
+///   in `low_mem_mode` so 8+ threads never reserve multi-GB virtual stack upfront.
+/// - In `low_mem_mode` (triggered automatically after `forrtl: severe (41)`), forces `iESPcode= 1`
+///   (Multiwfn internal non-LIBRETA ESP code) to eliminate LIBRETA multi-GB GTF-pair allocation.
+pub fn patch_settings_ini_text(ini_text: &str, threads: usize, low_mem_mode: bool) -> String {
+    let eff_threads = if low_mem_mode {
+        threads.clamp(1, 4)
+    } else {
+        threads.clamp(1, 32)
+    };
+    let max_stack: u64 = if low_mem_mode { 64_000_000 } else { 100_000_000 };
+    let mut saw_silent = false;
+    let mut saw_threads = false;
+    let mut saw_stack = false;
+    let mut saw_iesp = false;
+
+    let mut out_lines: Vec<String> = Vec::new();
+    for line in ini_text.lines() {
+        let trimmed = line.trim_start();
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("isilent=") {
+            saw_silent = true;
+            out_lines.push("  isilent= 1".to_string());
+        } else if lower.starts_with("nthreads=") {
+            saw_threads = true;
+            out_lines.push(format!("  nthreads= {eff_threads}"));
+        } else if lower.starts_with("ompstacksize=") {
+            saw_stack = true;
+            let current_val = trimmed
+                .split_once('=')
+                .and_then(|(_, rhs)| rhs.split("//").next())
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .unwrap_or(400_000_000);
+            let safe_val = current_val.min(max_stack).max(16_000_000);
+            out_lines.push(format!("  ompstacksize= {safe_val}"));
+        } else if lower.starts_with("iespcode=") && low_mem_mode {
+            saw_iesp = true;
+            out_lines.push("  iESPcode= 1".to_string());
+        } else {
+            out_lines.push(line.to_string());
+        }
+    }
+
+    if !saw_silent {
+        out_lines.push("  isilent= 1".to_string());
+    }
+    if !saw_threads {
+        out_lines.push(format!("  nthreads= {eff_threads}"));
+    }
+    if !saw_stack {
+        out_lines.push(format!("  ompstacksize= {max_stack}"));
+    }
+    if low_mem_mode && !saw_iesp {
+        out_lines.push("  iESPcode= 1".to_string());
+    }
+    out_lines.join("\n") + "\n"
+}
+
+/// Dynamically discover Gaussian `cubegen` binary at runtime (via `GAUSS_EXEDIR` or `PATH`, zero hardcoded paths).
+fn discover_cubegen_exe() -> Option<PathBuf> {
+    let exe_name = if cfg!(windows) { "cubegen.exe" } else { "cubegen" };
+    if let Ok(gdir) = std::env::var("GAUSS_EXEDIR") {
+        let p = PathBuf::from(gdir.trim()).join(exe_name);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let p = dir.join(exe_name);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn write_safe_settings_ini(mwfn_path: &str, run_dir: &Path, threads: usize, low_mem_mode: bool) {
+    let orig_text = Path::new(mwfn_path)
+        .parent()
+        .map(|p| p.join("settings.ini"))
+        .filter(|p| p.is_file())
+        .and_then(|p| fs::read_to_string(p).ok())
+        .unwrap_or_default();
+    let mut patched = patch_settings_ini_text(&orig_text, threads, low_mem_mode);
+    // If settings.ini has `cubegenpath= none` and Gaussian cubegen is in GAUSS_EXEDIR/PATH, wire it automatically for 10x+ faster ESP!
+    if patched.to_ascii_lowercase().contains("cubegenpath= none") {
+        if let Some(cg) = discover_cubegen_exe() {
+            let cg_str = cg.to_string_lossy();
+            let mut replaced_lines = Vec::new();
+            for line in patched.lines() {
+                if line.trim_start().to_ascii_lowercase().starts_with("cubegenpath=") {
+                    replaced_lines.push(format!("  cubegenpath= \"{cg_str}\""));
+                } else {
+                    replaced_lines.push(line.to_string());
+                }
+            }
+            patched = replaced_lines.join("\n") + "\n";
+        }
+    }
+    let _ = fs::write(run_dir.join("settings.ini"), patched);
+}
+
+fn scan_workdir_files(dir: &Path, task_name: &str, task_id: &str) -> Vec<GeneratedFileInfo> {
+    let mut files = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return files;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let name = p
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string();
+        if name.is_empty() || name.eq_ignore_ascii_case("settings.ini") {
+            continue;
+        }
+        let extension = p
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        let meta = fs::metadata(&p).ok();
+        let size_bytes = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+        let created_at = meta
+            .and_then(|m| m.modified().ok())
+            .map(|st| chrono::DateTime::<Utc>::from(st).to_rfc3339())
+            .unwrap_or_else(|| Utc::now().to_rfc3339());
+        files.push(GeneratedFileInfo {
+            name,
+            path: p.to_string_lossy().to_string(),
+            extension,
+            size_bytes,
+            task_name: task_name.to_string(),
+            task_id: task_id.to_string(),
+            created_at,
+            molecule_name: String::new(),
+        });
+    }
+    files.sort_by(|a, b| a.name.cmp(&b.name));
+    files
+}
+
+/// Extract numeric percentage (0.0..=100.0) from Multiwfn progress output lines like `Progress: [###...] 45.2 %`.
+pub fn extract_progress_pct(line: &str) -> Option<f32> {
+    let pct_idx = line.rfind('%')?;
+    let prefix = &line[..pct_idx];
+    let num_str: String = prefix
+        .chars()
+        .rev()
+        .skip_while(|c| c.is_whitespace())
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    if num_str.is_empty() {
+        return None;
+    }
+    let val = num_str.parse::<f32>().ok()?;
+    if (0.0..=100.0).contains(&val) {
+        Some(val)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_patch_settings_ini_low_mem_and_progress_parser() {
+        let sample = "  isilent= 0 // silent\n  nthreads= 8 // parallel\n  ompstacksize= 400000000 // stack\n  iESPcode= 2 // Libreta\n";
+        let normal = patch_settings_ini_text(sample, 8, false);
+        assert!(normal.contains("isilent= 1"));
+        assert!(normal.contains("nthreads= 8"));
+        assert!(normal.contains("ompstacksize= 100000000"));
+        assert!(normal.contains("iESPcode= 2"));
+
+        let low_mem = patch_settings_ini_text(sample, 8, true);
+        assert!(low_mem.contains("isilent= 1"));
+        assert!(low_mem.contains("nthreads= 4"));
+        assert!(low_mem.contains("ompstacksize= 64000000"));
+        assert!(low_mem.contains("iESPcode= 1"));
+
+        assert_eq!(extract_progress_pct("Progress: [#####-----]   48.5 %"), Some(48.5));
+        assert_eq!(extract_progress_pct("Completed 100%"), Some(100.0));
+        assert_eq!(extract_progress_pct("Normal text without percent"), None);
+    }
 
     #[tokio::test]
     async fn test_real_multiwfn_ch3cl_pipeline() {
@@ -1289,6 +3003,14 @@ mod tests {
         fs::write(&plain_json_f, r#"{"hello":"world"}"#).unwrap();
         assert!(looks_like_orca_json(&orca_json_f));
         assert!(!looks_like_orca_json(&plain_json_f));
+
+        let b1 = parse_multiwfn_banner(" Multiwfn -- A Multifunctional Wavefunction Analyzer\n Version 3.8, update date: 2026-Jan-7\n");
+        assert_eq!(b1.version.as_deref(), Some("3.8"));
+        assert_eq!(b1.release_date.as_deref(), Some("2026-Jan-7"));
+
+        let b2 = parse_multiwfn_banner(" Version 3.8(dev), release date: 2024-Oct-15\n");
+        assert_eq!(b2.version.as_deref(), Some("3.8(dev)"));
+        assert_eq!(b2.release_date.as_deref(), Some("2024-Oct-15"));
 
         let _ = fs::remove_dir_all(&tmp);
     }

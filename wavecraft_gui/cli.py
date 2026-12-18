@@ -32,6 +32,11 @@ def main() -> int:
     )
     parser.add_argument("--port", type=int, default=18420, help="HTTP server port (default: 18420)")
     parser.add_argument("--no-open", action="store_true", help="Do not auto-open desktop window")
+    parser.add_argument(
+        "--self-test",
+        action="store_true",
+        help="Run built-in Multiwfn compatibility contract self-test and exit",
+    )
     parser.add_argument("--version", action="store_true", help="Print version and exit")
     args = parser.parse_args()
 
@@ -45,9 +50,13 @@ def main() -> int:
 
     if binary is None:
         if shutil.which("cargo") and (Path.cwd() / "Cargo.toml").exists():
-            cmd = ["cargo", "run", "--release", "--bin", "wavecraft-app", "--", "--port", str(args.port)]
-            if args.no_open:
-                cmd.append("--no-open")
+            cmd = ["cargo", "run", "--release", "--bin", "wavecraft-app", "--"]
+            if args.self_test:
+                cmd.append("--self-test")
+            else:
+                cmd.extend(["--port", str(args.port)])
+                if args.no_open:
+                    cmd.append("--no-open")
             return subprocess.call(cmd)
         print(
             "Error: wavecraft-app binary not found. On Linux/macOS, clone https://github.com/yangdw2024/WaveCraft "
@@ -58,9 +67,13 @@ def main() -> int:
 
     # wavecraft-app automatically resolves `exe.parent()/dist` for bundled frontend assets,
     # so we keep the user's working directory and never pollute `site-packages`.
-    cmd = [str(binary), "--port", str(args.port)]
-    if args.no_open:
-        cmd.append("--no-open")
+    cmd = [str(binary)]
+    if args.self_test:
+        cmd.append("--self-test")
+    else:
+        cmd.extend(["--port", str(args.port)])
+        if args.no_open:
+            cmd.append("--no-open")
 
     try:
         return subprocess.call(cmd)

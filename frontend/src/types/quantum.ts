@@ -418,3 +418,91 @@ export interface BatchWorkflowRow {
   sdp_angstrom?: number | null;
   esp?: EspSurfaceResult | null;
 }
+
+export interface ActiveTaskProgress {
+  task_id: string;
+  name: string;
+  input_file: string;
+  started_at: string;
+  elapsed_ms: number;
+  latest_line: string;
+  progress_pct?: number | null;
+  low_mem_retry: boolean;
+}
+
+export interface GeneratedFileInfo {
+  name: string;
+  path: string;
+  extension: string;
+  size_bytes: number;
+  task_name: string;
+  task_id: string;
+  created_at?: string;
+  molecule_name?: string;
+}
+
+export interface ArchiveBackupEntry {
+  dest_path: string;
+  backup_path: string;
+}
+
+export interface ArchiveExportRecord {
+  snapshot_id: string;
+  timestamp: string;
+  molecule_name: string;
+  target_dir: string;
+  files_written: string[];
+  overwritten_backups: ArchiveBackupEntry[];
+  rolled_back: boolean;
+  rolled_back_at?: string | null;
+}
+
+export interface InteractivePollResponse {
+  session_id: string;
+  alive: boolean;
+  exit_code?: number | null;
+  chunk: string;
+  next_cursor: number;
+  work_dir: string;
+  input_file: string;
+  command_history: string[];
+  generated_files: GeneratedFileInfo[];
+}
+
+export interface BatchJobSnapshot {
+  timestamp: string;
+  label: string;
+  status: string;
+  done: number;
+  succeeded: number;
+  failed: number;
+  rows: (BatchWorkflowRow & {
+    status?: string;
+    error?: string | null;
+    duration_ms?: number;
+    custom_stdout_tail?: string | null;
+  })[];
+}
+
+export interface BatchJobRecord {
+  job_id: string;
+  status: string;
+  created_at: string;
+  completed_at?: string | null;
+  total: number;
+  done: number;
+  succeeded: number;
+  failed: number;
+  concurrency: number;
+  include_dipole?: boolean;
+  include_mpp?: boolean;
+  include_esp?: boolean;
+  custom_commands?: string[] | null;
+  snapshots?: BatchJobSnapshot[];
+  rows: (BatchWorkflowRow & {
+    status: string;
+    error?: string | null;
+    duration_ms: number;
+    custom_stdout_tail?: string | null;
+  })[];
+}

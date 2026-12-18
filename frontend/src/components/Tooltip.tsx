@@ -106,7 +106,7 @@ export const Tooltip: React.FC<TooltipProps> = ({
             }}
             className="pointer-events-none transition-opacity duration-150 animate-in fade-in zoom-in-95 duration-100 w-max max-w-sm"
           >
-            <div className="bg-slate-900/98 backdrop-blur-xl border border-sky-500/40 rounded-xl px-3 py-2 shadow-[0_12px_40px_rgba(0,0,0,0.85)] text-left text-xs">
+            <div className="bg-[#0e1628] border border-sky-500/50 rounded-xl px-3 py-2 shadow-[0_12px_40px_rgba(0,0,0,0.85)] text-left text-xs">
               {title && (
                 <div className="text-[11px] font-bold text-sky-300 flex items-center justify-between gap-3 mb-1 border-b border-slate-800/80 pb-0.5">
                   <span className="whitespace-nowrap">{title}</span>

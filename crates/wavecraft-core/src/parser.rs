@@ -1658,6 +1658,20 @@ pub fn parse_fuzzy_lidi(output: &str) -> FuzzyResult {
 
 pub fn parse_multipole(output: &str) -> MultipoleResult {
     let mut res = MultipoleResult::default();
+    if let Some(caps) = Regex::new(
+        r"(?i)Dipole moment \(Debye\):\s*([-+\d.Ee]+)\s+([-+\d.Ee]+)\s+([-+\d.Ee]+)",
+    )
+    .unwrap()
+    .captures(output)
+    {
+        if let (Ok(x), Ok(y), Ok(z)) = (
+            caps[1].parse::<f64>(),
+            caps[2].parse::<f64>(),
+            caps[3].parse::<f64>(),
+        ) {
+            res.dipole_xyz_debye = Some([x, y, z]);
+        }
+    }
     if let Some(caps) = Regex::new(r"(?i)Magnitude of dipole moment:\s*[-+\d.]+\s*a\.u\.\s*([-+\d.]+)\s*Debye")
         .unwrap()
         .captures(output)
@@ -1674,6 +1688,46 @@ pub fn parse_multipole(output: &str) -> MultipoleResult {
         .captures(output)
     {
         res.spatial_extent_r2 = caps[1].parse::<f64>().ok();
+    }
+    // Parse Standard Cartesian Quadrupole XX, YY, ZZ
+    let mut in_std_quad = false;
+    let (mut qxx, mut qyy, mut qzz) = (None, None, None);
+    let re_xx = Regex::new(r"(?i)\bXX=\s*([-+\d.Ee]+)").unwrap();
+    let re_yy = Regex::new(r"(?i)\bYY=\s*([-+\d.Ee]+)").unwrap();
+    let re_zz = Regex::new(r"(?i)\bZZ=\s*([-+\d.Ee]+)").unwrap();
+    for line in output.lines() {
+        let t = line.trim();
+        if t.contains("Quadrupole moments (Standard Cartesian form)") {
+            in_std_quad = true;
+            continue;
+        }
+        if in_std_quad {
+            if (t.contains("Traceless") || t.contains("Octopole") || t.is_empty())
+                && qxx.is_some()
+                && qyy.is_some()
+                && qzz.is_some()
+            {
+                break;
+            }
+            if qxx.is_none() {
+                if let Some(c) = re_xx.captures(t) {
+                    qxx = c[1].parse::<f64>().ok();
+                }
+            }
+            if qyy.is_none() {
+                if let Some(c) = re_yy.captures(t) {
+                    qyy = c[1].parse::<f64>().ok();
+                }
+            }
+            if qzz.is_none() {
+                if let Some(c) = re_zz.captures(t) {
+                    qzz = c[1].parse::<f64>().ok();
+                }
+            }
+        }
+    }
+    if let (Some(xx), Some(yy), Some(zz)) = (qxx, qyy, qzz) {
+        res.quadrupole_xx_yy_zz = Some([xx, yy, zz]);
     }
     res
 }
@@ -2422,12 +2476,44 @@ pub fn parse_spectrum_peaks(text: &str, spec_type: &str) -> Vec<SpectrumPeak> {
     let mut peaks = Vec::new();
     let st_upper = spec_type.to_uppercase();
 
-    // 1. Gaussian TDDFT excited states: Excited State   1:   Singlet-A      3.8763 eV  319.85 nm  f=0.3541
+    // 1. Gaussian TDDFT excited states (UV-Vis uses oscillator strength f; ECD uses R(length) / R(velocity))
     let exc_re = Regex::new(
         r"(?i)Excited\s+State\s+(\d+)\s*:.*?([-+\d.Ee]+)\s+eV\s+([-+\d.Ee]+)\s+nm\s+f=([-+\d.Ee]+)",
     )
     .unwrap();
-    if st_upper.contains("UV") || st_upper.contains("ECD") || exc_re.is_match(text) {
+    let is_ecd = st_upper.contains("ECD");
+    if st_upper.contains("UV") || is_ecd || exc_re.is_match(text) {
+        let mut rot_length: std::collections::HashMap<usize, f64> = std::collections::HashMap::new();
+        let mut rot_vel: std::collections::HashMap<usize, f64> = std::collections::HashMap::new();
+        if is_ecd {
+            let mut mode = 0u8; // 1 = velocity, 2 = length
+            for line in text.lines() {
+                let t = line.trim();
+                if t.contains("R(velocity)") {
+                    mode = 1;
+                    continue;
+                } else if t.contains("R(length)") {
+                    mode = 2;
+                    continue;
+                } else if t.starts_with("1/2[") || t.contains("Dip. S.") || t.contains("Excited State") {
+                    mode = 0;
+                    continue;
+                }
+                if mode != 0 {
+                    let cols: Vec<&str> = t.split_whitespace().collect();
+                    if cols.len() == 5 {
+                        if let (Ok(st_idx), Ok(r_val)) = (cols[0].parse::<usize>(), cols[4].parse::<f64>()) {
+                            if mode == 2 {
+                                rot_length.insert(st_idx, r_val);
+                            } else {
+                                rot_vel.insert(st_idx, r_val);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         for caps in exc_re.captures_iter(text) {
             if let (Ok(idx), Ok(ev), Ok(nm), Ok(f)) = (
                 caps[1].parse::<usize>(),
@@ -2435,13 +2521,27 @@ pub fn parse_spectrum_peaks(text: &str, spec_type: &str) -> Vec<SpectrumPeak> {
                 caps[3].parse::<f64>(),
                 caps[4].parse::<f64>(),
             ) {
+                let inten = if is_ecd {
+                    rot_length
+                        .get(&idx)
+                        .copied()
+                        .or_else(|| rot_vel.get(&idx).copied())
+                        .unwrap_or(f)
+                } else {
+                    f
+                };
+                let lbl = if is_ecd {
+                    format!("S{idx} ({nm:.1} nm, R={inten:.2})")
+                } else {
+                    format!("S{idx} ({nm:.1} nm, f={f:.4})")
+                };
                 peaks.push(SpectrumPeak {
                     index: idx,
                     x_value: nm,
                     energy_ev: Some(ev),
                     wavelength_nm: Some(nm),
-                    intensity: f,
-                    label: format!("S{idx} ({nm:.1} nm, f={f:.4})"),
+                    intensity: inten,
+                    label: lbl,
                 });
             }
         }
@@ -2450,11 +2550,12 @@ pub fn parse_spectrum_peaks(text: &str, spec_type: &str) -> Vec<SpectrumPeak> {
         }
     }
 
-    // 2. Gaussian Frequency / IR / Raman blocks
+    // 2. Gaussian Frequency / IR / Raman / VCD blocks
     if st_upper.contains("IR") || st_upper.contains("RAMAN") || st_upper.contains("VCD") {
         let mut freqs = Vec::new();
         let mut ir_ints = Vec::new();
         let mut raman_acts = Vec::new();
+        let mut vcd_rots = Vec::new();
         for line in text.lines() {
             let trimmed = line.trim();
             if let Some(rest) = trimmed.strip_prefix("Frequencies --") {
@@ -2475,10 +2576,22 @@ pub fn parse_spectrum_peaks(text: &str, spec_type: &str) -> Vec<SpectrumPeak> {
                         raman_acts.push(v);
                     }
                 }
+            } else if let Some(rest) = trimmed.strip_prefix("Rot. str.   --") {
+                for tok in rest.split_whitespace() {
+                    if let Ok(v) = tok.parse::<f64>() {
+                        vcd_rots.push(v);
+                    }
+                }
             }
         }
         for (idx, &freq) in freqs.iter().enumerate() {
-            let inten = if st_upper.contains("RAMAN") {
+            let inten = if st_upper.contains("VCD") {
+                vcd_rots
+                    .get(idx)
+                    .copied()
+                    .or_else(|| ir_ints.get(idx).copied())
+                    .unwrap_or(0.0)
+            } else if st_upper.contains("RAMAN") {
                 raman_acts
                     .get(idx)
                     .copied()
@@ -2680,12 +2793,18 @@ pub fn build_spectrum_curve(
         y_values.push(y);
     }
 
-    let (x_label, y_label) = if is_ir_like {
-        ("波数 (cm⁻¹)".to_string(), "相对强度".to_string())
+    let (x_label, y_label) = if st_upper.contains("VCD") {
+        ("Wavenumber (cm⁻¹)".to_string(), "Rotatory Strength R (10⁻⁴⁴ esu² cm²)".to_string())
+    } else if st_upper.contains("RAMAN") {
+        ("Wavenumber (cm⁻¹)".to_string(), "Raman Activity (Å⁴/amu)".to_string())
+    } else if st_upper.contains("IR") {
+        ("Wavenumber (cm⁻¹)".to_string(), "IR Intensity (km/mol)".to_string())
+    } else if st_upper.contains("ECD") {
+        ("Wavelength (nm)".to_string(), "Rotatory Strength R (10⁻⁴⁰ cgs)".to_string())
     } else if st_upper.contains("NMR") {
-        ("化学位移 (ppm)".to_string(), "信号强度".to_string())
+        ("Chemical Shift (ppm)".to_string(), "Intensity".to_string())
     } else {
-        ("波长 (nm)".to_string(), "摩尔吸光系数 / 振子强度".to_string())
+        ("Wavelength (nm)".to_string(), "ε / Intensity".to_string())
     };
 
     SpectrumCurve {

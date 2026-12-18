@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api/client';
 import type {
+  ActiveTaskProgress,
   ExampleFileInfo,
   HealthInfo,
   MenuCategory,
@@ -13,7 +14,7 @@ import type {
 } from './types/quantum';
 import { TopBar } from './components/TopBar';
 import { Sidebar } from './components/Sidebar';
-import { PanelLeftOpen } from 'lucide-react';
+import { Loader2, PanelLeftOpen, Square } from 'lucide-react';
 import { CommandPalette } from './components/CommandPalette';
 import { FileHubWorkspace } from './workspaces/FileHubWorkspace';
 import { StructureOrbitalWorkspace } from './workspaces/StructureOrbitalWorkspace';
@@ -61,8 +62,28 @@ export function App() {
   const [globalError, setGlobalError] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [liveTasks, setLiveTasks] = useState<ActiveTaskProgress[]>([]);
   const [selectedMenuTemplate, setSelectedMenuTemplate] =
     useState<MenuFunctionTemplate | null>(null);
+
+  // Poll live running Multiwfn calculations so users always see elapsed time, stdout progress, and Cancel button!
+  useEffect(() => {
+    let active = true;
+    const poll = async () => {
+      try {
+        const res = await api.getLiveTasks();
+        if (active) setLiveTasks(res.active || []);
+      } catch {
+        // ignore transient network errors
+      }
+    };
+    poll();
+    const timer = window.setInterval(poll, 900);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
 
   const refreshTasks = useCallback(async () => {
     try {
@@ -198,7 +219,7 @@ export function App() {
         {sidebarCollapsed && (
           <button
             onClick={() => setSidebarCollapsed(false)}
-            className="absolute left-3 top-3 z-30 px-3 py-1.5 rounded-xl bg-slate-900/90 border border-sky-400/50 text-sky-200 shadow-2xl backdrop-blur-md flex items-center gap-1.5 text-xs font-semibold hover:bg-slate-800 transition cursor-pointer hover:border-sky-300 animate-in fade-in slide-in-from-left duration-200"
+            className="absolute left-3 top-2.5 z-30 px-3 py-1.5 rounded-xl bg-[#0f172a] border border-sky-400/60 text-sky-100 shadow-2xl flex items-center gap-1.5 text-xs font-semibold hover:bg-slate-800 transition cursor-pointer hover:border-sky-300"
             title="展开侧边导航 (Ctrl+B)"
           >
             <PanelLeftOpen className="w-4 h-4 text-sky-400" />
@@ -206,7 +227,58 @@ export function App() {
           </button>
         )}
 
-        <main ref={mainRef} className="flex-1 min-w-0 overflow-y-auto p-5 transition-all">
+        <main
+          ref={mainRef}
+          className={`flex-1 min-w-0 overflow-y-auto p-5 transition-all ${sidebarCollapsed ? 'pt-14' : ''}`}
+        >
+          {/* Live Multiwfn Computation Status & Progress Banner (Zero "Is It Frozen?" Anxiety!) */}
+          {liveTasks.length > 0 && (
+            <div className="mb-4 space-y-2">
+              {liveTasks.map((lt) => (
+                <div
+                  key={lt.task_id}
+                  className="px-4 py-3 rounded-2xl bg-sky-950/75 border border-sky-400/45 shadow-lg shadow-sky-950/50 space-y-1.5"
+                >
+                  <div className="flex items-center justify-between gap-3 flex-wrap text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Loader2 className="w-4 h-4 text-sky-300 animate-spin shrink-0" />
+                      <span className="font-bold text-sky-100 truncate">
+                        Multiwfn 正在计算：{lt.name}
+                      </span>
+                      <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-sky-500/20 text-sky-200 shrink-0">
+                        已运行 {(lt.elapsed_ms / 1000).toFixed(1)}s
+                        {lt.progress_pct != null ? ` · ${lt.progress_pct.toFixed(1)}%` : ''}
+                      </span>
+                      {lt.low_mem_retry && (
+                        <span className="text-[10px] px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-amber-200 shrink-0">
+                          低内存保护引擎 (iESPcode=1)
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => api.cancelTask(lt.task_id).catch(() => {})}
+                      className="px-2.5 py-1 rounded-lg bg-rose-600/90 hover:bg-rose-500 text-white font-semibold text-[11px] flex items-center gap-1 cursor-pointer shrink-0"
+                    >
+                      <Square className="w-3 h-3 fill-current" />
+                      <span>中止计算</span>
+                    </button>
+                  </div>
+                  <div className="w-full h-1.5 rounded-full bg-slate-900 overflow-hidden">
+                    <div
+                      className={`h-full bg-gradient-to-r from-sky-400 via-cyan-300 to-emerald-400 transition-all duration-300 ${
+                        lt.progress_pct == null ? 'animate-pulse w-2/3' : ''
+                      }`}
+                      style={lt.progress_pct != null ? { width: `${Math.min(100, Math.max(4, lt.progress_pct))}%` } : undefined}
+                    />
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-300 truncate" title={lt.latest_line}>
+                    实时引擎状态: {lt.latest_line || '正在执行量化积分运算，请稍候...'}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
           {globalError && (
             <div className="mb-4 px-4 py-3 rounded-xl bg-rose-500/10 border border-rose-500/35 text-xs text-rose-200 flex items-center justify-between">
               <span>{globalError}</span>
@@ -317,7 +389,7 @@ export function App() {
 
           {visitedWorkspaces.has('export-hub') && (
             <div style={{ display: activeWorkspace === 'export-hub' ? 'block' : 'none' }}>
-              <ExportHubWorkspace inspection={inspection} />
+              <ExportHubWorkspace inspection={inspection} tasks={tasks} />
             </div>
           )}
 

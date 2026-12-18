@@ -7,7 +7,10 @@ pub mod parser;
 
 pub use config::{ExampleFileInfo, WaveCraftConfig};
 pub use cube::{CubeData, IsosurfaceMesh, Slice2DData};
-pub use engine::{CalculationResult, MultiwfnEngine, TaskRecord, TaskStatus};
+pub use engine::{
+    CalculationResult, MultiwfnEngine, MultiwfnVersionInfo, PromptStep, SelfTestCheck,
+    SelfTestReport, TaskRecord, TaskStatus,
+};
 pub use menu_catalog::{MenuCategory, MenuFunctionTemplate, MenuParam};
 pub use parser::{
     AromaticityResult, Atom3D, BondLink, BondOrderEntry, CdftAtomEntry, ChargeEntry, CriticalPoint,

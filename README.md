@@ -11,7 +11,7 @@
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24931956.svg)](https://doi.org/10.5281/zenodo.24931956)
 [![Release](https://img.shields.io/github/v/release/yangdw2024/WaveCraft?style=flat-square&color=2563eb&label=Release)](https://github.com/yangdw2024/WaveCraft/releases) [![Website](https://img.shields.io/badge/Website-Live_Portal-2563eb?style=flat-square&logo=githubpages&logoColor=white)](https://yangdw2024.github.io/WaveCraft/) [![Platform](https://img.shields.io/badge/platform-Windows_%7C_macOS_%7C_Linux-475569?style=flat-square)](https://yangdw2024.github.io/WaveCraft/)
 
-English | [简体中文](README_ZH.md) | [Scientific Validation Report](docs/VALIDATION.md)
+English | [简体中文](README_ZH.md) | [Complete Tutorial (完整教程)](docs/TUTORIAL.md) | [Scientific Validation Report](docs/VALIDATION.md)
 
 </div>
 

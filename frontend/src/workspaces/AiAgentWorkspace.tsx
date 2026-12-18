@@ -60,59 +60,7 @@ interface ChatMessage {
   timestamp: string;
 }
 
-const DEFAULT_PRESET_MODELS: ModelItem[] = [
-  {
-    id: 'gemini-3.8-flash',
-    display_name: 'Gemini 3.8 Flash',
-    context_length: 1048576,
-    max_completion_tokens: 131072,
-    supports_images: true,
-    supports_thinking: true,
-    recommended: true,
-  },
-  {
-    id: 'claude-sonnet-5-5',
-    display_name: 'Claude Sonnet 5.5',
-    context_length: 1000000,
-    max_completion_tokens: 128000,
-    supports_images: true,
-    supports_thinking: true,
-    recommended: true,
-  },
-  {
-    id: 'claude-opus-5-5',
-    display_name: 'Claude Opus 5.5',
-    context_length: 1000000,
-    max_completion_tokens: 128000,
-    supports_images: true,
-    supports_thinking: true,
-    recommended: true,
-  },
-  {
-    id: 'claude-sonnet-4-6',
-    display_name: 'Claude Sonnet 4.6',
-    context_length: 250000,
-    max_completion_tokens: 64000,
-    supports_images: true,
-    supports_thinking: true,
-  },
-  {
-    id: 'gemini-4-argon',
-    display_name: 'Gemini 4 Argon',
-    context_length: 1048576,
-    max_completion_tokens: 65536,
-    supports_images: true,
-    supports_thinking: true,
-  },
-  {
-    id: 'gpt-oss-120b',
-    display_name: 'GPT-OSS 120B',
-    context_length: 131072,
-    max_completion_tokens: 32768,
-    supports_images: false,
-    supports_thinking: true,
-  },
-];
+// Dynamic models list is populated strictly from real detected backends (Ollama / OpenAI-compatible /v1/models / server env) or user input — zero hardcoded fake models.
 
 export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }) => {
   // OpenAI-compatible LLM configuration (populated by user or backend env vars)
@@ -124,27 +72,36 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
     name: string;
     available: boolean;
     installed?: boolean;
+    bin_path?: string;
     models?: string[];
     base_url?: string;
     risk_level: string;
     description: string;
     setup_hint: string;
   }>>([]);
+  const [sobkoKbInfo, setSobkoKbInfo] = useState<{ detected: boolean; path?: string | null }>({ detected: false });
   const [lastReadyPrompt, setLastReadyPrompt] = useState<string>('');
   const [pasteModalOpen, setPasteModalOpen] = useState(false);
   const [pastedReply, setPastedReply] = useState('');
 
   const [apiUrl, setApiUrl] = useState('');
   const [apiKey, setApiKey] = useState('');
-  const [model, setModel] = useState('gemini-3.8-flash');
-  const [modelsList, setModelsList] = useState<ModelItem[]>(DEFAULT_PRESET_MODELS);
+  const [model, setModel] = useState('');
+  const [modelsList, setModelsList] = useState<ModelItem[]>([]);
   const [loadingModels, setLoadingModels] = useState(false);
   const [showConfig, setShowConfig] = useState(false);
 
-  // Advanced LLM Parameters: Thinking, Context, Multimodal
+  // Advanced & Customizable Agent Thresholds (defaults provided, all 100% user-editable)
   const [reasoningEnabled, setReasoningEnabled] = useState(true);
   const [reasoningEffort, setReasoningEffort] = useState<'low' | 'medium' | 'high'>('medium');
-  const [maxTokens, setMaxTokens] = useState<number>(16384);
+  const [maxTokens, setMaxTokens] = useState<number>(8192);
+  const [temperature, setTemperature] = useState<number>(0.3);
+  const [agentGridQuality, setAgentGridQuality] = useState<string>('Coarse');
+  const [agentFragmentAtoms, setAgentFragmentAtoms] = useState<string>('');
+  const [multiwfnTimeoutSecs, setMultiwfnTimeoutSecs] = useState<number>(600);
+  const [llmTimeoutSecs, setLlmTimeoutSecs] = useState<number>(120);
+  const [cliTimeoutSecs, setCliTimeoutSecs] = useState<number>(120);
+  const [sobkoChunksPath, setSobkoChunksPath] = useState<string>('');
   const [attachedImages, setAttachedImages] = useState<Array<{ name: string; dataUrl: string }>>([]);
 
   // Fullscreen / Window Maximization state
@@ -157,32 +114,30 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
   const fileInputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
-  // Selected Model details
-  const activeModelInfo = useMemo(() => {
-    return (
-      modelsList.find((m) => m.id === model) || {
-        id: model,
-        display_name: model,
-        context_length: 1048576,
-        max_completion_tokens: 131072,
-        supports_images: true,
-        supports_thinking: true,
-      }
-    );
-  }, [modelsList, model]);
+  const activeBadgeText = useMemo(() => {
+    if (providerMode === 'prompt_handoff') return 'Prompt 接力 · 免API';
+    if (providerMode === 'cli_bridge') {
+      const b = bridgesInfo.find((x) => x.id === cliProvider);
+      return b?.available ? `CLI: ${cliProvider}` : `CLI: ${cliProvider} (未检测到)`;
+    }
+    return model || '未选择模型 (请同步或输入)';
+  }, [providerMode, cliProvider, bridgesInfo, model]);
 
-  // Initial greeting
+  // Initial greeting (honestly reflects detected Sobko KB / bridges state)
   const initialGreeting: ChatMessage = useMemo(() => {
     const fileName = inspection?.file_name || '未加载分子';
+    const kbText = sobkoKbInfo.detected && sobkoKbInfo.path
+      ? `已检测到本地 Sobko 文献知识库 (\`${sobkoKbInfo.path}\`)`
+      : '已启用本地内置量化分析准则与 Multiwfn 工具链（未检测到外部 Sobko JSONL 索引，可在右上角设置面板指定路径）';
     return {
       id: 'greeting',
       role: 'assistant',
       content: `### 🔬 欢迎使用 WaveCraft 智能计算化学 Agent
 
-我是您的专属量子化学大模型助手。当前已挂载 **Sobko 计算化学文献知识库** (涵盖 Sobereva 老师发表规范与 Multiwfn 核心手册)。
+我是您的量子化学分析助手。当前${kbText}。
 
 - **当前分子**: \`${fileName}\` (${inspection?.atoms.length || 0} 原子 · ${inspection?.bonds.length || 0} 键)
-- **分析能力**: 弱相互作用 (IGMH/RDG) 拓扑量化、前线轨道 (HOMO/LUMO) 跃迁能隙、原子电荷 (CM5/ADCH/Hirshfeld) 计算与发表级分析报告生成。
+- **分析能力**: 弱相互作用 (IGMH/RDG) 拓扑量化、前线轨道 (HOMO/LUMO) 跃迁能隙、原子电荷 (CM5/ADCH/Hirshfeld) 计算与分析报告生成。
 - **软件指令联动**: 您可以在对话中直接吩咐我执行软件操作，例如：
   - \`“切换到空间填充模式”\` 或 \`“换成球棍模型”\`
   - \`“开启原子序号”\` 或 \`“显示元素符号”\`
@@ -192,7 +147,7 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
 请输入您的分析需求或直接点击下方的快捷命令：`,
       timestamp: new Date().toLocaleTimeString(),
     };
-  }, [inspection?.file_name, inspection?.atoms.length, inspection?.bonds.length]);
+  }, [inspection?.file_name, inspection?.atoms.length, inspection?.bonds.length, sobkoKbInfo]);
 
   // Conversational message history
   const [messages, setMessages] = useState<ChatMessage[]>([initialGreeting]);
@@ -209,10 +164,18 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
     scrollToBottom();
   }, [messages, running]);
 
-  // Auto-probe zero-key local bridges (Official CLIs, Ollama, Prompt Handoff)
+  // Auto-probe zero-key local bridges (Official CLIs, Ollama, Server Env, Sobko KB) from actual disk/env
   useEffect(() => {
     api.fetchAgentBridges()
       .then((res) => {
+        if (res?.sobko_kb) {
+          setSobkoKbInfo(res.sobko_kb);
+          if (res.sobko_kb.path) setSobkoChunksPath(res.sobko_kb.path);
+        }
+        if (res?.server_llm?.configured) {
+          if (!apiUrl && res.server_llm.base_url) setApiUrl(res.server_llm.base_url);
+          if (!model && res.server_llm.model) setModel(res.server_llm.model);
+        }
         if (res?.providers) {
           setBridgesInfo(res.providers);
           const readyCli = res.providers.find(
@@ -220,6 +183,10 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
           );
           if (readyCli) {
             setCliProvider(readyCli.id as 'gemini' | 'codex' | 'claude' | 'local_browser_gemini');
+          }
+          const ollama = res.providers.find((p) => p.id === 'ollama_local');
+          if (ollama?.available && ollama.models && ollama.models.length > 0) {
+            setModelsList(ollama.models.map((id) => ({ id, display_name: id })));
           }
         }
       })
@@ -315,9 +282,15 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
         if (!res.data.some((m) => m.id === model)) {
           setModel(res.data[0].id);
         }
+        setActionToast(`✅ 已从服务器同步 ${res.data.length} 个真实可用模型`);
+        setTimeout(() => setActionToast(null), 3000);
+      } else {
+        setActionToast('⚠️ 上游接口未返回模型列表，可直接在输入框手动填写模型 ID');
+        setTimeout(() => setActionToast(null), 3000);
       }
     } catch (e: any) {
-      console.warn('获取可用模型列表失败，使用预设目录:', e);
+      setActionToast(`❌ 同步模型失败: ${e?.message || '请检查 API 地址与密钥'}`);
+      setTimeout(() => setActionToast(null), 3500);
     } finally {
       setLoadingModels(false);
     }
@@ -409,6 +382,13 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
         model,
         reasoning_effort: reasoningEnabled ? reasoningEffort : 'none',
         max_tokens: maxTokens,
+        temperature,
+        grid_quality: agentGridQuality,
+        fragment_atoms: agentFragmentAtoms.trim() || undefined,
+        multiwfn_timeout_secs: multiwfnTimeoutSecs,
+        llm_timeout_secs: llmTimeoutSecs,
+        cli_timeout_secs: cliTimeoutSecs,
+        sobko_chunks_path: sobkoChunksPath.trim() || undefined,
         images: curImages.map((img) => img.dataUrl),
         provider_mode: providerMode,
         cli_provider: providerMode === 'cli_bridge' ? cliProvider : undefined,
@@ -467,7 +447,7 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
     <div
       className={`transition-all duration-300 flex flex-col ${
         isMaximized
-          ? 'fixed inset-0 z-[9999] p-6 bg-slate-950/98 backdrop-blur-2xl'
+          ? 'fixed inset-0 z-[9999] p-6 bg-[#070b12]'
           : 'space-y-3'
       }`}
     >
@@ -489,28 +469,36 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
             <div className="flex items-center gap-2">
               <span className="text-xs font-bold text-slate-100">WaveCraft 智能化学 Agent</span>
               <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-mono">
-                {activeModelInfo.display_name || model}
+                {activeBadgeText}
               </span>
             </div>
             <p className="text-[10px] text-slate-400">
-              Multiwfn 工具链 + Sobko 量子化学知识库驱动 · 支持视口指令与全屏对话
+              Multiwfn 工具链 · 环境自动探测 · 所有阈值均支持自定义
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-1.5">
-          {/* Quick Model Selector */}
-          <select
-            value={model}
-            onChange={(e) => setModel(e.target.value)}
-            className="bg-slate-900 border border-slate-800 rounded-lg px-2 py-1 text-xs text-slate-200 font-mono focus:outline-none focus:border-cyan-500/60"
-          >
-            {modelsList.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.display_name || m.id} {m.recommended ? '⭐' : ''}
-              </option>
-            ))}
-          </select>
+          {/* Quick Editable Model Input + Datalist (populated only from detected/fetched models) */}
+          {providerMode === 'openai_api' && (
+            <>
+              <input
+                list="wavecraft-agent-models"
+                value={model}
+                onChange={(e) => setModel(e.target.value)}
+                placeholder="输入或选择模型 ID"
+                className="w-44 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-200 font-mono focus:outline-none focus:border-cyan-500/60"
+                title="可手动输入任意模型 ID，或在右侧设置中点击同步真实接口模型列表"
+              />
+              <datalist id="wavecraft-agent-models">
+                {modelsList.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.display_name || m.id}
+                  </option>
+                ))}
+              </datalist>
+            </>
+          )}
 
           {/* Reasoning Effort Toggle */}
           <div className="hidden sm:flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-lg p-0.5">
@@ -583,16 +571,16 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
       <div className="glass-panel rounded-2xl p-2.5 flex flex-wrap items-center justify-between gap-2 text-xs border border-emerald-500/20">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-[11px] font-semibold text-emerald-300 px-1.5">连接引擎:</span>
-          <button
-            onClick={() => setProviderMode('prompt_handoff')}
-            className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
-              providerMode === 'prompt_handoff'
-                ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
-                : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            🛡️ Prompt 接力 (Gemini / 豆包 · 0风控)
-          </button>
+            <button
+              onClick={() => setProviderMode('prompt_handoff')}
+              className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
+                providerMode === 'prompt_handoff'
+                  ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
+                  : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              🛡️ Prompt 接力 (DeepSeek/ChatGPT/Gemini · 免API)
+            </button>
           <button
             onClick={() => setProviderMode('cli_bridge')}
             className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
@@ -605,12 +593,16 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
           </button>
           <button
             onClick={() => {
-              setProviderMode('openai_api');
-              setApiUrl('http://127.0.0.1:11434/v1');
-              setApiKey('ollama');
               const ollama = bridgesInfo.find((b) => b.id === 'ollama_local');
+              const detectedUrl = ollama?.base_url || 'http://127.0.0.1:11434/v1';
+              setProviderMode('openai_api');
+              setApiUrl(detectedUrl);
+              setApiKey('ollama');
               if (ollama?.models && ollama.models.length > 0) {
+                setModelsList(ollama.models.map((id) => ({ id, display_name: id })));
                 setModel(ollama.models[0]);
+              } else {
+                setShowConfig(true);
               }
             }}
             className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
@@ -618,8 +610,17 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
                 ? 'bg-violet-500/20 border-violet-400/60 text-violet-200'
                 : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
             }`}
+            title={(() => {
+              const ol = bridgesInfo.find((b) => b.id === 'ollama_local');
+              return ol?.available
+                ? `已检测到本机 Ollama (${ol.models?.length || 0} 个模型)`
+                : '未检测到运行中的本机 Ollama，点击可自定义地址或先运行 ollama serve';
+            })()}
           >
-            🏠 本地 Ollama (离线 0风控)
+            🏠 本地 Ollama {(() => {
+              const ol = bridgesInfo.find((b) => b.id === 'ollama_local');
+              return ol?.available ? `(已就绪 ${ol.models?.length || 0})` : '(未检测到)';
+            })()}
           </button>
           <button
             onClick={() => {
@@ -645,7 +646,9 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
             >
               {(['gemini', 'codex', 'claude', 'local_browser_gemini'] as const).map((id) => {
                 const info = bridgesInfo.find((b) => b.id === id);
-                const statusTag = info?.available ? '✓ 已就绪' : '未安装';
+                const statusTag = info?.available
+                  ? `✓ ${info.bin_path ? info.bin_path.split(/[\\/]/).pop() : '已就绪'}`
+                  : '未检测到';
                 return (
                   <option key={id} value={id}>
                     {info?.name || id} [{statusTag}]
@@ -657,42 +660,51 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
         )}
 
         {providerMode === 'prompt_handoff' && (
-          <div className="flex flex-wrap items-center gap-1.5">
-            {lastReadyPrompt && (
+          <div className="w-full space-y-2 pt-1.5 border-t border-slate-800/70">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {lastReadyPrompt && (
+                <button
+                  onClick={() => {
+                    navigator.clipboard.writeText(lastReadyPrompt);
+                    setActionToast('✅ 已复制实测科研 Prompt，可直接粘贴到 DeepSeek / ChatGPT / Gemini 等网页');
+                    setTimeout(() => setActionToast(null), 3000);
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 text-[11px] font-semibold hover:bg-emerald-500/30 cursor-pointer flex items-center gap-1"
+                >
+                  <Copy className="w-3 h-3" />
+                  <span>一键复制 Prompt</span>
+                </button>
+              )}
+              {[
+                { label: 'DeepSeek ↗', url: 'https://chat.deepseek.com', cls: 'text-sky-300 hover:border-sky-400/60' },
+                { label: 'ChatGPT ↗', url: 'https://chatgpt.com', cls: 'text-emerald-300 hover:border-emerald-400/60' },
+                { label: 'Gemini ↗', url: 'https://gemini.google.com', cls: 'text-cyan-300 hover:border-cyan-400/60' },
+                { label: 'Claude ↗', url: 'https://claude.ai', cls: 'text-amber-300 hover:border-amber-400/60' },
+                { label: 'Kimi ↗', url: 'https://kimi.moonshot.cn', cls: 'text-violet-300 hover:border-violet-400/60' },
+                { label: '豆包 ↗', url: 'https://www.doubao.com', cls: 'text-blue-300 hover:border-blue-400/60' },
+                { label: '通义千问 ↗', url: 'https://tongyi.aliyun.com', cls: 'text-indigo-300 hover:border-indigo-400/60' },
+              ].map((site) => (
+                <a
+                  key={site.label}
+                  href={site.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className={`px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-[11px] font-medium transition ${site.cls}`}
+                >
+                  {site.label}
+                </a>
+              ))}
               <button
-                onClick={() => {
-                  navigator.clipboard.writeText(lastReadyPrompt);
-                  setActionToast('✅ 已复制实测科研 Prompt，可直接粘贴到 Gemini / 豆包网页');
-                  setTimeout(() => setActionToast(null), 3000);
-                }}
-                className="px-2 py-1 rounded-lg bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 text-[11px] font-semibold hover:bg-emerald-500/30 cursor-pointer flex items-center gap-1"
+                onClick={() => setPasteModalOpen(!pasteModalOpen)}
+                className="px-2.5 py-1 rounded-lg bg-indigo-500/20 border border-indigo-400/50 text-indigo-200 text-[11px] font-semibold hover:bg-indigo-500/30 cursor-pointer"
               >
-                <Copy className="w-3 h-3" />
-                <span>一键复制 Prompt</span>
+                粘贴外部 AI 回复渲染
               </button>
-            )}
-            <a
-              href="https://gemini.google.com"
-              target="_blank"
-              rel="noreferrer"
-              className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 hover:border-cyan-400/60 text-cyan-300 text-[11px]"
-            >
-              打开 Gemini 网页 ↗
-            </a>
-            <a
-              href="https://www.doubao.com"
-              target="_blank"
-              rel="noreferrer"
-              className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 hover:border-blue-400/60 text-blue-300 text-[11px]"
-            >
-              打开豆包网页 ↗
-            </a>
-            <button
-              onClick={() => setPasteModalOpen(!pasteModalOpen)}
-              className="px-2 py-1 rounded-lg bg-indigo-500/20 border border-indigo-400/50 text-indigo-200 text-[11px] font-semibold hover:bg-indigo-500/30 cursor-pointer"
-            >
-              粘贴外部 AI 回复渲染
-            </button>
+            </div>
+            <div className="text-[11px] text-slate-400 leading-relaxed">
+              <span className="text-emerald-300 font-semibold">免 API 原理：</span>
+              发送问题后，WaveCraft 先在本机自动运行真实 Multiwfn 提取定量数据（HOMO/LUMO/能隙、IGMH 散点统计等）并打包为专业科研提示词，不调用收费 API；一键复制粘贴给任意网页 AI 即可免费获得高质量解读，如需全自动直连生成请切至「官方 CLI / 本地 Ollama / OpenAI 兼容 API」。
+            </div>
           </div>
         )}
       </div>
@@ -741,8 +753,8 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
       {/* Expandable Model Configuration Panel */}
       {showConfig && (
         <div className="glass-panel rounded-2xl p-4 border border-cyan-500/30 space-y-3 animate-in fade-in duration-200">
-          <div className="flex items-center justify-between pb-2 border-b border-slate-800">
-            <span className="text-xs font-bold text-slate-200">大语言模型连接设置</span>
+          <div className="flex items-center justify-between flex-wrap gap-2 pb-2 border-b border-slate-800">
+            <span className="text-xs font-bold text-slate-200">大语言模型 API 直连设置（填入 Key 即全自动生成报告）</span>
             <button
               disabled={loadingModels}
               onClick={handleFetchModels}
@@ -753,14 +765,43 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
             </button>
           </div>
 
+          {/* 1-Click Endpoint Base URL Templates (model still synced live or user-entered) */}
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span className="text-slate-400">接口地址模板:</span>
+            {[
+              { name: 'DeepSeek', url: 'https://api.deepseek.com/v1' },
+              { name: 'OpenAI', url: 'https://api.openai.com/v1' },
+              { name: 'Kimi', url: 'https://api.moonshot.cn/v1' },
+              { name: '通义千问', url: 'https://dashscope.aliyuncs.com/compatible-mode/v1' },
+              { name: '硅基流动', url: 'https://api.siliconflow.cn/v1' },
+              { name: 'OpenRouter', url: 'https://openrouter.ai/api/v1' },
+              {
+                name: '本地 Ollama',
+                url: bridgesInfo.find((b) => b.id === 'ollama_local')?.base_url || 'http://127.0.0.1:11434/v1',
+              },
+            ].map((pre) => (
+              <button
+                key={pre.name}
+                type="button"
+                onClick={() => {
+                  setProviderMode('openai_api');
+                  setApiUrl(pre.url);
+                }}
+                className="px-2 py-0.5 rounded-lg bg-slate-900 hover:bg-cyan-500/20 border border-slate-700 hover:border-cyan-400/50 text-slate-200 transition cursor-pointer"
+              >
+                {pre.name}
+              </button>
+            ))}
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
             <div>
-              <label className="text-slate-400 block mb-1">OpenAI 兼容 API 代理地址</label>
+              <label className="text-slate-400 block mb-1">OpenAI 兼容 API 地址</label>
               <input
                 value={apiUrl}
                 onChange={(e) => setApiUrl(e.target.value)}
                 className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 font-mono text-slate-200 text-xs"
-                placeholder="https://api.openai.com/v1 或 http://127.0.0.1:11434/v1"
+                placeholder="填写端点 URL，例如 https://api.deepseek.com/v1"
               />
             </div>
             <div>
@@ -773,11 +814,105 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
               />
             </div>
             <div>
-              <label className="text-slate-400 block mb-1">最大生成 Token 数</label>
+              <label className="text-slate-400 block mb-1">模型 ID（支持手动输入或同步）</label>
+              <input
+                list="wavecraft-agent-models"
+                value={model}
+                onChange={(e) => setModel(e.target.value)}
+                className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 font-mono text-slate-200 text-xs"
+                placeholder="点击右上角同步模型或手动输入"
+              />
+            </div>
+          </div>
+
+          {/* Customizable Execution & Physical Thresholds */}
+          <div className="pt-2 border-t border-slate-800/80 grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
+            <div>
+              <label className="text-slate-400 block mb-1">最大生成 Token</label>
               <input
                 type="number"
+                min={256}
+                step={512}
                 value={maxTokens}
-                onChange={(e) => setMaxTokens(parseInt(e.target.value, 10) || 16384)}
+                onChange={(e) => setMaxTokens(Math.max(256, parseInt(e.target.value, 10) || 8192))}
+                className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 font-mono text-slate-200 text-xs"
+              />
+            </div>
+            <div>
+              <label className="text-slate-400 block mb-1">采样温度 (0~2)</label>
+              <input
+                type="number"
+                min={0}
+                max={2}
+                step={0.05}
+                value={temperature}
+                onChange={(e) => {
+                  const v = parseFloat(e.target.value);
+                  if (Number.isFinite(v)) setTemperature(Math.min(2, Math.max(0, v)));
+                }}
+                className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 font-mono text-slate-200 text-xs"
+              />
+            </div>
+            <div>
+              <label className="text-slate-400 block mb-1">联动 IGMH 网格精度</label>
+              <select
+                value={agentGridQuality}
+                onChange={(e) => setAgentGridQuality(e.target.value)}
+                className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-slate-200 text-xs"
+              >
+                <option value="Coarse">Coarse (粗糙极速)</option>
+                <option value="Medium">Medium (中等推荐)</option>
+                <option value="Fine">Fine (精细)</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-slate-400 block mb-1">IGMH 片段1 (空=对半自动)</label>
+              <input
+                value={agentFragmentAtoms}
+                onChange={(e) => setAgentFragmentAtoms(e.target.value)}
+                placeholder="例如 1-94 或 1-14; 15-25"
+                className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 font-mono text-slate-200 text-xs"
+              />
+            </div>
+            <div>
+              <label className="text-slate-400 block mb-1">Multiwfn 联动超时 (s)</label>
+              <input
+                type="number"
+                min={15}
+                max={3600}
+                value={multiwfnTimeoutSecs}
+                onChange={(e) => setMultiwfnTimeoutSecs(Math.max(15, parseInt(e.target.value, 10) || 600))}
+                className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 font-mono text-slate-200 text-xs"
+              />
+            </div>
+            <div>
+              <label className="text-slate-400 block mb-1">LLM 请求超时 (s)</label>
+              <input
+                type="number"
+                min={10}
+                max={600}
+                value={llmTimeoutSecs}
+                onChange={(e) => setLlmTimeoutSecs(Math.max(10, parseInt(e.target.value, 10) || 120))}
+                className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 font-mono text-slate-200 text-xs"
+              />
+            </div>
+            <div>
+              <label className="text-slate-400 block mb-1">CLI 桥接超时 (s)</label>
+              <input
+                type="number"
+                min={15}
+                max={600}
+                value={cliTimeoutSecs}
+                onChange={(e) => setCliTimeoutSecs(Math.max(15, parseInt(e.target.value, 10) || 120))}
+                className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 font-mono text-slate-200 text-xs"
+              />
+            </div>
+            <div>
+              <label className="text-slate-400 block mb-1">Sobko JSONL 路径 (可选)</label>
+              <input
+                value={sobkoChunksPath}
+                onChange={(e) => setSobkoChunksPath(e.target.value)}
+                placeholder="未检测则留空或填真实文件路径"
                 className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 font-mono text-slate-200 text-xs"
               />
             </div>

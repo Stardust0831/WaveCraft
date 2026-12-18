@@ -51,6 +51,17 @@ async function ensureSessionToken(forceRefresh = false): Promise<string> {
   return pendingSessionPromise;
 }
 
+async function safeFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(input, init);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      `无法连接 WaveCraft 本地引擎 (${detail || '网络中断'})：请确认 WaveCraft 后台服务仍在运行、端口未变更，若刚重启服务请刷新页面后重试。`
+    );
+  }
+}
+
 async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
   const isPublic = url === '/health' || url === '/session';
   const token = isPublic ? '' : await ensureSessionToken();
@@ -60,14 +71,14 @@ async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
     ...(init?.headers || {}),
   });
 
-  let res = await fetch(`${BASE}${url}`, {
+  let res = await safeFetch(`${BASE}${url}`, {
     ...init,
     headers: buildHeaders(token),
   });
   if (res.status === 401 && !isPublic) {
     const refreshed = await ensureSessionToken(true);
     if (refreshed) {
-      res = await fetch(`${BASE}${url}`, {
+      res = await safeFetch(`${BASE}${url}`, {
         ...init,
         headers: buildHeaders(refreshed),
       });
@@ -341,12 +352,23 @@ export const api = {
   fetchWeakInteractionRawScatter: async (
     taskId: string
   ): Promise<{ xy: Float32Array; count: number; isIntra: boolean }> => {
-    const token = await ensureSessionToken();
-    const res = await fetch(`${BASE}/weak-interaction/${encodeURIComponent(taskId)}/raw-scatter`, {
+    const url = `${BASE}/weak-interaction/${encodeURIComponent(taskId)}/raw-scatter`;
+    let token = await ensureSessionToken();
+    let res = await safeFetch(url, {
       method: 'GET',
       headers: token ? { 'X-WaveCraft-Token': token } : {},
       cache: 'no-store',
     });
+    if (res.status === 401) {
+      token = await ensureSessionToken(true);
+      if (token) {
+        res = await safeFetch(url, {
+          method: 'GET',
+          headers: { 'X-WaveCraft-Token': token },
+          cache: 'no-store',
+        });
+      }
+    }
     if (!res.ok) {
       let msg = `读取全量原始点失败 (${res.status})`;
       try {
@@ -480,6 +502,122 @@ export const api = {
       body: JSON.stringify(params),
     }),
 
+  scanBatchDir: (params: { dir_path: string; recursive?: boolean; extensions?: string[] }) =>
+    reqJson<{
+      dir_path: string;
+      count: number;
+      truncated: boolean;
+      file_paths: string[];
+    }>('/batch/scan-dir', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }),
+
+  createBatchJob: (params: {
+    file_paths: string[];
+    include_dipole?: boolean;
+    include_mpp?: boolean;
+    include_esp?: boolean;
+    esp_grid_spacing?: number;
+    custom_commands?: string[];
+    concurrency?: number;
+    skip_paths?: string[];
+  }) =>
+    reqJson<{
+      job_id: string;
+      status: string;
+      total: number;
+      concurrency: number;
+    }>('/batch/jobs', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }),
+
+  getBatchJob: (jobId: string) =>
+    reqJson<import('../types/quantum').BatchJobRecord>(`/batch/jobs/${encodeURIComponent(jobId)}`),
+
+  listBatchJobs: () =>
+    reqJson<{ jobs: import('../types/quantum').BatchJobRecord[]; count: number }>('/batch/jobs'),
+
+  rollbackBatchJob: (
+    jobId: string,
+    mode: 'reset_failed' | 'reset_all' | 'restore_snapshot',
+    snapshot_index?: number
+  ) =>
+    reqJson<import('../types/quantum').BatchJobRecord>(
+      `/batch/jobs/${encodeURIComponent(jobId)}/rollback`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ mode, snapshot_index }),
+      }
+    ),
+
+  cancelBatchJob: (jobId: string) =>
+    reqJson<{ job_id: string; status: string }>(
+      `/batch/jobs/${encodeURIComponent(jobId)}/cancel`,
+      { method: 'POST' }
+    ),
+
+  getLiveTasks: () =>
+    reqJson<{ active: import('../types/quantum').ActiveTaskProgress[] }>('/tasks/live'),
+
+  cancelTask: (taskId: string) =>
+    reqJson<{ task_id: string; cancelled: boolean }>(
+      `/tasks/${encodeURIComponent(taskId)}/cancel`,
+      { method: 'POST' }
+    ),
+
+  listSessionArtifacts: () =>
+    reqJson<{ files: import('../types/quantum').GeneratedFileInfo[]; count: number }>(
+      '/session/artifacts'
+    ),
+
+  startInteractiveSession: (file_path: string, initial_commands?: string[]) =>
+    reqJson<import('../types/quantum').InteractivePollResponse>('/multiwfn/interactive/start', {
+      method: 'POST',
+      body: JSON.stringify({ file_path, initial_commands }),
+    }),
+
+  sendInteractiveInput: (session_id: string, input: string) =>
+    reqJson<{ ok: boolean }>('/multiwfn/interactive/send', {
+      method: 'POST',
+      body: JSON.stringify({ session_id, input }),
+    }),
+
+  pollInteractiveSession: (session_id: string, cursor = 0) =>
+    reqJson<import('../types/quantum').InteractivePollResponse>(
+      `/multiwfn/interactive/poll?session_id=${encodeURIComponent(session_id)}&cursor=${cursor}`
+    ),
+
+  stopInteractiveSession: (session_id: string) =>
+    reqJson<{ ok: boolean }>('/multiwfn/interactive/stop', {
+      method: 'POST',
+      body: JSON.stringify({ session_id }),
+    }),
+
+  exportInteractiveFiles: (session_id: string, target_dir: string, file_paths?: string[]) =>
+    reqJson<{ ok: boolean; count: number; files_written: string[]; target_dir: string }>(
+      '/multiwfn/interactive/export-files',
+      {
+        method: 'POST',
+        body: JSON.stringify({ session_id, target_dir, file_paths }),
+      }
+    ),
+
+  runMultiwfnSelfTest: (sample_file?: string) =>
+    reqJson<{
+      ok: boolean;
+      passed: number;
+      total: number;
+      duration_ms: number;
+      sample_file: string;
+      multiwfn_version: { version?: string; release_date?: string; banner?: string };
+      checks: { id: string; name: string; passed: boolean; duration_ms: number; detail: string }[];
+    }>('/multiwfn/self-test', {
+      method: 'POST',
+      body: JSON.stringify(sample_file ? { sample_file } : {}),
+    }),
+
   exportStructure: (file_path: string, format: string) =>
     reqJson<{
       task_id: string;
@@ -523,6 +661,9 @@ export const api = {
     export_cubes?: boolean;
     export_report?: boolean;
     export_log?: boolean;
+    export_xyz?: boolean;
+    xyz_content?: string;
+    artifact_paths?: string[];
     log_content?: string;
   }) =>
     reqJson<{
@@ -573,6 +714,8 @@ export const api = {
   fetchAgentBridges: () =>
     reqJson<{
       ok: boolean;
+      sobko_kb?: { detected: boolean; path?: string | null };
+      server_llm?: { configured: boolean; base_url: string; model: string };
       recommended_zero_key: string;
       providers: Array<{
         id: string;
@@ -580,6 +723,7 @@ export const api = {
         name: string;
         available: boolean;
         installed?: boolean;
+        bin_path?: string;
         models?: string[];
         base_url?: string;
         risk_level: 'zero_risk' | 'low_risk';
@@ -599,6 +743,13 @@ export const api = {
     images?: string[];
     provider_mode?: 'openai_api' | 'prompt_handoff' | 'cli_bridge';
     cli_provider?: 'gemini' | 'codex' | 'claude' | 'local_browser_gemini';
+    temperature?: number;
+    grid_quality?: string;
+    fragment_atoms?: string;
+    multiwfn_timeout_secs?: number;
+    llm_timeout_secs?: number;
+    cli_timeout_secs?: number;
+    sobko_chunks_path?: string;
   }) =>
     reqJson<{
       answer: string;
@@ -620,8 +771,10 @@ export const api = {
     reqJson<{
       ok: boolean;
       message: string;
+      remote_home?: string;
       uname?: string;
       cpu_model?: string;
+      cpu_cores?: number | null;
       remote_multiwfn_path?: string | null;
       error?: string;
     }>('/remote/test', {
@@ -693,6 +846,7 @@ export const api = {
     work_dir?: string;
     is_wsl?: boolean;
     distro?: string;
+    exec_timeout?: number;
   }) =>
     reqJson<{
       ok: boolean;
@@ -717,6 +871,7 @@ export const api = {
     work_dir?: string;
     is_wsl?: boolean;
     distro?: string;
+    exec_timeout?: number;
   }) =>
     reqJson<{
       ok: boolean;
@@ -756,12 +911,14 @@ export const api = {
       ok: boolean;
       profiles_dir: string;
       count: number;
+      wsl_distros?: string[];
       profiles: Array<{
         id: string;
         name: string;
         transport: string;
         scheduler: string;
         ssh_host: string;
+        username?: string;
         portal_url: string;
         allowed_workdir: string;
         default_partition: string;
@@ -790,6 +947,7 @@ export const api = {
     password?: string;
     key_path?: string;
     scheduler?: string;
+    timeout?: number;
   }) =>
     reqJson<{
       ok: boolean;
@@ -837,6 +995,9 @@ export const api = {
     max_mem_gb_safe?: number | null;
     scratch_mode?: string;
     scratch_root?: string;
+    g16_mem_ratio?: number;
+    kmp_stacksize?: string;
+    remote_multiwfn_path?: string;
   }) =>
     reqJson<{
       ok: boolean;
@@ -867,6 +1028,23 @@ export const api = {
     reqJson<{ ok: boolean }>('/menu/custom-templates', {
       method: 'POST',
       body: JSON.stringify({ templates }),
+    }),
+
+  getArchiveHistory: () =>
+    reqJson<{
+      history: import('../types/quantum').ArchiveExportRecord[];
+      count: number;
+    }>('/archive/history'),
+
+  rollbackArchiveExport: (snapshotId: string) =>
+    reqJson<{
+      ok: boolean;
+      snapshot_id: string;
+      restored_count: number;
+      removed_count: number;
+      message: string;
+    }>(`/archive/rollback/${encodeURIComponent(snapshotId)}`, {
+      method: 'POST',
     }),
 
   downloadUrl: (path: string) =>

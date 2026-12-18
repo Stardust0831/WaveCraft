@@ -58,6 +58,17 @@ fn param_orbital() -> MenuParam {
     }
 }
 
+fn param_text(key: &str, name: &str, default_value: &str, description: &str) -> MenuParam {
+    MenuParam {
+        key: key.into(),
+        name: name.into(),
+        param_type: "text".into(),
+        default_value: default_value.into(),
+        options: vec![],
+        description: description.into(),
+    }
+}
+
 fn param_xyz() -> Vec<MenuParam> {
     vec![
         MenuParam {
@@ -119,7 +130,7 @@ pub fn build_full_menu_catalog() -> Vec<MenuCategory> {
                 fn_item("0", "1", "列出全部分子轨道信息", "输出轨道能量(a.u./eV)、占据数与自旋类型", "text", vec![], vec!["6", "3", "-1", "q"]),
                 fn_item("0", "2", "生成指定轨道 3D Cube", "计算分子轨道波函数值并导出 .cub 网格", "cube", vec![param_orbital(), param_grid()], vec!["5", "4", "{orbital}", "{grid}", "2", "0", "q"]),
                 fn_item("0", "3", "生成电子密度 3D Cube", "计算 ρ(r) 三维网格并渲染 3D 等值面", "cube", vec![param_grid()], vec!["5", "1", "{grid}", "2", "0", "q"]),
-                fn_item("0", "4", "导出 XYZ 三维结构", "转换当前分子几何至 XYZ 格式", "text", vec![], vec!["100", "2", "2", "wavecraft_geom.xyz", "0", "q"]),
+                fn_item("0", "4", "导出 XYZ 三维结构", "转换当前分子几何至 XYZ 格式", "text", vec![], vec!["100", "2", "2", "wavecraft_geom.xyz", "0", "0", "q"]),
             ],
         },
         MenuCategory {
@@ -128,8 +139,8 @@ pub fn build_full_menu_catalog() -> Vec<MenuCategory> {
             description: "计算空间指定位置或原子核位置的全部实空间物理量".into(),
             icon: "Crosshair".into(),
             items: vec![
-                fn_item("1", "1", "计算指定坐标全部性质", "计算某点 ρ、|∇ρ|、∇²ρ、ELF、LOL、K、G、ESP 等", "text", param_xyz(), vec!["1", "{x},{y},{z}", "q"]),
-                fn_item("1", "2", "查看体系原子核与坐标", "列出全部原子核坐标及 GTF 信息", "text", vec![], vec!["100", "2", "2", "wavecraft_geom.xyz", "0", "q"]),
+                fn_item("1", "1", "计算指定坐标全部性质", "计算某点 ρ、|∇ρ|、∇²ρ、ELF、LOL、K、G、ESP 等", "text", param_xyz(), vec!["1", "{x},{y},{z}", "1", "q", "q"]),
+                fn_item("1", "2", "查看体系原子核与坐标", "列出全部原子核坐标及 GTF 信息", "text", vec![], vec!["100", "2", "2", "wavecraft_geom.xyz", "0", "0", "q"]),
             ],
         },
         MenuCategory {
@@ -142,7 +153,7 @@ pub fn build_full_menu_catalog() -> Vec<MenuCategory> {
                 fn_item("2", "2", "仅搜索核临界点 (3,-3)", "从原子核坐标出发定位核临界点", "aim", vec![], vec!["2", "2", "7", "0", "-4", "4", "0", "-10", "q"]),
                 fn_item("2", "3", "仅搜索键临界点 (3,-1)", "从成键原子对中点定位键临界点 BCP", "aim", vec![], vec!["2", "3", "7", "0", "-4", "4", "0", "-10", "q"]),
                 fn_item("2", "4", "搜索环与笼临界点 (RCP/CCP)", "搜索三角环心与四面体笼心临界点", "aim", vec![], vec!["2", "4", "5", "7", "0", "-4", "4", "0", "-10", "q"]),
-                fn_item("2", "20", "计算 Shannon 芳香性指数", "基于键临界点电子密度计算芳香性", "text", vec![], vec!["2", "20", "-10", "q"]),
+                fn_item("2", "20", "计算 Shannon 芳香性指数", "先搜索核与键临界点，再基于环上临界点电子密度计算芳香性", "text", vec![param_text("ring_cps", "临界点序号", "1,2,3", "逗号分隔的环上临界点 (BCP/CP) 序号")], vec!["2", "2", "3", "20", "{ring_cps}", "q", "-10", "q"]),
             ],
         },
         MenuCategory {
@@ -163,9 +174,9 @@ pub fn build_full_menu_catalog() -> Vec<MenuCategory> {
             description: "在自定义分子平面（XY/XZ/YZ 或三原子平面）上计算 2D 网格性质".into(),
             icon: "Square".into(),
             items: vec![
-                fn_item("4", "1", "XY 平面电子密度 ρ(r) 导出", "计算 Z=0 平面电子密度并导出 plane.txt", "text", vec![], vec!["4", "1", "1", "1", "0", "4", "-10", "q"]),
-                fn_item("4", "9", "XY 平面 ELF 定域化导出", "计算平面 ELF 并导出数据", "text", vec![], vec!["4", "9", "1", "1", "0", "4", "-10", "q"]),
-                fn_item("4", "12", "XY 平面静电势 ESP 导出", "计算平面总静电势并导出数据", "text", vec![], vec!["4", "12", "1", "1", "0", "4", "-10", "q"]),
+                fn_item("4", "1", "XY 平面电子密度 ρ(r) 导出", "计算指定三原子平面电子密度并导出 plane.txt", "text", vec![param_text("plane_grid", "二维网格", "80,80", "平面网格点数，如 80,80 或 200,200"), param_text("plane_atoms", "三原子序号", "1,2,3", "用于定义平面的 3 个原子序号（逗号分隔）")], vec!["4", "1", "1", "{plane_grid}", "1", "{plane_atoms}", "-6", "-5", "q"]),
+                fn_item("4", "9", "XY 平面 ELF 定域化导出", "计算平面 ELF 并导出 plane.txt", "text", vec![param_text("plane_grid", "二维网格", "80,80", "平面网格点数，如 80,80"), param_text("plane_atoms", "三原子序号", "1,2,3", "用于定义平面的 3 个原子序号（逗号分隔）")], vec!["4", "9", "1", "{plane_grid}", "1", "{plane_atoms}", "-6", "-5", "q"]),
+                fn_item("4", "12", "XY 平面静电势 ESP 导出", "计算平面总静电势并导出 plane.txt", "text", vec![param_text("plane_grid", "二维网格", "80,80", "平面网格点数，如 80,80"), param_text("plane_atoms", "三原子序号", "1,2,3", "用于定义平面的 3 个原子序号（逗号分隔）")], vec!["4", "12", "1", "{plane_grid}", "1", "{plane_atoms}", "-6", "-5", "q"]),
             ],
         },
         MenuCategory {
@@ -247,10 +258,10 @@ pub fn build_full_menu_catalog() -> Vec<MenuCategory> {
                 fn_item("9", "1", "Mayer 键级", "经典共价键键级与原子价分析", "bond", vec![], vec!["9", "1", "n", "0", "q"]),
                 fn_item("9", "3", "Wiberg 键级 (Lowdin 基)", "正交化基组下的 Wiberg 键级", "bond", vec![], vec!["9", "3", "n", "0", "q"]),
                 fn_item("9", "4", "Mulliken 键级", "Mulliken 重叠布居键级", "bond", vec![], vec!["9", "4", "n", "0", "q"]),
-                fn_item("9", "6", "占据扰动 Mayer 键级", "评估反键/成键电子占据对键级贡献", "bond", vec![], vec!["9", "6", "n", "0", "q"]),
+                fn_item("9", "6", "占据扰动 Mayer 键级", "评估反键/成键电子占据对键级贡献", "bond", vec![param_text("atom_pair", "原子对序号", "1,2", "要分析的两个原子序号（逗号分隔）")], vec!["9", "6", "{atom_pair}", "0", "q"]),
                 fn_item("9", "7", "Fuzzy 键级 (FBO)", "实空间模糊原子划分键级，适合极性/弱键", "bond", vec![], vec!["9", "7", "n", "0", "q"]),
                 fn_item("9", "8", "Laplacian 键级 (LBO)", "基于电子密度拉普拉斯的共价键强度指标", "bond", vec![], vec!["9", "8", "n", "0", "q"]),
-                fn_item("9", "10", "IBSI 本征键强指数", "Intrinsic Bond Strength Index，涵盖弱作用与共价键", "bond", vec![], vec!["9", "10", "n", "0", "q"]),
+                fn_item("9", "10", "IBSI 本征键强指数", "Intrinsic Bond Strength Index，涵盖弱作用与共价键", "bond", vec![], vec!["9", "10", "1", "0", "0", "0", "q"]),
             ],
         },
         MenuCategory {
@@ -269,13 +280,13 @@ pub fn build_full_menu_catalog() -> Vec<MenuCategory> {
             description: "支持 Gaussian .out/.log 振动与激发态光谱展宽及峰表导出".into(),
             icon: "Waves".into(),
             items: vec![
-                fn_item("11", "1", "IR 红外光谱", "绘制并导出红外吸收光谱 (需 .out/.log)", "spectrum", vec![], vec!["11", "1", "0", "q"]),
-                fn_item("11", "2", "Raman 拉曼光谱", "绘制并导出拉曼散射光谱 (需 .out/.log)", "spectrum", vec![], vec!["11", "2", "0", "q"]),
-                fn_item("11", "3", "UV-Vis 紫外-可见光谱", "绘制并导出 TDDFT 电子吸收光谱", "spectrum", vec![], vec!["11", "3", "0", "q"]),
-                fn_item("11", "4", "ECD 电子圆二色谱", "手性分子电子圆二色谱模拟", "spectrum", vec![], vec!["11", "4", "0", "q"]),
-                fn_item("11", "5", "VCD 振动圆二色谱", "手性分子振动圆二色谱模拟", "spectrum", vec![], vec!["11", "5", "0", "q"]),
-                fn_item("11", "6", "ROA 拉曼光学活性", "拉曼光学活性光谱模拟", "spectrum", vec![], vec!["11", "6", "0", "q"]),
-                fn_item("11", "7", "NMR 核磁共振谱", "解析 GIAO 化学屏蔽与 NMR 谱", "spectrum", vec![], vec!["11", "7", "0", "q"]),
+                fn_item("11", "1", "IR 红外光谱", "计算极值并导出 spectrum_curve.txt / spectrum_line.txt (需频率 .out/.log)", "spectrum", vec![], vec!["11", "1", "2", "-3", "q"]),
+                fn_item("11", "2", "Raman 拉曼光谱", "计算极值并导出拉曼光谱 XY 数据 (需 Raman .out/.log)", "spectrum", vec![], vec!["11", "2", "2", "-3", "q"]),
+                fn_item("11", "3", "UV-Vis 紫外-可见光谱", "计算极值并导出 TDDFT 电子吸收光谱 XY 数据", "spectrum", vec![], vec!["11", "3", "2", "-3", "q"]),
+                fn_item("11", "4", "ECD 电子圆二色谱", "计算极值并导出 ECD 圆二色谱 XY 数据", "spectrum", vec![], vec!["11", "4", "2", "-3", "q"]),
+                fn_item("11", "5", "VCD 振动圆二色谱", "计算极值并导出 VCD 光谱 XY 数据", "spectrum", vec![], vec!["11", "5", "2", "-3", "q"]),
+                fn_item("11", "6", "ROA 拉曼光学活性", "计算极值并导出 ROA 光谱 XY 数据", "spectrum", vec![param_text("freq_idx", "入射光频率序号", "1", "ROA 计算包含多个入射光频率时的索引（通常为 1）")], vec!["11", "6", "{freq_idx}", "2", "-3", "q"]),
+                fn_item("11", "7", "NMR 核磁共振谱", "导出 GIAO 化学屏蔽 NMR_curve.txt / NMR_line.txt (需 NMR .out)", "spectrum", vec![], vec!["11", "7", "2", "-10", "q"]),
             ],
         },
         MenuCategory {
@@ -284,7 +295,7 @@ pub fn build_full_menu_catalog() -> Vec<MenuCategory> {
             description: "计算 vdW 表面积、体积、ESP 极值及正负静电势统计".into(),
             icon: "Globe".into(),
             items: vec![
-                fn_item("12", "1", "定量分子表面静电势分析", "默认 0.001 a.u. 等电子密度面 ESP 统计分析", "text", vec![], vec!["12", "0", "-1", "q"]),
+                fn_item("12", "1", "定量分子表面静电势分析", "默认 0.001 a.u. 等电子密度面 ESP 极值、面积与 MPI 统计", "text", vec![param_text("grid_spacing", "网格间距 (Bohr)", "0.35", "表面离散化网格间距（建议 0.25-0.40）")], vec!["12", "3", "{grid_spacing}", "0", "-1", "-1", "q"]),
             ],
         },
         MenuCategory {
@@ -312,10 +323,10 @@ pub fn build_full_menu_catalog() -> Vec<MenuCategory> {
             icon: "Cpu".into(),
             items: vec![
                 fn_item("15", "4", "计算局域化指数 LI 与离域化指数 DI", "输出每个原子的 LI 与全分子 DI 矩阵", "fuzzy", vec![], vec!["15", "4", "n", "0", "q"]),
-                fn_item("15", "2", "计算原子多极矩与 <r²>", "计算 Fuzzy 空间原子偶极/四极矩", "text", vec![], vec!["15", "2", "0", "q"]),
-                fn_item("15", "5", "计算 PDI 对位离域指数", "评估六元环对位电子离域程度", "text", vec![], vec!["15", "5", "0", "q"]),
-                fn_item("15", "6", "计算 FLU 芳香性波动指数", "评估环共轭芳香性波动", "text", vec![], vec!["15", "6", "0", "q"]),
-                fn_item("15", "13", "计算原子有效体积、极化率与 C6 系数", "输出原子的自由/有效体积与色散系数", "text", vec![], vec!["15", "13", "0", "q"]),
+                fn_item("15", "2", "计算原子多极矩与 <r²>", "计算 Fuzzy 空间原子偶极/四极矩", "text", vec![], vec!["15", "2", "1", "0", "q"]),
+                fn_item("15", "5", "计算 PDI 对位离域指数", "评估六元环对位电子离域程度", "text", vec![param_text("ring_atoms", "六元环原子序号", "1,2,3,4,5,6", "沿顺时针/逆时针输入 6 个成环原子序号")], vec!["15", "5", "{ring_atoms}", "q", "0", "q"]),
+                fn_item("15", "6", "计算 FLU 芳香性波动指数", "评估环共轭芳香性波动", "text", vec![param_text("ring_atoms", "环原子序号", "1,2,3,4,5,6", "沿顺时针/逆时针输入成环原子序号")], vec!["15", "6", "{ring_atoms}", "q", "0", "q"]),
+                fn_item("15", "13", "计算原子有效体积、极化率与 C6 系数", "输出原子的自由/有效体积与色散系数（需按提示输入自由原子波函数路径）", "text", vec![param_text("free_atom_wfn", "自由原子 .wfn 路径", "", "体系首个元素对应的自由态原子波函数文件路径")], vec!["15", "13", "{free_atom_wfn}", "0", "q"]),
             ],
         },
         MenuCategory {
@@ -324,7 +335,7 @@ pub fn build_full_menu_catalog() -> Vec<MenuCategory> {
             description: "片段间给体-受体电子转移、极化与轨道相互作用图".into(),
             icon: "GitMerge".into(),
             items: vec![
-                fn_item("16", "1", "CDA 模块入口说明", "需提供复合物及片段波函数文件", "text", vec![], vec!["16", "q"]),
+                fn_item("16", "1", "CDA 电荷分解分析", "基于复合物与两个片段波函数分解电荷转移与极化", "text", vec![param_text("frag1_file", "片段 1 波函数", "", "片段 1 的 .fch/.wfn/.mwfn 路径"), param_text("frag2_file", "片段 2 波函数", "", "片段 2 的 .fch/.wfn/.mwfn 路径")], vec!["16", "2", "{frag1_file}", "{frag2_file}", "0", "q"]),
             ],
         },
         MenuCategory {
@@ -334,7 +345,7 @@ pub fn build_full_menu_catalog() -> Vec<MenuCategory> {
             icon: "Box".into(),
             items: vec![
                 fn_item("17", "1", "生成电子密度原子盆并积分电子数", "按 Bader 零通量面划分盆并积分总电子密度", "text", vec![], vec!["17", "1", "1", "1", "2", "1", "0", "-10", "q"]),
-                fn_item("17", "2", "生成 ELF 盆并计算电子布居", "按 ELF 吸引子划分孤对电子与成键盆", "text", vec![], vec!["17", "1", "9", "1", "2", "1", "0", "-10", "q"]),
+                fn_item("17", "2", "生成 ELF 盆并计算电子布居", "按 ELF 吸引子划分孤对电子与成键盆", "text", vec![], vec!["17", "1", "9", "1", "2", "1", "-10", "q"]),
             ],
         },
         MenuCategory {
@@ -343,9 +354,10 @@ pub fn build_full_menu_catalog() -> Vec<MenuCategory> {
             description: "空穴-电子分布、Δr 电荷转移指数、NTO 与 IFCT 片段转移".into(),
             icon: "Sparkles".into(),
             items: vec![
-                fn_item("18", "15", "打印所有激发态主要 MO 跃迁贡献", "解析 TDDFT 激发态主要轨道跃迁成分", "text", vec![], vec!["18", "15", "0", "q"]),
-                fn_item("18", "4", "计算 Δr 电荷转移长度指数", "区分局域激发 (LE) 与电荷转移激发 (CT)", "text", vec![], vec!["18", "4", "0", "q"]),
-                fn_item("18", "14", "计算 Λ 轨道重叠指数", "定量表征激发态空穴-电子空间重叠", "text", vec![], vec!["18", "14", "0", "q"]),
+                fn_item("18", "1", "空穴-电子分布与激子指标分析", "定量计算 D/S/t/HDI/EDI 等空穴-电子分布指标 (需基态波函数 + TDDFT .out/.log)", "text", vec![param_text("excitation_file", "TDDFT 输出文件", "", "对应的 Gaussian/ORCA 激发态输出文件路径 (.out/.log)"), param_text("state", "激发态编号", "1", "目标激发态序号"), param_grid()], vec!["18", "1", "{excitation_file}", "1", "{state}", "{grid}", "0", "0", "0", "0", "q"]),
+                fn_item("18", "15", "打印所有激发态主要 MO 跃迁贡献", "解析 TDDFT 激发态主要轨道跃迁成分 (需基态波函数 + TDDFT .out/.log)", "text", vec![param_text("excitation_file", "TDDFT 输出文件", "", "对应的激发态输出文件路径 (.out/.log)")], vec!["18", "15", "{excitation_file}", "0", "q"]),
+                fn_item("18", "4", "计算 Δr 电荷转移长度指数", "区分局域激发 (LE) 与电荷转移激发 (CT)", "text", vec![param_text("excitation_file", "TDDFT 输出文件", "", "对应的激发态输出文件路径 (.out/.log)"), param_text("states", "激发态范围", "1-3", "激发态序号或范围，如 1-3")], vec!["18", "4", "{excitation_file}", "{states}", "0", "q"]),
+                fn_item("18", "14", "计算 Λ 轨道重叠指数", "定量表征激发态空穴-电子空间重叠", "text", vec![param_text("excitation_file", "TDDFT 输出文件", "", "对应的激发态输出文件路径 (.out/.log)"), param_text("state", "激发态序号", "1", "激发态序号")], vec!["18", "14", "{excitation_file}", "{state}", "n", "n", "0", "q"]),
             ],
         },
         MenuCategory {
@@ -364,12 +376,12 @@ pub fn build_full_menu_catalog() -> Vec<MenuCategory> {
             description: "NCI、IGM、mIGM、IGMH、DORI 弱相互作用散点与等值面数据".into(),
             icon: "Sparkles".into(),
             items: vec![
-                fn_item("20", "1", "NCI (RDG) 散点分析", "计算非共价相互作用散点数据 output.txt", "nci", vec![param_grid()], vec!["20", "1", "1", "{grid}", "2", "0", "0", "q"]),
-                fn_item("20", "2", "NCI 3D 等值面 Cube", "生成 RDG 与 sign(λ₂)ρ 三维网格", "cube", vec![param_grid()], vec!["20", "1", "1", "{grid}", "1", "0", "0", "q"]),
-                fn_item("20", "3", "IGM 弱相互作用分析", "独立梯度模型散点计算", "nci", vec![param_grid()], vec!["20", "2", "1", "{grid}", "2", "0", "0", "q"]),
-                fn_item("20", "4", "mIGM 弱相互作用分析", "改进型独立梯度模型分析", "nci", vec![param_grid()], vec!["20", "3", "1", "{grid}", "2", "0", "0", "q"]),
-                fn_item("20", "5", "IGMH (Hirshfeld) 分析", "基于 Hirshfeld 密度的 IGM 分析", "nci", vec![param_grid()], vec!["20", "4", "1", "{grid}", "2", "0", "0", "q"]),
-                fn_item("20", "6", "DORI 密度重叠指示", "密度重叠区域指示函数计算", "nci", vec![param_grid()], vec!["20", "5", "1", "{grid}", "2", "0", "0", "q"]),
+                fn_item("20", "1", "NCI (RDG) 散点分析", "计算非共价相互作用散点数据 output.txt", "nci", vec![param_grid()], vec!["20", "1", "{grid}", "2", "0", "0", "q"]),
+                fn_item("20", "2", "NCI 3D 等值面 Cube", "生成 RDG 与 sign(λ₂)ρ 三维网格", "cube", vec![param_grid()], vec!["20", "1", "{grid}", "3", "0", "0", "q"]),
+                fn_item("20", "3", "IGM 弱相互作用分析", "独立梯度模型 (菜单 20->10) 散点计算", "nci", vec![param_grid()], vec!["20", "10", "1", "a", "1", "{grid}", "2", "0", "0", "q"]),
+                fn_item("20", "4", "mIGM 弱相互作用分析", "改进型独立梯度模型 (菜单 20->-10) 散点计算", "nci", vec![param_grid()], vec!["20", "-10", "1", "a", "1", "{grid}", "2", "0", "0", "q"]),
+                fn_item("20", "5", "IGMH (Hirshfeld) 分析", "基于 Hirshfeld 密度的 IGMH (菜单 20->11) 散点计算", "nci", vec![param_grid()], vec!["20", "11", "1", "a", "{grid}", "2", "0", "0", "q"]),
+                fn_item("20", "6", "DORI 密度重叠指示", "密度重叠区域指示函数 (菜单 20->5) 散点计算", "nci", vec![param_grid()], vec!["20", "5", "{grid}", "2", "0", "0", "q"]),
             ],
         },
         MenuCategory {
@@ -378,8 +390,8 @@ pub fn build_full_menu_catalog() -> Vec<MenuCategory> {
             description: "EDA-FF 分子力场能量分解与 sobEDA/色散贡献分析".into(),
             icon: "Flame".into(),
             items: vec![
-                fn_item("21", "1", "EDA-FF 分子力场能量分解", "计算片段间静电与范德华相互作用能", "text", vec![], vec!["21", "1", "0", "q"]),
-                fn_item("21", "4", "原子色散能量贡献分析", "分析体系色散作用的原子级分布", "text", vec![], vec!["21", "4", "0", "q"]),
+                fn_item("21", "1", "EDA-FF 分子力场能量分解", "计算片段间静电与范德华相互作用能", "text", vec![], vec!["21", "1", "0", "0", "q"]),
+                fn_item("21", "4", "原子色散能量贡献分析", "查看 DFT-D3(BJ) 原子色散贡献菜单与 dftd3 配置说明", "text", vec![], vec!["21", "4", "0", "0", "q"]),
             ],
         },
         MenuCategory {
@@ -399,7 +411,7 @@ pub fn build_full_menu_catalog() -> Vec<MenuCategory> {
             description: "扩展过渡态与化学价自然轨道能量分解分析".into(),
             icon: "Activity".into(),
             items: vec![
-                fn_item("23", "1", "ETS-NOCV 分析入口", "基于复合物与片段波函数分解成键通道", "text", vec![], vec!["23", "q"]),
+                fn_item("23", "1", "ETS-NOCV 能量与轨道分解", "基于复合物与片段波函数分解成键通道", "text", vec![param_text("frag1_file", "片段 1 波函数", "", "片段 1 的 .fch/.wfn/.mwfn 路径"), param_text("frag2_file", "片段 2 波函数", "", "片段 2 的 .fch/.wfn/.mwfn 路径")], vec!["23", "2", "{frag1_file}", "{frag2_file}", "0", "q"]),
             ],
         },
         MenuCategory {
@@ -408,8 +420,8 @@ pub fn build_full_menu_catalog() -> Vec<MenuCategory> {
             description: "静态/动态极化率、一阶/二阶超极化率与 SOS 分析".into(),
             icon: "Zap".into(),
             items: vec![
-                fn_item("24", "1", "解析 Gaussian (超)极化率输出", "提取 α, β, γ 张量及各向异性", "text", vec![], vec!["24", "1", "0", "q"]),
-                fn_item("24", "4", "计算分子中原子极化率", "分解分子极化率至各个原子贡献", "text", vec![], vec!["24", "4", "0", "q"]),
+                fn_item("24", "1", "解析 Gaussian (超)极化率输出", "提取 α, β, γ 张量及各向异性 (需 polar 计算 .out)", "text", vec![], vec!["24", "1", "1", "0", "0", "q"]),
+                fn_item("24", "4", "原子极化率分析入口指引", "查看 Multiwfn 原子极化率路径说明（实算请用 15_13 模糊原子模块）", "text", vec![], vec!["24", "4", "", "0", "q"]),
             ],
         },
         MenuCategory {
@@ -418,9 +430,9 @@ pub fn build_full_menu_catalog() -> Vec<MenuCategory> {
             description: "HOMA、FLU、PDI、Shannon、多中心键级等芳香性量化指标".into(),
             icon: "Hexagon".into(),
             items: vec![
-                fn_item("25", "7", "Shannon 芳香性指数", "计算体系电子密度 Shannon 芳香性指数", "aromaticity", vec![], vec!["25", "7", "0", "q"]),
-                fn_item("25", "6", "HOMA / Bird 几何芳香性", "计算谐振子芳香性测度指数", "aromaticity", vec![], vec!["25", "6", "", "0", "q"]),
-                fn_item("25", "9", "FLU 芳香性波动指数", "计算环电子离域波动指数", "aromaticity", vec![], vec!["25", "9", "", "0", "q"]),
+                fn_item("25", "7", "Shannon 芳香性手册指引", "打印 Multiwfn 菜单 25_7 指引（直接算 Shannon 请用 2_20）", "aromaticity", vec![], vec!["25", "7", "", "0", "q"]),
+                fn_item("25", "6", "HOMA / Bird 几何芳香性", "计算谐振子芳香性测度指数", "aromaticity", vec![param_text("ring_atoms", "环原子序号", "1,2,3,4,5,6", "沿顺时针/逆时针输入成环原子序号")], vec!["25", "6", "0", "{ring_atoms}", "q", "-1", "0", "q"]),
+                fn_item("25", "9", "FLU 芳香性波动指数", "直接调用模糊空间菜单 15->6 计算环电子离域波动指数", "aromaticity", vec![param_text("ring_atoms", "环原子序号", "1,2,3,4,5,6", "沿顺时针/逆时针输入成环原子序号")], vec!["15", "6", "{ring_atoms}", "q", "0", "q"]),
             ],
         },
         MenuCategory {
@@ -429,9 +441,9 @@ pub fn build_full_menu_catalog() -> Vec<MenuCategory> {
             description: "分子直径、长宽高、vdW 体积与平面性参数 (MPP/SDP)".into(),
             icon: "Ruler".into(),
             items: vec![
-                fn_item("26", "3", "分子平面性 MPP / SDP", "评估分子共轭平面偏离程度", "text", vec![], vec!["26", "3", "a", "0", "q"]),
-                fn_item("26", "8", "分子直径与三维包络尺寸", "计算分子最大直径及长宽高尺寸", "text", vec![], vec!["26", "8", "0", "q"]),
-                fn_item("26", "14", "Marching Tetrahedron vdW 体积", "精确计算电子密度等值面包络分子体积", "text", vec![], vec!["26", "14", "0", "q"]),
+                fn_item("26", "3", "分子平面性 MPP / SDP", "评估分子共轭平面偏离程度", "text", vec![], vec!["26", "3", "a", "n", "0", "-10", "q"]),
+                fn_item("26", "8", "分子直径与三维包络尺寸", "计算分子最大直径及长宽高尺寸", "text", vec![], vec!["26", "8", "0", "0", "q"]),
+                fn_item("26", "14", "Marching Tetrahedron vdW 体积", "调用表面分析菜单 12->6 精确计算等电子密度面包络体积与球度", "text", vec![param_text("grid_spacing", "网格间距 (Bohr)", "0.35", "表面离散化网格间距")], vec!["12", "3", "{grid_spacing}", "6", "-1", "-1", "q"]),
             ],
         },
         MenuCategory {
@@ -440,12 +452,12 @@ pub fn build_full_menu_catalog() -> Vec<MenuCategory> {
             description: "导出 PDB / XYZ / WFN / WFX / Molden / FCH / MWFN 等多软件格式".into(),
             icon: "Share2".into(),
             items: vec![
-                fn_item("100", "1", "导出为 XYZ 坐标文件", "生成标准笛卡尔坐标文件", "export", vec![], vec!["100", "2", "2", "wavecraft_export.xyz", "0", "q"]),
-                fn_item("100", "2", "导出为 PDB 结构文件", "生成蛋白质数据库标准 PDB 文件", "export", vec![], vec!["100", "2", "1", "wavecraft_export.pdb", "0", "q"]),
-                fn_item("100", "3", "导出为 WFN 波函数文件", "转换为 AIMALL/TopMod 通用 WFN 格式", "export", vec![], vec!["100", "2", "5", "wavecraft_export.wfn", "0", "q"]),
-                fn_item("100", "4", "导出为 MWFN 现代格式", "导出 Multiwfn 专属高效文本波函数格式", "export", vec![], vec!["100", "2", "32", "wavecraft_export.mwfn", "0", "q"]),
-                fn_item("100", "5", "计算分子 vdW 体积", "调用 Monte Carlo / 网格法估算 vdW 体积", "text", vec![], vec!["100", "3", "0", "q"]),
-                fn_item("100", "9", "计算原子连通性与配位数", "输出每个原子的有效配位数", "text", vec![], vec!["100", "9", "0", "q"]),
+                fn_item("100", "1", "导出为 XYZ 坐标文件", "生成标准笛卡尔坐标文件", "export", vec![], vec!["100", "2", "2", "wavecraft_export.xyz", "0", "0", "q"]),
+                fn_item("100", "2", "导出为 PDB 结构文件", "生成蛋白质数据库标准 PDB 文件", "export", vec![], vec!["100", "2", "1", "wavecraft_export.pdb", "0", "0", "q"]),
+                fn_item("100", "3", "导出为 WFN 波函数文件", "转换为 AIMALL/TopMod 通用 WFN 格式", "export", vec![], vec!["100", "2", "5", "wavecraft_export.wfn", "0", "0", "q"]),
+                fn_item("100", "4", "导出为 MWFN 现代格式", "导出 Multiwfn 专属高效文本波函数格式", "export", vec![], vec!["100", "2", "32", "wavecraft_export.mwfn", "0", "0", "q"]),
+                fn_item("100", "5", "计算分子 vdW 体积", "调用 Monte Carlo / 网格法估算 vdW 体积", "text", vec![], vec!["100", "3", "7,0.001,1.7", "0,0,0", "0", "q"]),
+                fn_item("100", "9", "计算原子连通性与配位数", "输出每个原子的有效配位数", "text", vec![param_text("threshold", "连通性输出阈值", "0.1", "打印原子连通性指标的阈值（默认 0.1）")], vec!["100", "9", "{threshold}", "n", "0", "q"]),
             ],
         },
         MenuCategory {
@@ -454,10 +466,10 @@ pub fn build_full_menu_catalog() -> Vec<MenuCategory> {
             description: "CVB 指数、径向分布函数、EI/BPI、电子相关指数与 BOD/NAdO".into(),
             icon: "Terminal".into(),
             items: vec![
-                fn_item("200", "1", "计算核心-价层分叉指数 (CVB)", "定量表征氢键强弱的 ELF 分叉指标", "text", vec![], vec!["200", "1", "0", "q"]),
-                fn_item("200", "9", "计算平均键长与平均配位数", "统计分子骨架平均成键参数", "text", vec![], vec!["200", "9", "0", "q"]),
-                fn_item("200", "11", "计算实空间函数质心、矩与回转半径", "量化电子云空间扩展尺度", "text", vec![], vec!["200", "11", "1", "0", "q"]),
-                fn_item("200", "18", "计算键长交替/键级交替 (BLA/BOA)", "共轭体系电子离域核心几何指标", "text", vec![], vec!["200", "18", "0", "q"]),
+                fn_item("200", "1", "计算核心-价层分叉指数 (CVB)", "定量表征氢键强弱的 ELF 分叉指标", "text", vec![param_text("atoms", "D-H...A 原子序号", "1,2,3", "给体-氢-受体原子序号 (如 1,2,3)")], vec!["200", "1", "{atoms}", "0", "q"]),
+                fn_item("200", "9", "计算平均键长与平均配位数", "统计分子骨架平均成键参数", "text", vec![param_text("elements", "目标元素对", "C,H", "统计平均键长的两个元素符号（如 C,H 或 C,Cl）"), param_text("cutoff", "距离阈值 (Å)", "2.0", "成键判定距离上限（Angstrom）")], vec!["200", "9", "{elements}", "{cutoff}", "n", "0", "q"]),
+                fn_item("200", "11", "计算实空间函数质心、矩与回转半径", "量化电子云空间扩展尺度", "text", vec![], vec!["200", "11", "1", "0", "0", "q"]),
+                fn_item("200", "18", "计算键长交替/键级交替 (BLA/BOA)", "共轭体系电子离域核心几何指标", "text", vec![param_text("chain_atoms", "共轭链原子", "1-6", "共轭路径上的原子范围或列表"), param_text("end_atoms", "首尾原子对", "1,1", "路径两端原子序号（闭环如苯环填首原子两次 1,1）")], vec!["200", "18", "{chain_atoms}", "{end_atoms}", "n", "0", "q"]),
             ],
         },
         MenuCategory {
@@ -467,8 +479,52 @@ pub fn build_full_menu_catalog() -> Vec<MenuCategory> {
             icon: "Cpu".into(),
             items: vec![
                 fn_item("300", "5", "计算电偶极/多极矩与电子空间范围 <r²>", "精确输出总偶极矩(Debye)、四极矩与 <R^2>", "multipole", vec![], vec!["300", "5", "0", "q"]),
-                fn_item("300", "9", "确定体系费米能级", "输出体系 HOMO/LUMO 中点费米能级", "text", vec![], vec!["300", "9", "0", "q"]),
+                fn_item("300", "9", "确定体系费米能级", "输出体系 HOMO/LUMO 中点费米能级", "text", vec![], vec!["300", "9", "", "q", "0", "q"]),
             ],
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_placeholders_and_exits_are_consistent() {
+        let categories = build_full_menu_catalog();
+        assert!(!categories.is_empty());
+        for cat in &categories {
+            for item in &cat.items {
+                assert_eq!(
+                    item.command_template.last().map(String::as_str),
+                    Some("q"),
+                    "item {} must exit cleanly with 'q'",
+                    item.id
+                );
+                for p in &item.params {
+                    let needle = format!("{{{}}}", p.key);
+                    assert!(
+                        item.command_template.iter().any(|c| c.contains(&needle)),
+                        "item {} defines unused param {}",
+                        item.id,
+                        p.key
+                    );
+                }
+                for cmd in &item.command_template {
+                    let mut rest = cmd.as_str();
+                    while let Some(start) = rest.find('{') {
+                        let after = &rest[start + 1..];
+                        let end = after.find('}').expect("unclosed placeholder brace");
+                        let key = &after[..end];
+                        assert!(
+                            item.params.iter().any(|p| p.key == key),
+                            "item {} references unknown param {{{key}}}",
+                            item.id
+                        );
+                        rest = &after[end + 1..];
+                    }
+                }
+            }
+        }
+    }
 }

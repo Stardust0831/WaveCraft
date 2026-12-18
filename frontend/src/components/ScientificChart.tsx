@@ -1,4 +1,5 @@
 import React, { useMemo, useRef, useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { Maximize2, Minimize2, Sparkles } from 'lucide-react';
 import { Tooltip } from './Tooltip';
 import { ChartStyleToolbar } from './ChartStyleToolbar';
@@ -41,27 +42,59 @@ const SvgThemeScope: React.FC<{ style: ChartStyleConfig; scopeId: string }> = ({
     #${scopeId} text {
       font-family: ${style.fontFamily} !important;
       font-weight: ${style.fontWeight} !important;
+    }
+    #${scopeId} text:not([data-keep-fill="true"]) {
       fill: ${style.textColor};
     }
     ${
       !dark
-        ? `#${scopeId} line[stroke="#334155"], #${scopeId} line[stroke="#475569"], #${scopeId} line[stroke="#1e293b"] { stroke: ${style.borderColor}; }
-           #${scopeId} line[stroke-dasharray] { stroke: ${style.showGrid ? style.gridColor : 'transparent'}; }`
-        : `#${scopeId} line[stroke-dasharray] { stroke: ${style.showGrid ? style.gridColor : 'transparent'}; }`
+        ? `#${scopeId} line[data-axis="true"], #${scopeId} rect[data-axis="true"] { stroke: ${style.borderColor}; }
+           #${scopeId} line[data-grid="true"] { stroke: ${style.showGrid ? style.gridColor : 'transparent'}; }`
+        : `#${scopeId} line[data-axis="true"], #${scopeId} rect[data-axis="true"] { stroke: ${style.borderColor}; }
+           #${scopeId} line[data-grid="true"] { stroke: ${style.showGrid ? style.gridColor : 'transparent'}; }`
     }
   `;
   return <style>{css}</style>;
 };
 
-// 1. ChargeBarChart: Atom Net Charge Distribution
+const SvgAxisFrame: React.FC<{
+  axisFrame: ChartStyleConfig['axisFrame'];
+  padL: number;
+  padT: number;
+  plotW: number;
+  plotH: number;
+  borderColor: string;
+}> = ({ axisFrame, padL, padT, plotW, plotH, borderColor }) =>
+  axisFrame === 'l-axes' ? (
+    <g>
+      <line data-axis="true" x1={padL} y1={padT} x2={padL} y2={padT + plotH} stroke={borderColor} strokeWidth="1.5" />
+      <line data-axis="true" x1={padL} y1={padT + plotH} x2={padL + plotW} y2={padT + plotH} stroke={borderColor} strokeWidth="1.5" />
+    </g>
+  ) : (
+    <rect data-axis="true" x={padL} y={padT} width={plotW} height={plotH} fill="none" stroke={borderColor} strokeWidth="1.5" />
+  );
+
+// 1. ChargeBarChart: Atom Net Charge Distribution (Smart Large-Molecule Filtering & Zero-Overlap Labels)
+type ChargeFilterMode = 'top-extrema' | 'heavy-only' | 'by-element' | 'all';
+
 export const ChargeBarChart: React.FC<{ charges: ChargeEntry[]; method: string }> = ({
   charges,
   method,
 }) => {
   if (charges.length === 0) return null;
   const [isMaximized, setIsMaximized] = useState(false);
+  const [filterMode, setFilterMode] = useState<ChargeFilterMode>(
+    charges.length > 36 ? 'top-extrema' : 'all'
+  );
+  const [showValues, setShowValues] = useState<boolean>(charges.length <= 28);
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const { style, updateStyle, applyToAll } = useChartStyle();
+
+  useEffect(() => {
+    setFilterMode(charges.length > 36 ? 'top-extrema' : 'all');
+    setShowValues(charges.length <= 28);
+  }, [charges.length]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -71,38 +104,107 @@ export const ChargeBarChart: React.FC<{ charges: ChargeEntry[]; method: string }
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isMaximized]);
 
-  const maxAbs = Math.max(0.2, ...charges.map((c) => Math.abs(c.charge)));
-  const w = isMaximized ? 1100 : 680;
-  const h = isMaximized ? 560 : 300;
-  const padL = 52;
-  const padR = 20;
+  const displayedItems = useMemo(() => {
+    if (filterMode === 'by-element') {
+      const groups = new Map<string, number[]>();
+      for (const c of charges) {
+        const arr = groups.get(c.element) || [];
+        arr.push(c.charge);
+        groups.set(c.element, arr);
+      }
+      return Array.from(groups.entries()).map(([el, vals], idx) => {
+        const mean = vals.reduce((s, v) => s + v, 0) / vals.length;
+        const minV = Math.min(...vals);
+        const maxV = Math.max(...vals);
+        return {
+          key: `el-${el}`,
+          label: `${el} (n=${vals.length})`,
+          charge: mean,
+          detail: `${el} 共 ${vals.length} 原子 · 均值 ${mean.toFixed(4)} e (范围 ${minV.toFixed(3)} ~ ${maxV.toFixed(3)} e)`,
+          index: idx + 1,
+        };
+      });
+    }
+    let subset = charges;
+    if (filterMode === 'heavy-only') {
+      const heavy = charges.filter((c) => c.element !== 'H');
+      subset = heavy.length > 0 ? heavy : charges;
+    } else if (filterMode === 'top-extrema' && charges.length > 24) {
+      const pos = [...charges].filter((c) => c.charge >= 0).sort((a, b) => b.charge - a.charge).slice(0, 12);
+      const neg = [...charges].filter((c) => c.charge < 0).sort((a, b) => a.charge - b.charge).slice(0, 12);
+      subset = [...pos, ...neg].sort((a, b) => a.index - b.index);
+    }
+    return subset.map((c) => ({
+      key: `atom-${c.index}`,
+      label: `${c.element}${c.index}`,
+      charge: c.charge,
+      detail: `${c.element}${c.index}: ${c.charge >= 0 ? '+' : ''}${c.charge.toFixed(5)} e`,
+      index: c.index,
+    }));
+  }, [charges, filterMode]);
+
+  const maxAbs = Math.max(0.15, ...displayedItems.map((c) => Math.abs(c.charge))) * 1.12;
+  const w = isMaximized ? 1160 : 720;
+  const h = isMaximized ? 560 : 330;
+  const padL = 58;
+  const padR = 22;
   const padT = 32;
-  const padB = 46;
+  const padB = 56;
   const plotW = w - padL - padR;
   const plotH = h - padT - padB;
   const zeroY = padT + plotH / 2;
-  const barSlot = plotW / Math.max(1, charges.length);
-  const barW = Math.min(48, barSlot * 0.68);
+  const barSlot = plotW / Math.max(1, displayedItems.length);
+  const barW = Math.max(2, Math.min(44, barSlot * 0.7));
+  const canShowNumbers = showValues && displayedItems.length <= 32;
+  const xLabelStep = Math.max(1, Math.ceil(displayedItems.length / (isMaximized ? 34 : 20)));
+  const rotateXLabels = displayedItems.length > 14;
 
-  return (
+  const content = (
     <div
       className={`glass-panel rounded-2xl p-4 transition-all duration-300 ${
         isMaximized
-          ? 'fixed inset-4 z-50 bg-[#070b12]/95 backdrop-blur-2xl flex flex-col justify-between shadow-2xl border border-sky-500/40'
-          : 'space-y-3'
+          ? 'fixed inset-0 z-[9999] bg-[#06090f] p-6 flex flex-col justify-between overflow-auto'
+          : 'space-y-2.5'
       }`}
     >
       <div className="flex items-center justify-between flex-wrap gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <span className="text-xs font-bold text-slate-200">
-            {method} 原子净电荷柱状分布 (e)
+            {method} 原子净电荷分布 (e)
           </span>
           <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 text-sky-300">
-            {charges.length} 原子 · 极值: ±{maxAbs.toFixed(3)} e
+            显示 {displayedItems.length} / {charges.length} 原子 · 极值: ±{(maxAbs / 1.12).toFixed(3)} e
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <select
+            value={filterMode}
+            onChange={(e) => {
+              const m = e.target.value as ChargeFilterMode;
+              setFilterMode(m);
+              if (m === 'top-extrema' || m === 'by-element') setShowValues(true);
+              else if (m === 'all' && charges.length > 32) setShowValues(false);
+            }}
+            className="text-[11px] bg-slate-900 border border-slate-700 rounded-md px-2 py-0.5 text-slate-200"
+            title="大分子推荐切换为「极值 Top 24」或「按元素均值」避免柱条与数字重叠"
+          >
+            <option value="top-extrema">极值 Top 24 (大分子推荐)</option>
+            <option value="heavy-only">仅重原子 (非H)</option>
+            <option value="by-element">按元素统计均值</option>
+            <option value="all">全部原子 ({charges.length})</option>
+          </select>
+
+          <label className="inline-flex items-center gap-1 text-[10px] text-slate-300 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={showValues}
+              onChange={(e) => setShowValues(e.target.checked)}
+              className="accent-cyan-400"
+            />
+            <span>数值</span>
+          </label>
+
           <ChartStyleToolbar
             style={style}
             onChange={updateStyle}
@@ -124,72 +226,108 @@ export const ChargeBarChart: React.FC<{ charges: ChargeEntry[]; method: string }
         </div>
       </div>
 
-      <div className="relative w-full flex items-center justify-center overflow-hidden">
+      <div className="relative w-full flex flex-col items-center justify-center overflow-hidden">
         <svg
           id="wc-svg-charges"
           ref={svgRef}
           viewBox={`0 0 ${w} ${h}`}
           style={chartContainerCss(style)}
-          className="w-full h-auto rounded-xl border border-slate-300/60"
+          className={`${isMaximized ? 'max-h-[78vh] w-auto max-w-full' : 'w-full h-auto'} rounded-xl border border-slate-300/60`}
         >
           <SvgThemeScope style={style} scopeId="wc-svg-charges" />
-          <line x1={padL} y1={zeroY} x2={w - padR} y2={zeroY} stroke="#475569" strokeDasharray="4 3" />
+          <line x1={padL} y1={zeroY} x2={padL + plotW} y2={zeroY} stroke={style.borderColor} strokeWidth="1" strokeDasharray="4 3" opacity="0.65" />
           {[-maxAbs, -maxAbs / 2, 0, maxAbs / 2, maxAbs].map((val, i) => {
             const y = zeroY - (val / maxAbs) * (plotH / 2);
             return (
               <g key={i}>
-                <line x1={padL} y1={y} x2={w - padR} y2={y} stroke="rgba(148,163,184,0.08)" />
-                <text x={padL - 8} y={y + 4} textAnchor="end" fill="#94a3b8" fontSize="10" fontFamily="monospace">
+                {i > 0 && i < 4 && (
+                  <line data-grid="true" x1={padL} y1={y} x2={padL + plotW} y2={y} stroke={style.gridColor} strokeDasharray="3 3" />
+                )}
+                <line data-axis="true" x1={padL} y1={y} x2={padL + 5} y2={y} stroke={style.borderColor} strokeWidth="1.1" />
+                <text x={padL - 8} y={y + 4} textAnchor="end" fontSize={10.5 * style.fontScale}>
                   {val.toFixed(2)}
                 </text>
               </g>
             );
           })}
 
-          {charges.map((c, idx) => {
+          {displayedItems.map((c, idx) => {
             const cx = padL + idx * barSlot + barSlot / 2;
             const bh = (Math.abs(c.charge) / maxAbs) * (plotH / 2);
             const y = c.charge >= 0 ? zeroY - bh : zeroY;
-            const fill = c.charge >= 0 ? '#38bdf8' : '#f43f5e';
+            const fill = c.charge >= 0 ? style.primaryColor : style.secondaryColor;
+            const isHov = hoveredIdx === idx;
             return (
-              <g key={c.index}>
+              <g
+                key={c.key}
+                onMouseEnter={() => setHoveredIdx(idx)}
+                onMouseLeave={() => setHoveredIdx(null)}
+                className="cursor-pointer"
+              >
                 <rect
                   x={cx - barW / 2}
                   y={y}
                   width={barW}
-                  height={Math.max(2, bh)}
-                  rx={4}
+                  height={Math.max(1.5, bh)}
+                  rx={barW > 8 ? 3 : 1}
                   fill={fill}
-                  fillOpacity={0.85}
+                  fillOpacity={isHov ? 1 : 0.88}
                 />
-                <text
-                  x={cx}
-                  y={c.charge >= 0 ? y - 5 : y + bh + 12}
-                  textAnchor="middle"
-                  fill="#e2e8f0"
-                  fontSize={isMaximized ? '12' : '10'}
-                  fontFamily="monospace"
-                >
-                  {c.charge.toFixed(3)}
-                </text>
-                <text
-                  x={cx}
-                  y={h - 14}
-                  textAnchor="middle"
-                  fill="#94a3b8"
-                  fontSize={isMaximized ? '12' : '10.5'}
-                  fontFamily="monospace"
-                >
-                  {c.element}
-                  {c.index}
-                </text>
+                {canShowNumbers && (
+                  <text
+                    x={cx}
+                    y={c.charge >= 0 ? Math.max(padT + 10, y - 4) : Math.min(padT + plotH - 4, y + bh + 11)}
+                    textAnchor="middle"
+                    fontSize={Math.min(10.5, Math.max(8, barSlot * 0.38)) * style.fontScale}
+                  >
+                    {c.charge.toFixed(2)}
+                  </text>
+                )}
+                {idx % xLabelStep === 0 && (
+                  <text
+                    x={cx}
+                    y={padT + plotH + (rotateXLabels ? 16 : 18)}
+                    textAnchor={rotateXLabels ? 'end' : 'middle'}
+                    fontSize={10 * style.fontScale}
+                    transform={rotateXLabels ? `rotate(-38 ${cx} ${padT + plotH + 16})` : undefined}
+                  >
+                    {c.label}
+                  </text>
+                )}
               </g>
             );
           })}
+
+          <SvgAxisFrame
+            axisFrame={style.axisFrame}
+            padL={padL}
+            padT={padT}
+            plotW={plotW}
+            plotH={plotH}
+            borderColor={style.borderColor}
+          />
+
+          <text
+            x={16}
+            y={padT + plotH / 2}
+            textAnchor="middle"
+            fontSize={11.5 * style.fontScale}
+            transform={`rotate(-90 16 ${padT + plotH / 2})`}
+          >
+            Net Charge (e)
+          </text>
         </svg>
+
+        {hoveredIdx !== null && displayedItems[hoveredIdx] && (
+          <div className="mt-2 w-full px-3 py-1 rounded-lg bg-slate-900/90 border border-slate-700 text-[11px] font-mono text-sky-200 text-center">
+            {displayedItems[hoveredIdx].detail}
+          </div>
+        )}
       </div>
     </div>
   );
+
+  return isMaximized ? createPortal(content, document.body) : content;
 };
 
 // 2. BondOrderBarChart: Covalent Bond Order Strengths
@@ -223,7 +361,7 @@ export const BondOrderBarChart: React.FC<{ bonds: BondOrderEntry[]; method: stri
     <div
       className={`glass-panel rounded-2xl p-4 transition-all duration-300 ${
         isMaximized
-          ? 'fixed inset-4 z-50 bg-[#070b12]/95 backdrop-blur-2xl flex flex-col justify-between shadow-2xl border border-sky-500/40 overflow-y-auto'
+          ? 'fixed inset-4 z-50 bg-[#070b12] flex flex-col justify-between shadow-2xl border border-sky-500/40 overflow-y-auto'
           : 'space-y-3'
       }`}
     >
@@ -272,7 +410,7 @@ export const BondOrderBarChart: React.FC<{ bonds: BondOrderEntry[]; method: stri
             const stepY = isMaximized ? 32 : 26;
             const y = padT + i * stepY;
             const bw = (Math.max(0, b.bond_order) / maxBo) * plotW;
-            const color = b.bond_order > 1.75 ? '#a78bfa' : b.bond_order > 1.2 ? '#38bdf8' : '#22d3ee';
+            const color = b.bond_order > 1.75 ? style.secondaryColor : b.bond_order > 1.2 ? style.primaryColor : style.accentColor;
             return (
               <g key={`${b.atom1}-${b.atom2}-${i}`}>
                 <text x={padL - 10} y={y + 13} textAnchor="end" fill="#cbd5e1" fontSize={isMaximized ? '12' : '11'} fontFamily="monospace">
@@ -328,7 +466,7 @@ export const OrbitalLadderChart: React.FC<{
     <div
       className={`glass-panel rounded-2xl p-4 transition-all duration-300 ${
         isMaximized
-          ? 'fixed inset-4 z-50 bg-[#070b12]/95 backdrop-blur-2xl flex flex-col justify-between shadow-2xl border border-sky-500/40 overflow-y-auto'
+          ? 'fixed inset-4 z-50 bg-[#070b12] flex flex-col justify-between shadow-2xl border border-sky-500/40 overflow-y-auto'
           : 'space-y-3'
       }`}
     >
@@ -419,10 +557,11 @@ export const OrbitalLadderChart: React.FC<{
   );
 };
 
-// 4. DosChart: Total Density of States (TDOS)
+// 4. DosChart: Total Density of States (TDOS) with Frontier Window, Clear HOMO/LUMO Callouts, and Box/L-Axes Toggle
 export const DosChart: React.FC<{ curve: DosCurve }> = ({ curve }) => {
   if (!curve.points.length) return null;
   const [isMaximized, setIsMaximized] = useState(false);
+  const [energyWindow, setEnergyWindow] = useState<'frontier' | 'valence' | 'full'>('frontier');
   const svgRef = useRef<SVGSVGElement | null>(null);
 
   useEffect(() => {
@@ -441,57 +580,101 @@ export const DosChart: React.FC<{ curve: DosCurve }> = ({ curve }) => {
     exportSvgFigure(svgRef.current, `wavecraft_tdos_${curve.broadening}`, fmt, style, w, h);
   };
 
-  const w = isMaximized ? 1100 : 720;
-  const h = isMaximized ? 560 : 340;
-  const padL = 56;
-  const padR = 24;
-  const padT = 34;
-  const padB = 42;
+  const homoE = curve.homo_energy_ev ?? null;
+  const lumoE = curve.lumo_energy_ev ?? null;
+  const gapEv = homoE !== null && lumoE !== null ? lumoE - homoE : null;
+
+  const visiblePoints = useMemo(() => {
+    if (energyWindow === 'full') return curve.points;
+    let lo = -20;
+    let hi = 10;
+    if (energyWindow === 'frontier' && homoE !== null && lumoE !== null) {
+      lo = Math.floor(homoE - 8);
+      hi = Math.ceil(lumoE + 8);
+    }
+    const filtered = curve.points.filter((p) => p.energy_ev >= lo && p.energy_ev <= hi);
+    return filtered.length >= 10 ? filtered : curve.points;
+  }, [curve.points, energyWindow, homoE, lumoE]);
+
+  const w = isMaximized ? 1160 : 740;
+  const h = isMaximized ? 580 : 370;
+  const padL = 68;
+  const padR = 26;
+  const padT = 36;
+  const padB = 52;
   const plotW = w - padL - padR;
   const plotH = h - padT - padB;
 
-  const minE = curve.points[0].energy_ev;
-  const maxE = curve.points[curve.points.length - 1].energy_ev;
-  const maxD = Math.max(0.1, ...curve.points.map((p) => p.tdos));
+  const minE = visiblePoints[0].energy_ev;
+  const maxE = visiblePoints[visiblePoints.length - 1].energy_ev;
+  const maxD = Math.max(0.1, ...visiblePoints.map((p) => p.tdos)) * 1.12;
 
   const xOf = (e: number) => padL + ((e - minE) / Math.max(1e-6, maxE - minE)) * plotW;
-  const yOf = (d: number) => padT + (1 - d / maxD) * plotH;
+  const yOf = (d: number) => padT + (1 - Math.max(0, d) / maxD) * plotH;
 
-  const pathD = curve.points
+  const pathD = visiblePoints
     .map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(p.energy_ev).toFixed(1)},${yOf(p.tdos).toFixed(1)}`)
     .join(' ');
 
   const areaD = `${pathD} L${xOf(maxE).toFixed(1)},${padT + plotH} L${xOf(minE).toFixed(1)},${padT + plotH} Z`;
+  const occPts = homoE !== null ? visiblePoints.filter((p) => p.energy_ev <= homoE) : [];
+  const occAreaD =
+    occPts.length >= 2
+      ? occPts
+          .map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(p.energy_ev).toFixed(1)},${yOf(p.tdos).toFixed(1)}`)
+          .join(' ') +
+        ` L${xOf(occPts[occPts.length - 1].energy_ev).toFixed(1)},${padT + plotH} L${xOf(occPts[0].energy_ev).toFixed(1)},${padT + plotH} Z`
+      : '';
+  const xTicks = [0, 0.2, 0.4, 0.6, 0.8, 1].map((f) => minE + (maxE - minE) * f);
+  const yTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => maxD * f);
+  const showHomo = homoE !== null && homoE >= minE && homoE <= maxE;
+  const showLumo = lumoE !== null && lumoE >= minE && lumoE <= maxE;
 
-  return (
+  const content = (
     <div
       className={`glass-panel rounded-2xl p-4 transition-all duration-300 ${
         isMaximized
-          ? 'fixed inset-4 z-50 bg-[#070b12]/95 backdrop-blur-2xl flex flex-col justify-between shadow-2xl border border-sky-500/40'
-          : 'space-y-3'
+          ? 'fixed inset-0 z-[9999] bg-[#06090f] p-6 flex flex-col justify-between overflow-auto'
+          : 'space-y-2.5'
       }`}
     >
       <div className="flex items-center justify-between flex-wrap gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <span className="text-xs font-bold text-slate-200">
             态密度谱图 TDOS ({curve.broadening})
           </span>
           <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-800/80 text-sky-300">
             FWHM = {curve.fwhm_ev.toFixed(2)} eV
           </span>
-          {curve.homo_energy_ev !== undefined && curve.homo_energy_ev !== null && (
+          {homoE !== null && (
             <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-              HOMO: {curve.homo_energy_ev.toFixed(2)} eV
+              HOMO: {homoE.toFixed(2)} eV
             </span>
           )}
-          {curve.lumo_energy_ev !== undefined && curve.lumo_energy_ev !== null && (
+          {lumoE !== null && (
             <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30">
-              LUMO: {curve.lumo_energy_ev.toFixed(2)} eV
+              LUMO: {lumoE.toFixed(2)} eV
+            </span>
+          )}
+          {gapEv !== null && (
+            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+              Eg = {gapEv.toFixed(2)} eV
             </span>
           )}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <select
+            value={energyWindow}
+            onChange={(e) => setEnergyWindow(e.target.value as 'frontier' | 'valence' | 'full')}
+            className="text-[11px] bg-slate-900 border border-slate-700 rounded-md px-2 py-0.5 text-slate-200"
+            title="切换能量窗口：前线窗口聚焦 HOMO/LUMO 带隙附近，最易读懂"
+          >
+            <option value="frontier">前线窗口 (HOMO-8 ~ LUMO+8 eV)</option>
+            <option value="valence">价带/导带 (-20 ~ +10 eV)</option>
+            <option value="full">完整能量范围</option>
+          </select>
+
           <ChartStyleToolbar
             style={style}
             onChange={updateStyle}
@@ -500,9 +683,8 @@ export const DosChart: React.FC<{ curve: DosCurve }> = ({ curve }) => {
           />
 
           <Tooltip
-            content={isMaximized ? "退出全屏模式 (Esc)" : "全屏沉浸高分辨率查看态密度谱图"}
+            content={isMaximized ? '退出全屏模式 (Esc)' : '全屏沉浸高分辨率查看态密度谱图'}
             title="视口模式"
-            shortcut="[F]"
           >
             <button
               onClick={() => setIsMaximized((v) => !v)}
@@ -518,79 +700,207 @@ export const DosChart: React.FC<{ curve: DosCurve }> = ({ curve }) => {
         </div>
       </div>
 
+      {/* Physical explanation legend so users immediately understand the two vertical dashed lines */}
+      <div className="px-3 py-1.5 rounded-lg bg-slate-900/75 border border-slate-800 text-[11px] text-slate-300 flex flex-wrap items-center gap-x-4 gap-y-1">
+        <span className="inline-flex items-center gap-1.5">
+          <span className="inline-block w-3.5 h-0.5 border-t-2 border-dashed border-emerald-400" />
+          <span><b className="text-emerald-300">左虚线 HOMO</b>：最高占据轨道（左侧阴影为电子占据态）</span>
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="inline-block w-3.5 h-0.5 border-t-2 border-dashed border-rose-400" />
+          <span><b className="text-rose-300">右虚线 LUMO</b>：最低未占轨道（右侧为空轨道虚态，中间空白为带隙 Eg）</span>
+        </span>
+      </div>
+
       <div className="relative w-full flex items-center justify-center overflow-hidden">
         <svg
           id="wc-svg-tdos"
           ref={svgRef}
           viewBox={`0 0 ${w} ${h}`}
           style={chartContainerCss(style)}
-          className="w-full h-auto rounded-xl border border-slate-300/60"
+          className={`${isMaximized ? 'max-h-[74vh] w-auto max-w-full' : 'w-full h-auto'} rounded-xl border border-slate-300/60`}
         >
           <SvgThemeScope style={style} scopeId="wc-svg-tdos" />
           <defs>
             <linearGradient id="tdosFill" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.45" />
-              <stop offset="100%" stopColor="#38bdf8" stopOpacity="0.02" />
+              <stop offset="0%" stopColor={style.primaryColor} stopOpacity="0.34" />
+              <stop offset="100%" stopColor={style.primaryColor} stopOpacity="0.02" />
             </linearGradient>
           </defs>
 
-          {/* Grid lines */}
-          {[-20, -10, 0, 10, 20].map((ev) => {
-            if (ev < minE || ev > maxE) return null;
+          {/* Optional subtle background grid */}
+          {xTicks.slice(1, -1).map((ev, i) => (
+            <line
+              key={`xg-${i}`}
+              data-grid="true"
+              x1={xOf(ev)}
+              y1={padT}
+              x2={xOf(ev)}
+              y2={padT + plotH}
+              stroke={style.gridColor}
+              strokeDasharray="3 3"
+            />
+          ))}
+          {yTicks.slice(1, -1).map((yv, i) => (
+            <line
+              key={`yg-${i}`}
+              data-grid="true"
+              x1={padL}
+              y1={yOf(yv)}
+              x2={padL + plotW}
+              y2={yOf(yv)}
+              stroke={style.gridColor}
+              strokeDasharray="3 3"
+            />
+          ))}
+
+          {/* Shaded HOMO-LUMO Band Gap */}
+          {showHomo && showLumo && lumoE! > homoE! && (
+            <g>
+              <rect
+                x={xOf(homoE!)}
+                y={padT}
+                width={Math.max(2, xOf(lumoE!) - xOf(homoE!))}
+                height={plotH}
+                fill="rgba(245,158,11,0.12)"
+              />
+              {gapEv !== null && (
+                <text
+                  data-keep-fill="true"
+                  x={(xOf(homoE!) + xOf(lumoE!)) / 2}
+                  y={padT + 18}
+                  textAnchor="middle"
+                  fill="#d97706"
+                  fontSize={11.5 * style.fontScale}
+                >
+                  Eg = {gapEv.toFixed(2)} eV
+                </text>
+              )}
+            </g>
+          )}
+
+          {/* Occupied & Total TDOS fill + curve */}
+          <path d={areaD} fill="url(#tdosFill)" />
+          {occAreaD && <path d={occAreaD} fill={style.accentColor} fillOpacity="0.22" />}
+          <path d={pathD} fill="none" stroke={style.primaryColor} strokeWidth="2.3" />
+
+          {/* Crisp HOMO & LUMO Vertical Dashed Lines (NEVER overridden by grid CSS!) */}
+          {showHomo && (
+            <g>
+              <line
+                x1={xOf(homoE!)}
+                y1={padT}
+                x2={xOf(homoE!)}
+                y2={padT + plotH}
+                stroke={style.accentColor}
+                strokeWidth="2.0"
+                strokeDasharray="6 4"
+              />
+              <text
+                data-keep-fill="true"
+                x={xOf(homoE!) - 6}
+                y={padT + 34}
+                textAnchor="end"
+                fill={style.accentColor}
+                fontSize={11 * style.fontScale}
+              >
+                HOMO ({homoE!.toFixed(2)})
+              </text>
+            </g>
+          )}
+          {showLumo && (
+            <g>
+              <line
+                x1={xOf(lumoE!)}
+                y1={padT}
+                x2={xOf(lumoE!)}
+                y2={padT + plotH}
+                stroke={style.secondaryColor}
+                strokeWidth="2.0"
+                strokeDasharray="6 4"
+              />
+              <text
+                data-keep-fill="true"
+                x={xOf(lumoE!) + 6}
+                y={padT + 34}
+                textAnchor="start"
+                fill={style.secondaryColor}
+                fontSize={11 * style.fontScale}
+              >
+                LUMO ({lumoE!.toFixed(2)})
+              </text>
+            </g>
+          )}
+
+          {/* Ticks (X + Y) */}
+          {xTicks.map((ev, i) => {
             const x = xOf(ev);
             return (
-              <g key={ev}>
-                <line x1={x} y1={padT} x2={x} y2={padT + plotH} stroke="rgba(148,163,184,0.12)" strokeDasharray="3 3" />
-                <text x={x} y={padT + plotH + 15} textAnchor="middle" fill="#94a3b8" fontSize="10" fontFamily="monospace">
-                  {ev}
+              <g key={`xt-${i}`}>
+                <line data-axis="true" x1={x} y1={padT + plotH} x2={x} y2={padT + plotH - 5} stroke={style.borderColor} strokeWidth="1.3" />
+                <text x={x} y={padT + plotH + 18} textAnchor="middle" fontSize={11 * style.fontScale}>
+                  {ev.toFixed(1)}
+                </text>
+              </g>
+            );
+          })}
+          {yTicks.map((yv, i) => {
+            const y = yOf(yv);
+            return (
+              <g key={`yt-${i}`}>
+                <line data-axis="true" x1={padL} y1={y} x2={padL + 5} y2={y} stroke={style.borderColor} strokeWidth="1.3" />
+                <text x={padL - 8} y={y + 4} textAnchor="end" fontSize={11 * style.fontScale}>
+                  {yv.toFixed(1)}
                 </text>
               </g>
             );
           })}
 
-          <path d={areaD} fill="url(#tdosFill)" />
-          <path d={pathD} fill="none" stroke="#38bdf8" strokeWidth="2.0" />
+          {/* Axis Frame (4-sided Box OR Bottom-Left L-Axes) */}
+          <SvgAxisFrame
+            axisFrame={style.axisFrame}
+            padL={padL}
+            padT={padT}
+            plotW={plotW}
+            plotH={plotH}
+            borderColor={style.borderColor}
+          />
 
-          {curve.homo_energy_ev !== undefined && curve.homo_energy_ev !== null && (
-            <line
-              x1={xOf(curve.homo_energy_ev)}
-              y1={padT}
-              x2={xOf(curve.homo_energy_ev)}
-              y2={padT + plotH}
-              stroke="#34d399"
-              strokeWidth="1.5"
-              strokeDasharray="4 2"
-            />
-          )}
-
-          {/* Axis */}
-          <line x1={padL} y1={padT + plotH} x2={padL + plotW} y2={padT + plotH} stroke="#475569" />
-          <line x1={padL} y1={padT} x2={padL} y2={padT + plotH} stroke="#475569" />
-
-          <text x={padL + plotW / 2} y={h - 6} textAnchor="middle" fill="#cbd5e1" fontSize="11">
-            能量 Energy (eV)
+          <text x={padL + plotW / 2} y={h - 9} textAnchor="middle" fontSize={12.5 * style.fontScale}>
+            Energy (eV)
           </text>
           <text
-            x={16}
+            x={18}
             y={padT + plotH / 2}
             textAnchor="middle"
-            fill="#cbd5e1"
-            fontSize="11"
-            transform={`rotate(-90 16 ${padT + plotH / 2})`}
+            fontSize={12.5 * style.fontScale}
+            transform={`rotate(-90 18 ${padT + plotH / 2})`}
           >
-            态密度 TDOS (states/eV)
+            TDOS (states/eV)
           </text>
         </svg>
       </div>
     </div>
   );
+
+  return isMaximized ? createPortal(content, document.body) : content;
 };
 
-// 5. SpectrumChart: UV-Vis / IR / Raman Spectrum
+// 5. SpectrumChart: Publication-Grade UV-Vis (Dual-Y) / IR (Descending cm^-1) / Raman / ECD / VCD
 export const SpectrumChart: React.FC<{ curve: SpectrumCurve }> = ({ curve }) => {
   const [hovered, setHovered] = useState<number | null>(null);
   const [isMaximized, setIsMaximized] = useState(false);
+  const specUpper = (curve?.spectrum_type || '').toUpperCase();
+  const isIrLike = specUpper.includes('IR') || specUpper.includes('VCD');
+  const isUvVis = specUpper.includes('UV');
+  const isSignedChiral = specUpper.includes('ECD') || specUpper.includes('VCD');
+  const [reverseXOverride, setReverseXOverride] = useState<boolean | null>(null);
+  const reverseX = reverseXOverride ?? isIrLike;
   const svgRef = useRef<SVGSVGElement | null>(null);
+
+  useEffect(() => {
+    setReverseXOverride(null);
+  }, [curve?.spectrum_type]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -610,43 +920,77 @@ export const SpectrumChart: React.FC<{ curve: SpectrumCurve }> = ({ curve }) => 
     exportSvgFigure(svgRef.current, `wavecraft_spectrum_${curve.spectrum_type || 'spec'}`, fmt, style, w, h);
   };
 
-  const w = isMaximized ? 1100 : 720;
-  const h = isMaximized ? 560 : 340;
-  const padL = 60;
-  const padR = 24;
-  const padT = 32;
-  const padB = 44;
+  const minX = Math.min(curve.x_values[0], curve.x_values[curve.x_values.length - 1]);
+  const maxX = Math.max(curve.x_values[0], curve.x_values[curve.x_values.length - 1]);
+
+  // Dual-Y for UV-Vis: Left Y = broadened epsilon curve, Right Y = oscillator strength f sticks
+  // Signed Y for ECD/VCD: preserves negative Cotton-effect bands cleanly!
+  const rawMinY = isSignedChiral
+    ? Math.min(0, ...curve.y_values, ...curve.peaks.map((p) => p.intensity))
+    : 0;
+  const rawMaxY = Math.max(
+    1e-5,
+    ...curve.y_values,
+    ...(isUvVis ? [] : curve.peaks.map((p) => p.intensity))
+  );
+  const yMin = isSignedChiral ? rawMinY * 1.12 : 0;
+  const yMax = rawMaxY * 1.12;
+  const maxStick = Math.max(1e-5, ...curve.peaks.map((p) => Math.abs(p.intensity))) * 1.15;
+
+  const w = isMaximized ? 1100 : 740;
+  const h = isMaximized ? 560 : 366;
+  const padL = Math.abs(yMax) >= 10000 ? 78 : Math.abs(yMax) >= 1000 ? 68 : 64;
+  const padR = isUvVis ? 66 : 26;
+  const padT = 38;
+  const padB = 48;
   const plotW = w - padL - padR;
   const plotH = h - padT - padB;
 
-  const minX = curve.x_values[0];
-  const maxX = curve.x_values[curve.x_values.length - 1];
-  const maxY = Math.max(1e-5, ...curve.y_values, ...curve.peaks.map((p) => p.intensity));
-
-  const xOf = (x: number) => padL + ((x - minX) / Math.max(1e-6, maxX - minX)) * plotW;
-  const yOf = (y: number) => padT + (1 - Math.max(0, y) / maxY) * plotH;
+  const xOf = (x: number) => {
+    const frac = (x - minX) / Math.max(1e-6, maxX - minX);
+    return padL + (reverseX ? 1 - frac : frac) * plotW;
+  };
+  const yOf = (y: number) => padT + (1 - (y - yMin) / Math.max(1e-9, yMax - yMin)) * plotH;
+  const yOfStick = (f: number) =>
+    isUvVis ? padT + (1 - Math.max(0, f) / maxStick) * plotH : yOf(f);
+  const yZero = yOf(0);
 
   const linePath = curve.x_values
     .map((x, i) => `${i === 0 ? 'M' : 'L'}${xOf(x).toFixed(1)},${yOf(curve.y_values[i]).toFixed(1)}`)
     .join(' ');
-  const areaPath = `${linePath} L${xOf(maxX).toFixed(1)},${(padT + plotH).toFixed(1)} L${xOf(minX).toFixed(1)},${(padT + plotH).toFixed(1)} Z`;
+  const areaPath = `${linePath} L${xOf(curve.x_values[curve.x_values.length - 1]).toFixed(1)},${yZero.toFixed(1)} L${xOf(curve.x_values[0]).toFixed(1)},${yZero.toFixed(1)} Z`;
+
+  // Pick top 3 strongest peaks for crisp λ_max / wavenumber callouts
+  const topPeaks = [...curve.peaks]
+    .sort((a, b) => Math.abs(b.intensity) - Math.abs(a.intensity))
+    .slice(0, 3);
+  const xTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => minX + (maxX - minX) * f);
+  const yTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => yMin + (yMax - yMin) * f);
+  const rTicks = isUvVis ? [0, 0.25, 0.5, 0.75, 1].map((f) => maxStick * f) : [];
 
   return (
     <div
       className={`glass-panel rounded-2xl p-4 transition-all duration-300 ${
         isMaximized
-          ? 'fixed inset-4 z-50 bg-[#070b12]/95 backdrop-blur-2xl flex flex-col justify-between shadow-2xl border border-sky-500/40'
+          ? 'fixed inset-4 z-50 bg-[#070b12] flex flex-col justify-between shadow-2xl border border-sky-500/40'
           : 'space-y-3'
       }`}
     >
       <div className="flex items-center justify-between flex-wrap gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <span className="text-xs font-bold text-slate-200">
             {curve.spectrum_type || '模拟展宽'} 光谱曲线
           </span>
           <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-800/80 text-violet-300">
-            {curve.peaks.length} 个特征吸收/振动峰
+            {curve.peaks.length} 个特征峰{isIrLike ? ' · 高→低波数' : isUvVis ? ' · 双Y轴 (ε / f)' : ''}
           </span>
+          <button
+            type="button"
+            onClick={() => setReverseXOverride(!reverseX)}
+            className="px-2 py-0.5 rounded-md bg-slate-900 border border-slate-700 text-[10px] text-slate-300 hover:text-sky-300 cursor-pointer"
+          >
+            {reverseX ? 'X轴: 降序 (高→低)' : 'X轴: 升序 (低→高)'}
+          </button>
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -687,18 +1031,31 @@ export const SpectrumChart: React.FC<{ curve: SpectrumCurve }> = ({ curve }) => 
           <SvgThemeScope style={style} scopeId="wc-svg-spectrum" />
           <defs>
             <linearGradient id="spectFill" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#a78bfa" stopOpacity="0.4" />
-              <stop offset="100%" stopColor="#a78bfa" stopOpacity="0.02" />
+              <stop offset="0%" stopColor={style.primaryColor} stopOpacity="0.28" />
+              <stop offset="100%" stopColor={style.primaryColor} stopOpacity="0.02" />
             </linearGradient>
           </defs>
 
+          {/* Zero baseline for signed ECD/VCD */}
+          {isSignedChiral && (
+            <line
+              x1={padL}
+              y1={yZero}
+              x2={padL + plotW}
+              y2={yZero}
+              stroke="#64748b"
+              strokeWidth="1"
+              strokeDasharray="4 3"
+            />
+          )}
+
           {/* Area fill under curve */}
-          <path d={areaPath} fill="url(#spectFill)" />
+          {!isSignedChiral && <path d={areaPath} fill="url(#spectFill)" />}
 
           {/* Stick peaks */}
           {curve.peaks.map((p, idx) => {
             const sx = xOf(p.x_value);
-            const sy = yOf(p.intensity);
+            const sy = Math.min(padT + plotH, Math.max(padT, yOfStick(p.intensity)));
             const isHov = hovered === idx;
             return (
               <g
@@ -709,47 +1066,123 @@ export const SpectrumChart: React.FC<{ curve: SpectrumCurve }> = ({ curve }) => 
               >
                 <line
                   x1={sx}
-                  y1={padT + plotH}
+                  y1={yZero}
                   x2={sx}
-                  y2={Math.max(padT, sy)}
-                  stroke={isHov ? '#f43f5e' : '#fb7185'}
-                  strokeWidth={isHov ? 2.5 : 1.5}
+                  y2={sy}
+                  stroke={style.secondaryColor}
+                  strokeWidth={isHov ? 2.4 : 1.4}
+                  opacity={isHov ? 1 : 0.85}
                 />
-                <circle cx={sx} cy={Math.max(padT, sy)} r={isHov ? 4 : 2.5} fill={isHov ? '#f43f5e' : '#fb7185'} />
+                <circle cx={sx} cy={sy} r={isHov ? 3.8 : 2.1} fill={style.secondaryColor} />
               </g>
             );
           })}
 
           {/* Broadened envelope curve */}
-          <path d={linePath} fill="none" stroke="#c084fc" strokeWidth="2.2" />
+          <path d={linePath} fill="none" stroke={style.primaryColor} strokeWidth="2.3" />
 
-          {/* Axes */}
-          <line x1={padL} y1={padT + plotH} x2={padL + plotW} y2={padT + plotH} stroke="#475569" />
-          <line x1={padL} y1={padT} x2={padL} y2={padT + plotH} stroke="#475569" />
-
-          {/* X ticks */}
-          {[0, 0.25, 0.5, 0.75, 1].map((f, i) => {
-            const xv = minX + (maxX - minX) * f;
+          {/* Top peak callouts (float cleanly above both stick and envelope curve) */}
+          {topPeaks.map((pk, i) => {
+            const sx = xOf(pk.x_value);
+            let nearestIdx = 0;
+            let bestDx = Infinity;
+            for (let j = 0; j < curve.x_values.length; j++) {
+              const dx = Math.abs(curve.x_values[j] - pk.x_value);
+              if (dx < bestDx) {
+                bestDx = dx;
+                nearestIdx = j;
+              }
+            }
+            const envY = yOf(curve.y_values[nearestIdx] ?? 0);
+            const stickY = yOfStick(pk.intensity);
+            const anchorY = pk.intensity >= 0 ? Math.min(stickY, envY) - 8 : Math.max(stickY, envY) + 14;
+            const sy = Math.max(padT + 14, Math.min(padT + plotH - 8, anchorY));
             return (
-              <text key={i} x={xOf(xv)} y={padT + plotH + 16} textAnchor="middle" fill="#94a3b8" fontSize="10" fontFamily="monospace">
-                {xv.toFixed(1)}
+              <text
+                key={`pk-${i}`}
+                x={sx}
+                y={sy}
+                textAnchor="middle"
+                fill="#dc2626"
+                fontSize="10"
+                fontWeight="700"
+                fontFamily="monospace"
+              >
+                {pk.x_value.toFixed(0)}
               </text>
             );
           })}
 
-          <text x={padL + plotW / 2} y={h - 6} textAnchor="middle" fill="#cbd5e1" fontSize="11">
-            {curve.x_label || '波长 / 波数 (nm / cm⁻¹)'}
+          {/* Axis Frame (4-sided Box OR Bottom-Left L-Axes) */}
+          <SvgAxisFrame
+            axisFrame={style.axisFrame}
+            padL={padL}
+            padT={padT}
+            plotW={plotW}
+            plotH={plotH}
+            borderColor={style.borderColor}
+          />
+
+          {/* X ticks */}
+          {xTicks.map((xv, i) => (
+            <g key={`sxt-${i}`}>
+              <line x1={xOf(xv)} y1={padT + plotH} x2={xOf(xv)} y2={padT + plotH - 5} stroke="#475569" strokeWidth="1.2" />
+              <text x={xOf(xv)} y={padT + plotH + 17} textAnchor="middle" fill="#94a3b8" fontSize="11" fontFamily="monospace">
+                {xv.toFixed(0)}
+              </text>
+            </g>
+          ))}
+
+          {/* Left Y ticks */}
+          {yTicks.map((yv, i) => (
+            <g key={`syt-${i}`}>
+              <line x1={padL} y1={yOf(yv)} x2={padL + 5} y2={yOf(yv)} stroke="#475569" strokeWidth="1.2" />
+              <text x={padL - 7} y={yOf(yv) + 4} textAnchor="end" fill="#94a3b8" fontSize="10.5" fontFamily="monospace">
+                {Math.abs(yv) >= 1000 ? yv.toFixed(0) : yv.toFixed(2)}
+              </text>
+            </g>
+          ))}
+
+          {/* Right Y ticks (Oscillator Strength f for UV-Vis) */}
+          {rTicks.map((fv, i) => {
+            const ry = padT + (1 - fv / maxStick) * plotH;
+            return (
+              <g key={`ryt-${i}`}>
+                <line x1={padL + plotW} y1={ry} x2={padL + plotW - 5} y2={ry} stroke="#e11d48" strokeWidth="1.2" />
+                <text x={padL + plotW + 7} y={ry + 4} textAnchor="start" fill="#e11d48" fontSize="10.5" fontFamily="monospace">
+                  {fv.toFixed(2)}
+                </text>
+              </g>
+            );
+          })}
+
+          <text x={padL + plotW / 2} y={h - 8} textAnchor="middle" fill="#cbd5e1" fontSize="12" fontWeight="700">
+            {curve.x_label || (isIrLike ? 'Wavenumber (cm⁻¹)' : 'Wavelength (nm)')}
           </text>
           <text
-            x={16}
+            x={18}
             y={padT + plotH / 2}
             textAnchor="middle"
             fill="#cbd5e1"
-            fontSize="11"
-            transform={`rotate(-90 16 ${padT + plotH / 2})`}
+            fontSize="12"
+            fontWeight="700"
+            transform={`rotate(-90 18 ${padT + plotH / 2})`}
           >
-            {curve.y_label || '吸收强度 (Absorbance / Intensity)'}
+            {curve.y_label || (isUvVis ? 'ε (L mol⁻¹ cm⁻¹)' : 'Intensity')}
           </text>
+          {isUvVis && (
+            <text
+              x={w - 14}
+              y={padT + plotH / 2}
+              textAnchor="middle"
+              fill="#e11d48"
+              fontSize="11.5"
+              fontWeight="700"
+              transform={`rotate(90 ${w - 14} ${padT + plotH / 2})`}
+            >
+              Oscillator Strength (f)
+            </text>
+          )}
         </svg>
       </div>
     </div>
@@ -1034,10 +1467,18 @@ export const NciScatterChart: React.FC<{
     }
     ctx.restore();
 
-    // 4-sided publication frame border + inward tick marks
+    // Publication frame border (supports 4-sided Box vs Bottom-Left L-Axes!) + inward tick marks
     ctx.strokeStyle = borderCol;
     ctx.lineWidth = 2.0;
-    ctx.strokeRect(padL, padT, plotW, plotH);
+    if (style.axisFrame === 'l-axes') {
+      ctx.beginPath();
+      ctx.moveTo(padL, padT);
+      ctx.lineTo(padL, padT + plotH);
+      ctx.lineTo(padL + plotW, padT + plotH);
+      ctx.stroke();
+    } else {
+      ctx.strokeRect(padL, padT, plotW, plotH);
+    }
 
     ctx.font = `${fw} ${tickFs}px ${ff}`;
     ctx.fillStyle = fg;
@@ -1048,8 +1489,10 @@ export const NciScatterChart: React.FC<{
       ctx.beginPath();
       ctx.moveTo(px, padT + plotH);
       ctx.lineTo(px, padT + plotH - 7);
-      ctx.moveTo(px, padT);
-      ctx.lineTo(px, padT + 7);
+      if (style.axisFrame !== 'l-axes') {
+        ctx.moveTo(px, padT);
+        ctx.lineTo(px, padT + 7);
+      }
       ctx.stroke();
       ctx.fillText(xt === 0 ? '0.00' : xt.toFixed(3).replace(/0$/, ''), px, padT + plotH + 8);
     }
@@ -1061,8 +1504,10 @@ export const NciScatterChart: React.FC<{
       ctx.beginPath();
       ctx.moveTo(padL, py);
       ctx.lineTo(padL + 7, py);
-      ctx.moveTo(padL + plotW, py);
-      ctx.lineTo(padL + plotW - 7, py);
+      if (style.axisFrame !== 'l-axes') {
+        ctx.moveTo(padL + plotW, py);
+        ctx.lineTo(padL + plotW - 7, py);
+      }
       ctx.stroke();
       const label = maxY < 0.1 ? yt.toFixed(3) : maxY < 1.0 ? yt.toFixed(2) : yt.toFixed(1);
       ctx.fillText(label, padL - 9, py);
@@ -1156,7 +1601,7 @@ export const NciScatterChart: React.FC<{
     <div
       className={`glass-panel rounded-2xl p-4 transition-all duration-300 ${
         isMaximized
-          ? 'fixed inset-4 z-50 bg-[#070b12]/95 backdrop-blur-2xl flex flex-col justify-between shadow-2xl border border-sky-500/40'
+          ? 'fixed inset-4 z-50 bg-[#070b12] flex flex-col justify-between shadow-2xl border border-sky-500/40'
           : 'space-y-3'
       }`}
     >
@@ -1324,7 +1769,7 @@ export const LineProfileChart: React.FC<{
     <div
       className={`glass-panel rounded-2xl p-4 transition-all duration-300 ${
         isMaximized
-          ? 'fixed inset-4 z-50 bg-[#070b12]/95 backdrop-blur-2xl flex flex-col justify-between shadow-2xl border border-sky-500/40'
+          ? 'fixed inset-4 z-50 bg-[#070b12] flex flex-col justify-between shadow-2xl border border-sky-500/40'
           : 'space-y-3'
       }`}
     >
@@ -1366,9 +1811,15 @@ export const LineProfileChart: React.FC<{
           className="w-full h-auto rounded-xl border border-slate-300/60"
         >
           <SvgThemeScope style={style} scopeId="wc-svg-line-profile" />
-          <path d={linePath} fill="none" stroke="#22d3ee" strokeWidth="2.2" />
-          <line x1={padL} y1={padT + plotH} x2={padL + plotW} y2={padT + plotH} stroke="#475569" />
-          <line x1={padL} y1={padT} x2={padL} y2={padT + plotH} stroke="#475569" />
+          <path d={linePath} fill="none" stroke={style.primaryColor} strokeWidth="2.3" />
+          <SvgAxisFrame
+            axisFrame={style.axisFrame}
+            padL={padL}
+            padT={padT}
+            plotW={plotW}
+            plotH={plotH}
+            borderColor={style.borderColor}
+          />
           {[0, 0.25, 0.5, 0.75, 1].map((f, i) => {
             const xv = minX + (maxX - minX) * f;
             return (

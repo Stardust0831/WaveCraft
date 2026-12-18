@@ -1,18 +1,22 @@
-import React, { useMemo, useState, useEffect } from 'react';
+import React, { useMemo, useRef, useState, useEffect } from 'react';
 import {
-  Bookmark,
   Check,
   CheckCircle2,
   Clock,
   Copy,
   Download,
+  FileCode,
+  FolderOutput,
   GitMerge,
   Hexagon,
+  History,
   Loader2,
   Play,
-  Plus,
+  RotateCcw,
   Search,
+  Send,
   Share2,
+  Square,
   Star,
   Terminal,
   Trash2,
@@ -23,11 +27,14 @@ import {
 import { api } from '../api/client';
 import type {
   AromaticityResult,
+  BatchJobRecord,
+  BatchJobSnapshot,
   CdftAtomEntry,
   CriticalPoint,
   CustomMenuTemplate,
   EspSurfaceResult,
   FuzzyResult,
+  GeneratedFileInfo,
   MenuCategory,
   MenuFunctionTemplate,
   MoleculeInspection,
@@ -64,13 +71,240 @@ export const AdvancedToolsWorkspace: React.FC<{
   const [heavyOnly, setHeavyOnly] = useState(true);
   const [espRes, setEspRes] = useState<EspSurfaceResult | null>(null);
   const [espSpacing, setEspSpacing] = useState(0.25);
+  const [show3dDipole, setShow3dDipole] = useState(true);
+  const [show3dPlanarity, setShow3dPlanarity] = useState(false);
+  const [batchScanDir, setBatchScanDir] = useState('');
+  const [batchRecursive, setBatchRecursive] = useState(false);
   const [batchPathsText, setBatchPathsText] = useState(
     '/path/to/mol01.fchk\n/path/to/mol02.fchk\n/path/to/mol03.fchk'
   );
+  const [batchIncludeDipole, setBatchIncludeDipole] = useState(true);
+  const [batchIncludeMpp, setBatchIncludeMpp] = useState(true);
   const [batchIncludeEsp, setBatchIncludeEsp] = useState(false);
-  const [batchRows, setBatchRows] = useState<BatchWorkflowRow[]>([]);
+  const [batchConcurrency, setBatchConcurrency] = useState(2);
+  const [batchJobId, setBatchJobId] = useState<string | null>(null);
+  const [batchJobStatus, setBatchJobStatus] = useState<string>('');
+  const [batchSnapshots, setBatchSnapshots] = useState<BatchJobSnapshot[]>([]);
+  const [persistedBatchJobs, setPersistedBatchJobs] = useState<BatchJobRecord[]>([]);
+  const [batchNotice, setBatchNotice] = useState<string | null>(null);
+  const [batchProgress, setBatchProgress] = useState<{ done: number; total: number; succeeded: number; failed: number }>({
+    done: 0,
+    total: 0,
+    succeeded: 0,
+    failed: 0,
+  });
+  const [batchRows, setBatchRows] = useState<
+    (BatchWorkflowRow & { status?: string; error?: string | null; duration_ms?: number })[]
+  >([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const loadPersistedJobIntoUi = (job: BatchJobRecord) => {
+    setBatchJobId(job.job_id);
+    setBatchJobStatus(job.status);
+    setBatchRows(job.rows);
+    setBatchSnapshots(job.snapshots || []);
+    setBatchProgress({
+      done: job.done,
+      total: job.total,
+      succeeded: job.succeeded,
+      failed: job.failed,
+    });
+    setBatchPathsText(job.rows.map((r) => r.file_path).join('\n'));
+    if (job.include_dipole !== undefined) setBatchIncludeDipole(job.include_dipole);
+    if (job.include_mpp !== undefined) setBatchIncludeMpp(job.include_mpp);
+    if (job.include_esp !== undefined) setBatchIncludeEsp(job.include_esp);
+    setBatchConcurrency(job.concurrency || 2);
+  };
+
+  // Restore persisted queue state on startup so restarting WaveCraft never loses batch jobs!
+  useEffect(() => {
+    api
+      .listBatchJobs()
+      .then((res) => {
+        const list = res.jobs || [];
+        setPersistedBatchJobs(list);
+        if (list.length > 0 && !batchJobId) {
+          loadPersistedJobIntoUi(list[0]);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!batchJobId || batchJobStatus !== 'running') return;
+    const timer = window.setInterval(async () => {
+      try {
+        const snap = await api.getBatchJob(batchJobId);
+        setBatchRows(snap.rows);
+        setBatchJobStatus(snap.status);
+        setBatchSnapshots(snap.snapshots || []);
+        setBatchProgress({
+          done: snap.done,
+          total: snap.total,
+          succeeded: snap.succeeded,
+          failed: snap.failed,
+        });
+        if (snap.status !== 'running') {
+          setBusy(false);
+          api.listBatchJobs().then((r) => setPersistedBatchJobs(r.jobs || [])).catch(() => {});
+        }
+      } catch {
+        // transient poll error
+      }
+    }, 900);
+    return () => window.clearInterval(timer);
+  }, [batchJobId, batchJobStatus]);
+
+  const handleRollbackBatch = async (
+    mode: 'reset_failed' | 'reset_all' | 'restore_snapshot',
+    snapshotIndex?: number
+  ) => {
+    if (!batchJobId) return;
+    setError(null);
+    try {
+      const updated = await api.rollbackBatchJob(batchJobId, mode, snapshotIndex);
+      loadPersistedJobIntoUi(updated);
+      setBatchNotice(
+        mode === 'reset_all'
+          ? '已回滚队列全部条目至初始待运行状态（回滚前自动保存了备份快照）'
+          : mode === 'restore_snapshot'
+            ? `已回滚恢复至历史快照 #${(snapshotIndex ?? 0) + 1}`
+            : '已将失败/跳过项回滚重置为 pending，可随时断点续跑'
+      );
+      setTimeout(() => setBatchNotice(null), 4000);
+      api.listBatchJobs().then((r) => setPersistedBatchJobs(r.jobs || [])).catch(() => {});
+    } catch (e: any) {
+      setError(e.message || '队列状态回滚失败');
+    }
+  };
+
+  const handleExportBatchWorkflowScript = (fmt: 'py' | 'sh' | 'bat' | 'json') => {
+    const filePaths = batchPathsText
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (filePaths.length === 0) return;
+
+    let content = '';
+    let filename = `wavecraft_batch_workflow.${fmt}`;
+    if (fmt === 'json') {
+      content = JSON.stringify(
+        {
+          version: 1,
+          exported_at: new Date().toISOString(),
+          include_dipole: batchIncludeDipole,
+          include_mpp: batchIncludeMpp,
+          include_esp: batchIncludeEsp,
+          concurrency: batchConcurrency,
+          file_paths: filePaths,
+          rows: batchRows,
+        },
+        null,
+        2
+      );
+      filename = 'wavecraft_batch_queue_state.json';
+    } else if (fmt === 'py') {
+      const pyFiles = JSON.stringify(filePaths, null, 2);
+      content = `#!/usr/bin/env python3
+"""WaveCraft Reproducible Multiwfn Batch Workflow Script"""
+import os, subprocess, sys
+from pathlib import Path
+
+MULTIWFN = os.environ.get("MULTIWFN_BIN", "Multiwfn")
+FILES = ${pyFiles}
+
+def run_mwfn(f: str, cmds: list[str], tag: str):
+    p = subprocess.run([MULTIWFN, f], input="\\n".join(cmds) + "\\n", text=True, capture_output=True)
+    out_log = Path(f).with_suffix(f".{tag}.mwfn.log")
+    out_log.write_text(p.stdout, encoding="utf-8", errors="replace")
+    print(f"[{tag}] {Path(f).name}: exit={p.returncode} -> {out_log.name}")
+
+for fp in FILES:
+    if not Path(fp).is_file():
+        print(f"[SKIP] Not found: {fp}")
+        continue
+${batchIncludeDipole ? '    run_mwfn(fp, ["300", "5", "0", "q"], "dipole")\n' : ''}${batchIncludeMpp ? '    run_mwfn(fp, ["200", "21", "a", "q"], "mpp")\n' : ''}${batchIncludeEsp ? '    run_mwfn(fp, ["12", "3", "0.35", "0", "-1", "q"], "esp")\n' : ''}print("Batch workflow completed.")
+`;
+    } else if (fmt === 'sh') {
+      const bashArr = filePaths.map((f) => `  "${f.replace(/"/g, '\\"')}"`).join('\n');
+      content = `#!/bin/bash
+# WaveCraft Reproducible Multiwfn Batch Workflow (Linux / HPC)
+set -e
+MULTIWFN="\${MULTIWFN_BIN:-Multiwfn}"
+FILES=(
+${bashArr}
+)
+for fp in "\${FILES[@]}"; do
+  echo "=== Processing: $fp ==="
+${batchIncludeDipole ? '  printf "300\\n5\\n0\\nq\\n" | "$MULTIWFN" "$fp" > "${fp}.dipole.log"\n' : ''}${batchIncludeMpp ? '  printf "200\\n21\\na\\nq\\n" | "$MULTIWFN" "$fp" > "${fp}.mpp.log"\n' : ''}${batchIncludeEsp ? '  printf "12\\n3\\n0.35\\n0\\n-1\\nq\\n" | "$MULTIWFN" "$fp" > "${fp}.esp.log"\n' : ''}done
+echo "All molecules completed."
+`;
+    } else {
+      const lines = [
+        '@echo off',
+        'chcp 65001 >nul',
+        'setlocal enabledelayedexpansion',
+        'if "%MULTIWFN_BIN%"=="" set "MULTIWFN_BIN=Multiwfn.exe"',
+        ...filePaths.flatMap((fp) => {
+          const safe = fp.replace(/"/g, '');
+          const blk = [`echo === Processing: ${safe} ===`];
+          if (batchIncludeDipole) blk.push(`(echo 300& echo 5& echo 0& echo q) | "%MULTIWFN_BIN%" "${safe}" > "${safe}.dipole.log"`);
+          if (batchIncludeMpp) blk.push(`(echo 200& echo 21& echo a& echo q) | "%MULTIWFN_BIN%" "${safe}" > "${safe}.mpp.log"`);
+          if (batchIncludeEsp) blk.push(`(echo 12& echo 3& echo 0.35& echo 0& echo -1& echo q) | "%MULTIWFN_BIN%" "${safe}" > "${safe}.esp.log"`);
+          return blk;
+        }),
+        'echo Batch workflow completed.',
+      ];
+      content = lines.join('\r\n') + '\r\n';
+    }
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportBatchJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      if (Array.isArray(parsed.file_paths) && parsed.file_paths.length > 0) {
+        setBatchPathsText(parsed.file_paths.join('\n'));
+      }
+      if (typeof parsed.include_dipole === 'boolean') setBatchIncludeDipole(parsed.include_dipole);
+      if (typeof parsed.include_mpp === 'boolean') setBatchIncludeMpp(parsed.include_mpp);
+      if (typeof parsed.include_esp === 'boolean') setBatchIncludeEsp(parsed.include_esp);
+      if (typeof parsed.concurrency === 'number') setBatchConcurrency(parsed.concurrency);
+      if (Array.isArray(parsed.rows)) setBatchRows(parsed.rows);
+      setBatchNotice('已从 JSON 快照恢复批量队列配置与状态');
+      setTimeout(() => setBatchNotice(null), 3500);
+    } catch (err: any) {
+      setError(`导入队列快照失败: ${err?.message || 'JSON 格式错误'}`);
+    }
+  };
+
+  const handleScanBatchDir = async () => {
+    if (!batchScanDir.trim()) return;
+    setError(null);
+    try {
+      const res = await api.scanBatchDir({
+        dir_path: batchScanDir.trim(),
+        recursive: batchRecursive,
+      });
+      if (res.file_paths.length === 0) {
+        setError('指定目录未发现支持的波函数文件 (.fchk/.fch/.wfn/.wfx/.molden/.gbw/.chk)');
+        return;
+      }
+      setBatchPathsText(res.file_paths.join('\n'));
+    } catch (e: any) {
+      setError(e.message || '目录扫描失败');
+    }
+  };
 
   const runPlanarity = async () => {
     if (!inspection) return;
@@ -102,26 +336,46 @@ export const AdvancedToolsWorkspace: React.FC<{
     }
   };
 
-  const runBatchWorkflow = async () => {
+  const runBatchWorkflow = async (retryFailedOnly = false) => {
     const file_paths = batchPathsText
       .split(/\r?\n/)
       .map((s) => s.trim())
       .filter(Boolean);
     if (file_paths.length === 0) return;
+    const skip_paths = retryFailedOnly
+      ? batchRows.filter((r) => r.status === 'done').map((r) => r.file_path)
+      : [];
     setBusy(true);
     setError(null);
     try {
-      const res = await api.runOscBatchWorkflow({
+      const created = await api.createBatchJob({
         file_paths,
-        include_mpp: true,
+        include_dipole: batchIncludeDipole,
+        include_mpp: batchIncludeMpp,
         include_esp: batchIncludeEsp,
         esp_grid_spacing: 0.35,
+        concurrency: batchConcurrency,
+        skip_paths,
       });
-      setBatchRows(res.rows);
+      setBatchJobId(created.job_id);
+      setBatchJobStatus('running');
+      setBatchProgress({ done: skip_paths.length, total: created.total, succeeded: skip_paths.length, failed: 0 });
+      const snap = await api.getBatchJob(created.job_id);
+      setBatchRows(snap.rows);
     } catch (e: any) {
-      setError(e.message || '多分子批处理工作流执行失败');
-    } finally {
+      setError(e.message || '提交异步多分子批量队列失败');
       setBusy(false);
+    }
+  };
+
+  const cancelBatchJob = async () => {
+    if (!batchJobId) return;
+    try {
+      await api.cancelBatchJob(batchJobId);
+      setBatchJobStatus('cancelled');
+      setBusy(false);
+    } catch {
+      // ignore
     }
   };
 
@@ -248,16 +502,52 @@ export const AdvancedToolsWorkspace: React.FC<{
               </div>
             </div>
 
+            <div className="flex flex-wrap items-center gap-3 px-1 text-[11px] text-slate-300">
+              {multipoleRes?.dipole_xyz_debye && (
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={show3dDipole}
+                    onChange={(e) => setShow3dDipole(e.target.checked)}
+                    className="accent-amber-400"
+                  />
+                  <span>3D 叠加偶极矢量箭头 ({multipoleRes.dipole_debye?.toFixed(2)} D)</span>
+                </label>
+              )}
+              {planarityRes && planarityRes.atom_deviations.length > 0 && (
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={show3dPlanarity}
+                    onChange={(e) => setShow3dPlanarity(e.target.checked)}
+                    className="accent-cyan-400"
+                  />
+                  <span>3D 平面性 d_s 蓝白红着色 (MPP={planarityRes.mpp_angstrom?.toFixed(3)} Å)</span>
+                </label>
+              )}
+            </div>
+
             <Molecule3DCanvas
               atoms={inspection?.atoms || []}
               bonds={inspection?.bonds || []}
               criticalPoints={cps}
-              title={`3D AIM 临界点图谱 (${cps.length} 个临界点)`}
+              dipoleVector={
+                show3dDipole && multipoleRes?.dipole_xyz_debye
+                  ? {
+                      x: multipoleRes.dipole_xyz_debye[0],
+                      y: multipoleRes.dipole_xyz_debye[1],
+                      z: multipoleRes.dipole_xyz_debye[2],
+                      total: multipoleRes.dipole_debye ?? undefined,
+                    }
+                  : null
+              }
+              atomDeviations={show3dPlanarity ? planarityRes?.atom_deviations : undefined}
+              title={`3D 高级量子图谱 (${cps.length} 个临界点${show3dDipole && multipoleRes?.dipole_xyz_debye ? ' · 偶极矢量' : ''}${show3dPlanarity && planarityRes ? ' · MPP着色' : ''})`}
               heightClass="h-[420px]"
             />
 
             <div className="glass-panel rounded-2xl p-4">
-              <div className="max-h-[200px] overflow-y-auto rounded-xl border border-slate-800">
+              <div className="min-h-[140px] max-h-[70vh] resize-y overflow-y-auto rounded-xl border border-slate-800">
                 <table className="w-full text-xs font-mono">
                   <thead className="bg-slate-900 text-slate-400 sticky top-0">
                     <tr>
@@ -439,17 +729,23 @@ export const AdvancedToolsWorkspace: React.FC<{
       {/* Fuzzy Atomic Space (Menu 15) & CDFT + Multipole (Menu 22 & 300-5) */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
         <div className="xl:col-span-6 glass-panel rounded-2xl p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
             <h3 className="text-sm font-bold text-slate-100">
               Fuzzy 模糊原子空间 · 局域/离域指数 (Menu 15)
             </h3>
-            <button
-              disabled={busy || !inspection}
-              onClick={runFuzzy}
-              className="px-3.5 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-400/35 text-xs font-semibold cursor-pointer disabled:opacity-50"
-            >
-              计算 LI / DI 矩阵
-            </button>
+            <div className="flex items-center gap-2">
+              <ExportToolbar
+                title={`${inspection?.file_name || 'mol'}_fuzzy_li`}
+                rows={fuzzyRes?.li_entries}
+              />
+              <button
+                disabled={busy || !inspection}
+                onClick={runFuzzy}
+                className="px-3.5 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-400/35 text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                计算 LI / DI 矩阵
+              </button>
+            </div>
           </div>
 
           {fuzzyRes && fuzzyRes.li_entries.length > 0 ? (
@@ -504,26 +800,54 @@ export const AdvancedToolsWorkspace: React.FC<{
         </div>
 
         <div className="xl:col-span-6 glass-panel rounded-2xl p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
             <h3 className="text-sm font-bold text-slate-100">
               概念 DFT (OW-Fukui) 与电多极矩 (Menu 22 / 300)
             </h3>
-            <button
-              disabled={busy || !inspection}
-              onClick={runCdftAndMultipole}
-              className="px-3.5 py-1.5 rounded-xl bg-violet-500/20 hover:bg-violet-500/30 text-violet-200 border border-violet-400/35 text-xs font-semibold cursor-pointer disabled:opacity-50"
-            >
-              计算反应性与偶极矩
-            </button>
+            <div className="flex items-center gap-2">
+              <ExportToolbar
+                title={`${inspection?.file_name || 'mol'}_cdft_multipole`}
+                rows={
+                  cdftEntries.length > 0
+                    ? cdftEntries
+                    : multipoleRes
+                      ? [
+                          {
+                            Dipole_Debye: multipoleRes.dipole_debye,
+                            Mu_X: multipoleRes.dipole_xyz_debye?.[0],
+                            Mu_Y: multipoleRes.dipole_xyz_debye?.[1],
+                            Mu_Z: multipoleRes.dipole_xyz_debye?.[2],
+                            R2_au: multipoleRes.spatial_extent_r2,
+                          },
+                        ]
+                      : undefined
+                }
+              />
+              <button
+                disabled={busy || !inspection}
+                onClick={runCdftAndMultipole}
+                className="px-3.5 py-1.5 rounded-xl bg-violet-500/20 hover:bg-violet-500/30 text-violet-200 border border-violet-400/35 text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                计算反应性与偶极矩
+              </button>
+            </div>
           </div>
 
           {multipoleRes && (
-            <div className="grid grid-cols-2 gap-2 text-xs font-mono">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs font-mono">
               <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
                 总偶极矩:{' '}
                 <b className="text-sky-300">
                   {multipoleRes.dipole_debye !== undefined && multipoleRes.dipole_debye !== null
                     ? `${multipoleRes.dipole_debye.toFixed(4)} Debye`
+                    : '—'}
+                </b>
+              </div>
+              <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                分量 (X, Y, Z):{' '}
+                <b className="text-amber-300">
+                  {multipoleRes.dipole_xyz_debye
+                    ? multipoleRes.dipole_xyz_debye.map((v) => v.toFixed(2)).join(', ')
                     : '—'}
                 </b>
               </div>
@@ -594,6 +918,10 @@ export const AdvancedToolsWorkspace: React.FC<{
                 />
                 <span>仅重原子</span>
               </label>
+              <ExportToolbar
+                title={`${inspection?.file_name || 'mol'}_mpp_planarity`}
+                rows={planarityRes?.atom_deviations}
+              />
               <button
                 disabled={busy || !inspection}
                 onClick={runPlanarity}
@@ -666,6 +994,10 @@ export const AdvancedToolsWorkspace: React.FC<{
                 onChange={(e) => setEspSpacing(Number(e.target.value) || 0.25)}
                 className="w-16 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-xs font-mono text-slate-200"
               />
+              <ExportToolbar
+                title={`${inspection?.file_name || 'mol'}_esp_surface_stats`}
+                rows={espRes ? [espRes as Record<string, any>] : undefined}
+              />
               <button
                 disabled={busy || !inspection}
                 onClick={runEspSurface}
@@ -714,52 +1046,222 @@ export const AdvancedToolsWorkspace: React.FC<{
         </div>
       </div>
 
-      {/* 多分子有机光电体系批处理对比工作流 */}
+      {/* 异步多分子批量处理队列引擎（最多 500 分子 · 并发控制 · 取消/断点续跑） */}
       <div className="glass-panel rounded-2xl p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-bold text-slate-100">
-              多分子批量分析工作流（HOMO/LUMO + 偶极矩 + MPP/SDP + ESP）
+              异步多分子批量分析队列（支持 500 分子 · 并发控制 · 目录扫描 · 断点续跑）
             </h3>
             <p className="text-xs text-slate-400">
-              每行一个波函数文件路径（支持 .fchk / .wfn / .wfx / .molden / .gbw 等），一键汇总电子结构、偶极矩与平面性对比表
+              后台非阻塞队列执行（永不因大批量超时断连），单分子错误独立隔离并显示原因，支持一键三线表导出
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <label className="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={batchIncludeEsp}
-                onChange={(e) => setBatchIncludeEsp(e.target.checked)}
-              />
-              <span>含 ESP 描述符 (较耗时)</span>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <label className="flex items-center gap-1 text-slate-300 cursor-pointer">
+              <input type="checkbox" checked={batchIncludeDipole} onChange={(e) => setBatchIncludeDipole(e.target.checked)} />
+              <span>偶极矩</span>
             </label>
-            <button
-              disabled={busy}
-              onClick={runBatchWorkflow}
-              className="px-4 py-1.5 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-500 text-slate-950 font-bold text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            <label className="flex items-center gap-1 text-slate-300 cursor-pointer">
+              <input type="checkbox" checked={batchIncludeMpp} onChange={(e) => setBatchIncludeMpp(e.target.checked)} />
+              <span>MPP/SDP</span>
+            </label>
+            <label className="flex items-center gap-1 text-slate-300 cursor-pointer">
+              <input type="checkbox" checked={batchIncludeEsp} onChange={(e) => setBatchIncludeEsp(e.target.checked)} />
+              <span>ESP(耗时)</span>
+            </label>
+            <select
+              value={batchConcurrency}
+              onChange={(e) => setBatchConcurrency(Number(e.target.value))}
+              className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-200"
             >
-              {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
-              <span>运行批处理对比</span>
-            </button>
+              {[1, 2, 3, 4].map((c) => (
+                <option key={c} value={c}>
+                  {c} 并发
+                </option>
+              ))}
+            </select>
+            {batchJobStatus === 'running' ? (
+              <button
+                onClick={cancelBatchJob}
+                className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs cursor-pointer"
+              >
+                中止队列
+              </button>
+            ) : (
+              <>
+                <button
+                  disabled={busy}
+                  onClick={() => runBatchWorkflow(false)}
+                  className="px-4 py-1.5 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-500 text-slate-950 font-bold text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
+                  <span>启动异步批量队列</span>
+                </button>
+                {batchRows.some((r) => r.status === 'error' || r.status === 'skipped') && (
+                  <button
+                    disabled={busy}
+                    onClick={() => runBatchWorkflow(true)}
+                    className="px-3 py-1.5 rounded-xl bg-amber-500/20 border border-amber-400/40 text-amber-200 font-semibold text-xs cursor-pointer"
+                  >
+                    断点续跑/重试失败
+                  </button>
+                )}
+              </>
+            )}
             <ExportToolbar title="wavecraft_batch_summary" rows={batchRows} />
           </div>
         </div>
+
+        {/* Folder scanner */}
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            value={batchScanDir}
+            onChange={(e) => setBatchScanDir(e.target.value)}
+            placeholder="输入包含波函数文件的文件夹路径，点击右侧「扫描目录」自动导入全部文件..."
+            className="flex-1 min-w-[240px] bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs font-mono text-slate-200"
+          />
+          <label className="flex items-center gap-1 text-xs text-slate-400 cursor-pointer">
+            <input type="checkbox" checked={batchRecursive} onChange={(e) => setBatchRecursive(e.target.checked)} />
+            <span>递归子目录</span>
+          </label>
+          <button
+            type="button"
+            onClick={handleScanBatchDir}
+            className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-sky-200 cursor-pointer"
+          >
+            扫描目录
+          </button>
+        </div>
+
+        {/* Queue Persistence, Rollback Snapshots & Reproducible Workflow Script Export Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-900/75 border border-slate-800 text-[11px]">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1 text-slate-300 font-semibold">
+              <History className="w-3.5 h-3.5 text-sky-400" />
+              <span>状态持久化与回滚:</span>
+            </span>
+            {persistedBatchJobs.length > 0 && (
+              <select
+                value={batchJobId || ''}
+                onChange={(e) => {
+                  const found = persistedBatchJobs.find((j) => j.job_id === e.target.value);
+                  if (found) loadPersistedJobIntoUi(found);
+                }}
+                className="bg-slate-950 border border-slate-700 rounded-lg px-2 py-0.5 text-[11px] text-slate-200"
+                title="自动从磁盘恢复历史队列记录"
+              >
+                {persistedBatchJobs.map((j) => (
+                  <option key={j.job_id} value={j.job_id}>
+                    {j.job_id} ({j.status} · {j.succeeded}/{j.total})
+                  </option>
+                ))}
+              </select>
+            )}
+            {batchJobId && batchJobStatus !== 'running' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleRollbackBatch('reset_failed')}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-amber-200 cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>回滚失败项</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleRollbackBatch('reset_all')}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>重置全部</span>
+                </button>
+                {batchSnapshots.length > 0 && (
+                  <select
+                    defaultValue=""
+                    onChange={(e) => {
+                      if (e.target.value !== '') {
+                        handleRollbackBatch('restore_snapshot', Number(e.target.value));
+                        e.target.value = '';
+                      }
+                    }}
+                    className="bg-slate-950 border border-slate-700 rounded-lg px-2 py-0.5 text-[11px] text-cyan-200"
+                  >
+                    <option value="">恢复检查点快照 ({batchSnapshots.length})...</option>
+                    {batchSnapshots.map((s, idx) => (
+                      <option key={idx} value={idx}>
+                        #{idx + 1} {s.label} ({s.succeeded}/{s.rows.length})
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 text-slate-400">
+              <FileCode className="w-3.5 h-3.5 text-emerald-400" />
+              <span>导出工作流脚本:</span>
+            </span>
+            {(['py', 'sh', 'bat', 'json'] as const).map((fmt) => (
+              <button
+                key={fmt}
+                type="button"
+                onClick={() => handleExportBatchWorkflowScript(fmt)}
+                className="px-2 py-0.5 rounded-lg bg-slate-950 hover:bg-emerald-500/20 border border-slate-700 hover:border-emerald-400/40 text-slate-200 font-mono cursor-pointer"
+              >
+                .{fmt}
+              </button>
+            ))}
+            <label className="px-2 py-0.5 rounded-lg bg-slate-950 hover:bg-sky-500/20 border border-slate-700 hover:border-sky-400/40 text-sky-300 cursor-pointer">
+              导入JSON
+              <input type="file" accept=".json,application/json" onChange={handleImportBatchJson} className="hidden" />
+            </label>
+          </div>
+        </div>
+
+        {batchNotice && (
+          <div className="px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-xs text-emerald-200">
+            {batchNotice}
+          </div>
+        )}
+
+        {batchProgress.total > 0 && (
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[11px] font-mono text-slate-300">
+              <span>
+                队列状态: <b className="text-sky-300">{batchJobStatus || 'ready'}</b> ({batchProgress.done}/{batchProgress.total})
+              </span>
+              <span>
+                成功 <b className="text-emerald-300">{batchProgress.succeeded}</b> · 失败{' '}
+                <b className="text-rose-300">{batchProgress.failed}</b>
+              </span>
+            </div>
+            <div className="w-full h-2 rounded-full bg-slate-900 overflow-hidden border border-slate-800">
+              <div
+                className="h-full bg-gradient-to-r from-sky-500 to-emerald-400 transition-all duration-300"
+                style={{ width: `${Math.min(100, (batchProgress.done / Math.max(1, batchProgress.total)) * 100)}%` }}
+              />
+            </div>
+          </div>
+        )}
 
         <textarea
           value={batchPathsText}
           onChange={(e) => setBatchPathsText(e.target.value)}
           rows={3}
           className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-xs font-mono text-slate-200"
-          placeholder="每行输入一个波函数文件绝对路径 (.fchk / .wfn / .gbw / .molden)..."
+          placeholder="每行输入一个波函数文件绝对路径 (.fchk / .wfn / .gbw / .molden / .chk)..."
         />
 
         {batchRows.length > 0 && (
-          <div className="overflow-x-auto rounded-xl border border-slate-800">
+          <div className="overflow-x-auto rounded-xl border border-slate-800 max-h-[340px] overflow-y-auto">
             <table className="w-full text-xs font-mono">
-              <thead className="bg-slate-900 text-slate-400">
+              <thead className="bg-slate-900 text-slate-400 sticky top-0">
                 <tr>
                   <th className="py-2 px-3 text-left">分子</th>
+                  <th className="py-2 px-2 text-center">状态</th>
                   <th className="py-2 px-3 text-right">原子数</th>
                   <th className="py-2 px-3 text-right">HOMO (eV)</th>
                   <th className="py-2 px-3 text-right">LUMO (eV)</th>
@@ -768,12 +1270,28 @@ export const AdvancedToolsWorkspace: React.FC<{
                   <th className="py-2 px-3 text-right">MPP (Å)</th>
                   <th className="py-2 px-3 text-right">SDP (Å)</th>
                   {batchIncludeEsp && <th className="py-2 px-3 text-right">Vs,min / Vs,max / MPI</th>}
+                  <th className="py-2 px-3 text-left">备注 / 错误</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/60">
                 {batchRows.map((r) => (
                   <tr key={r.file_path} className="hover:bg-slate-900/50">
                     <td className="py-1.5 px-3 text-slate-100 font-semibold">{r.name}</td>
+                    <td className="py-1.5 px-2 text-center">
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] ${
+                          r.status === 'done'
+                            ? 'bg-emerald-500/15 text-emerald-300'
+                            : r.status === 'error'
+                              ? 'bg-rose-500/15 text-rose-300'
+                              : r.status === 'running'
+                                ? 'bg-sky-500/20 text-sky-300'
+                                : 'bg-slate-800 text-slate-400'
+                        }`}
+                      >
+                        {r.status || 'done'}
+                      </span>
+                    </td>
                     <td className="py-1.5 px-3 text-right text-slate-300">{r.atom_count}</td>
                     <td className="py-1.5 px-3 text-right text-sky-300">{r.homo_ev?.toFixed(2) ?? '—'}</td>
                     <td className="py-1.5 px-3 text-right text-emerald-300">{r.lumo_ev?.toFixed(2) ?? '—'}</td>
@@ -788,6 +1306,9 @@ export const AdvancedToolsWorkspace: React.FC<{
                           : '—'}
                       </td>
                     )}
+                    <td className="py-1.5 px-3 text-left text-[11px] text-rose-300 max-w-[220px] truncate" title={r.error || ''}>
+                      {r.error || (r.duration_ms ? `${(r.duration_ms / 1000).toFixed(1)}s` : '—')}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -818,10 +1339,137 @@ export const FunctionMenuWorkspace: React.FC<{
   const [paramValues, setParamValues] = useState<Record<string, string>>({});
   const [customCmdText, setCustomCmdText] = useState('');
   const [stdout, setStdout] = useState('');
+  const [rawGeneratedFiles, setRawGeneratedFiles] = useState<string[]>([]);
   const [durationMs, setDurationMs] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isTerminalMaximized, setIsTerminalMaximized] = useState(false);
+
+  // Embedded Live Interactive Multiwfn Console state
+  const [consoleMode, setConsoleMode] = useState<'batch' | 'interactive'>('interactive');
+  const [intSessionId, setIntSessionId] = useState<string | null>(null);
+  const [intAlive, setIntAlive] = useState(false);
+  const [intOutput, setIntOutput] = useState('');
+  const [intCursor, setIntCursor] = useState(0);
+  const [intInput, setIntInput] = useState('');
+  const [intHistory, setIntHistory] = useState<string[]>([]);
+  const [intFiles, setIntFiles] = useState<GeneratedFileInfo[]>([]);
+  const [intExportDir, setIntExportDir] = useState('');
+  const [intBusy, setIntBusy] = useState(false);
+  const intPreRef = useRef<HTMLPreElement | null>(null);
+
+  useEffect(() => {
+    if (!inspection?.file_path) return;
+    const lastSlash = Math.max(inspection.file_path.lastIndexOf('\\'), inspection.file_path.lastIndexOf('/'));
+    if (lastSlash !== -1) setIntExportDir(inspection.file_path.substring(0, lastSlash));
+  }, [inspection?.file_path]);
+
+  // Poll live output & generated files from active interactive Multiwfn process
+  useEffect(() => {
+    if (!intSessionId || !intAlive) return;
+    let active = true;
+    const timer = window.setInterval(async () => {
+      try {
+        const res = await api.pollInteractiveSession(intSessionId, intCursor);
+        if (!active) return;
+        if (res.chunk) {
+          setIntOutput((prev) => prev + res.chunk);
+          setIntCursor(res.next_cursor);
+        }
+        setIntAlive(res.alive);
+        setIntHistory(res.command_history || []);
+        setIntFiles(res.generated_files || []);
+      } catch {
+        // ignore transient poll error
+      }
+    }, 550);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [intSessionId, intAlive, intCursor]);
+
+  useEffect(() => {
+    if (intPreRef.current) {
+      intPreRef.current.scrollTop = intPreRef.current.scrollHeight;
+    }
+  }, [intOutput]);
+
+  const startInteractive = async (withTemplatePrefix: boolean) => {
+    if (!inspection) return;
+    setIntBusy(true);
+    setError(null);
+    setConsoleMode('interactive');
+    try {
+      if (intSessionId && intAlive) {
+        await api.stopInteractiveSession(intSessionId).catch(() => {});
+      }
+      const prefix = withTemplatePrefix
+        ? customCmdText
+            .split(/\r?\n/)
+            .map((s) => s.trimEnd())
+            .filter((s, idx, arr) => !(idx === arr.length - 1 && s.trim().toLowerCase() === 'q'))
+        : [];
+      const res = await api.startInteractiveSession(inspection.file_path, prefix);
+      setIntSessionId(res.session_id);
+      setIntAlive(res.alive);
+      setIntOutput(res.chunk || '');
+      setIntCursor(res.next_cursor || 0);
+      setIntHistory(res.command_history || []);
+      setIntFiles(res.generated_files || []);
+    } catch (e: any) {
+      setError(e.message || '启动交互式 Multiwfn 终端失败');
+    } finally {
+      setIntBusy(false);
+    }
+  };
+
+  const sendInteractiveLine = async (override?: string) => {
+    if (!intSessionId) return;
+    const val = override !== undefined ? override : intInput;
+    if (override === undefined) setIntInput('');
+    setError(null);
+    try {
+      await api.sendInteractiveInput(intSessionId, val);
+      window.setTimeout(async () => {
+        try {
+          const res = await api.pollInteractiveSession(intSessionId, intCursor);
+          if (res.chunk) {
+            setIntOutput((prev) => prev + res.chunk);
+            setIntCursor(res.next_cursor);
+          }
+          setIntAlive(res.alive);
+          setIntHistory(res.command_history || []);
+          setIntFiles(res.generated_files || []);
+        } catch {
+          // ignore
+        }
+      }, 220);
+    } catch (e: any) {
+      setError(e.message || '发送指令失败');
+    }
+  };
+
+  const stopInteractive = async () => {
+    if (!intSessionId) return;
+    try {
+      await api.stopInteractiveSession(intSessionId);
+      setIntAlive(false);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleExportInteractiveFiles = async () => {
+    if (!intSessionId || !intExportDir.trim()) return;
+    try {
+      const res = await api.exportInteractiveFiles(intSessionId, intExportDir.trim());
+      setSaveNotice(`已导出 ${res.count} 个 Multiwfn 交互产出文件至: ${res.target_dir}`);
+      setTimeout(() => setSaveNotice(null), 4000);
+    } catch (e: any) {
+      setError(e.message || '导出交互产出文件失败');
+    }
+  };
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -907,6 +1555,60 @@ export const FunctionMenuWorkspace: React.FC<{
     setTimeout(() => setCopied(false), 2000);
   };
 
+  const handleExportCustomTemplatesJson = () => {
+    if (customTemplates.length === 0) return;
+    const blob = new Blob([JSON.stringify({ version: 1, templates: customTemplates }, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'wavecraft_custom_templates.json';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportCustomTemplatesJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const list: CustomMenuTemplate[] = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed?.templates)
+          ? parsed.templates
+          : [];
+      const valid = list.filter(
+        (t) => t && typeof t.name === 'string' && Array.isArray(t.commands) && t.commands.length > 0
+      );
+      if (valid.length === 0) {
+        alert('未在 JSON 文件中检测到有效的自定义模板。');
+        return;
+      }
+      const existingNames = new Set(customTemplates.map((t) => t.name));
+      const merged = [
+        ...valid
+          .filter((t) => !existingNames.has(t.name))
+          .map((t, i) => ({
+            id: t.id || `imported_${Date.now()}_${i}`,
+            name: t.name,
+            description: t.description || '导入的自定义模板',
+            commands: t.commands.map(String),
+            created_at: t.created_at || new Date().toLocaleDateString(),
+          })),
+        ...customTemplates,
+      ];
+      setCustomTemplates(merged);
+      await api.saveCustomMenuTemplates(merged);
+      setSaveNotice(`成功导入 ${merged.length - customTemplates.length} 个新模板`);
+      setTimeout(() => setSaveNotice(null), 3000);
+    } catch (err: any) {
+      alert(`导入模板失败: ${err?.message || 'JSON 格式错误'}`);
+    }
+  };
+
   const handleExportScript = (type: 'sh' | 'bat') => {
     if (!customCmdText.trim()) return;
     const molName = inspection?.file_name || 'molecule';
@@ -915,7 +1617,11 @@ export const FunctionMenuWorkspace: React.FC<{
     if (type === 'sh') {
       content = `#!/bin/bash\n# WaveCraft Multiwfn Custom Command Script\n# Target: ${molName}\nMultiwfn "${molName}" << 'EOF'\n${lines.join('\n')}\nEOF\n`;
     } else {
-      content = `@echo off\n:: WaveCraft Multiwfn Custom Command Batch Script\n:: Target: ${molName}\n(for %%i in (\n${lines.map(l => `  "${l}"`).join('\n')}\n) do @echo %%~i) | Multiwfn "${molName}"\n`;
+      // Safe Windows CMD script preserving empty lines (Enter key) via echo.
+      const batEchoLines = lines
+        .map((l) => (l === '' ? '  echo.' : `  echo ${l.replace(/([&|<>^%])/g, '^$1')}`))
+        .join('\r\n');
+      content = `@echo off\r\n:: WaveCraft Multiwfn Custom Command Batch Script\r\n:: Target: ${molName}\r\n(\r\n${batEchoLines}\r\n) | Multiwfn "${molName}"\r\n`;
     }
     const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -943,14 +1649,21 @@ export const FunctionMenuWorkspace: React.FC<{
 
   const resolvedCommands = useMemo(() => {
     if (!selectedTemplate) return [];
-    return selectedTemplate.command_template.map((cmd) => {
-      if (cmd.startsWith('{') && cmd.endsWith('}')) {
-        const key = cmd.slice(1, -1);
+    const paramTypeByKey = new Map(
+      selectedTemplate.params.map((p) => [p.key, p.param_type]),
+    );
+    return selectedTemplate.command_template.map((cmd) =>
+      cmd.replace(/\{([A-Za-z0-9_]+)\}/g, (_match, key: string) => {
         const val = paramValues[key] ?? '';
-        return val.includes(':') ? val.split(':')[0] : val;
-      }
-      return cmd;
-    });
+        if (
+          paramTypeByKey.get(key) === 'select' &&
+          val.includes(':')
+        ) {
+          return val.split(':')[0];
+        }
+        return val;
+      }),
+    );
   }, [selectedTemplate, paramValues]);
 
   React.useEffect(() => {
@@ -971,6 +1684,7 @@ export const FunctionMenuWorkspace: React.FC<{
         selectedTemplate ? `${selectedTemplate.id} ${selectedTemplate.name}` : '自定义指令'
       );
       setStdout(res.stdout);
+      setRawGeneratedFiles(res.generated_files || []);
       setDurationMs(res.duration_ms);
       onRefreshTasks();
     } catch (e: any) {
@@ -1000,17 +1714,40 @@ export const FunctionMenuWorkspace: React.FC<{
           />
         </div>
 
-        <div className="max-h-[560px] overflow-y-auto space-y-3 pr-1">
+        <div className="min-h-[240px] max-h-[75vh] resize-y overflow-y-auto space-y-3 pr-1">
           {/* Custom Templates Section */}
-          {customTemplates.length > 0 && (
-            <div className="space-y-1 pb-2 border-b border-slate-800/80">
-              <div className="flex items-center justify-between text-[11px] font-bold text-amber-400 px-1">
-                <span className="flex items-center gap-1">
-                  <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
-                  <span>我的自定义命令流 ({customTemplates.length})</span>
-                </span>
+          <div className="space-y-1 pb-2 border-b border-slate-800/80">
+            <div className="flex items-center justify-between text-[11px] font-bold text-amber-400 px-1 gap-1">
+              <span className="flex items-center gap-1">
+                <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                <span>我的自定义模板 ({customTemplates.length})</span>
+              </span>
+              <div className="flex items-center gap-1">
+                {customTemplates.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleExportCustomTemplatesJson}
+                    title="导出全部自定义模板为 .json 分享包"
+                    className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] text-amber-200 hover:border-amber-400 cursor-pointer"
+                  >
+                    导出JSON
+                  </button>
+                )}
+                <label
+                  title="从 .json 模板包导入自定义命令流"
+                  className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] text-sky-200 hover:border-sky-400 cursor-pointer"
+                >
+                  导入JSON
+                  <input
+                    type="file"
+                    accept=".json,application/json"
+                    onChange={handleImportCustomTemplatesJson}
+                    className="hidden"
+                  />
+                </label>
               </div>
-              {customTemplates.map((t) => {
+            </div>
+            {customTemplates.map((t) => {
                 const active = selectedTemplate?.id === t.id;
                 return (
                   <div
@@ -1038,9 +1775,8 @@ export const FunctionMenuWorkspace: React.FC<{
                     </Tooltip>
                   </div>
                 );
-              })}
-            </div>
-          )}
+            })}
+          </div>
 
           {categories.map((cat) => {
             const q = filter.trim().toLowerCase();
@@ -1137,110 +1873,333 @@ export const FunctionMenuWorkspace: React.FC<{
             </div>
           )}
 
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
-            <div className="md:col-span-4">
-              <label className="block text-[11px] text-slate-400 mb-1">
-                实际命令流 (可自定义编辑)
-              </label>
-              <textarea
-                rows={5}
-                value={customCmdText}
-                onChange={(e) => setCustomCmdText(e.target.value)}
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-xs font-mono text-cyan-300"
-              />
+          {/* Mode Switcher: Live Interactive Multiwfn Terminal vs Batch Script Runner */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
+            <div className="inline-flex rounded-xl bg-slate-950 border border-slate-800 p-0.5 text-xs">
               <button
-                disabled={busy || !inspection}
-                onClick={runCommand}
-                className="mt-2 w-full py-2 rounded-xl bg-gradient-to-r from-sky-500 to-cyan-500 text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                type="button"
+                onClick={() => setConsoleMode('interactive')}
+                className={`px-3 py-1.5 rounded-lg font-semibold transition cursor-pointer ${
+                  consoleMode === 'interactive'
+                    ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/40'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
               >
-                {busy ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Play className="w-3.5 h-3.5" />
-                )}
-                <span>执行 Multiwfn 命令序列</span>
+                交互式 Multiwfn 原生终端 (自由操控)
               </button>
-
-              <div className="flex items-center gap-1.5 mt-2 flex-wrap">
-                <Tooltip content="将当前编写的命令流持久化保存为快捷模板，支持随时一键调用" title="另存模板">
-                  <button
-                    type="button"
-                    onClick={() => setSaveModalOpen(true)}
-                    className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-[11px] font-medium text-amber-300 flex items-center gap-1 transition cursor-pointer"
-                  >
-                    <Star className="w-3 h-3 text-amber-400" />
-                    <span>另存为自定义模板</span>
-                  </button>
-                </Tooltip>
-
-                <Tooltip content="复制当前命令序列至系统剪贴板" title="剪贴板">
-                  <button
-                    type="button"
-                    onClick={copyCommands}
-                    className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-800 hover:border-slate-700 text-[11px] text-slate-300 hover:text-white flex items-center gap-1 transition cursor-pointer"
-                  >
-                    {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-                    <span>{copied ? '已复制' : '复制'}</span>
-                  </button>
-                </Tooltip>
-
-                <Tooltip content="导出为 Linux Shell 批处理执行脚本 (.sh)" title="跨平台脚本">
-                  <button
-                    type="button"
-                    onClick={() => handleExportScript('sh')}
-                    className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-800 hover:border-slate-700 text-[11px] font-mono text-slate-300 hover:text-white transition cursor-pointer"
-                  >
-                    .sh
-                  </button>
-                </Tooltip>
-
-                <Tooltip content="导出为 Windows CMD/Batch 批处理执行脚本 (.bat)" title="跨平台脚本">
-                  <button
-                    type="button"
-                    onClick={() => handleExportScript('bat')}
-                    className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-800 hover:border-slate-700 text-[11px] font-mono text-slate-300 hover:text-white transition cursor-pointer"
-                  >
-                    .bat
-                  </button>
-                </Tooltip>
-              </div>
-
-              {saveNotice && (
-                <div className="mt-1.5 p-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-[10px] text-emerald-200">
-                  {saveNotice}
-                </div>
-              )}
+              <button
+                type="button"
+                onClick={() => setConsoleMode('batch')}
+                className={`px-3 py-1.5 rounded-lg font-semibold transition cursor-pointer ${
+                  consoleMode === 'batch'
+                    ? 'bg-sky-500/20 text-sky-200 border border-sky-400/40'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                批处理命令脚本模式
+              </button>
             </div>
 
-            <div className="md:col-span-8">
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-[11px] text-slate-400">Multiwfn 标准输出流</label>
-                <div className="flex items-center gap-1.5">
-                  <ExportToolbar title="multiwfn_raw_output" rawText={stdout} />
-                  <Tooltip content="全屏沉浸浏览 Multiwfn 完整控制台输出" title="终端全屏" shortcut="[F]">
-                    <button
-                      type="button"
-                      onClick={() => setIsTerminalMaximized(true)}
-                      className="p-1 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-sky-300 transition cursor-pointer"
-                    >
-                      <Maximize2 className="w-3.5 h-3.5" />
-                    </button>
-                  </Tooltip>
-                </div>
-              </div>
-              <ExpandableConsole
-                title="终端输出流"
-                content={stdout}
-                placeholder="选择功能项并点击执行后，Multiwfn 实时输出将显示在此处..."
-                initialHeight={240}
-                onClear={() => setStdout('')}
-              />
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                disabled={intBusy || !inspection}
+                onClick={() => startInteractive(true)}
+                className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 text-slate-950 font-bold text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                title="自动执行当前模板前置步骤并停留在子菜单中，随后由您自由键入任意后续指令或导出文件！"
+              >
+                {intBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Terminal className="w-3.5 h-3.5" />}
+                <span>以当前模板进入交互窗口</span>
+              </button>
+              <button
+                type="button"
+                disabled={intBusy || !inspection}
+                onClick={() => startInteractive(false)}
+                className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-sky-200 text-xs font-medium cursor-pointer disabled:opacity-50"
+              >
+                打开空白主菜单
+              </button>
             </div>
           </div>
 
+          {consoleMode === 'interactive' ? (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full font-mono ${
+                      intAlive
+                        ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/35'
+                        : 'bg-slate-800 text-slate-400 border border-slate-700'
+                    }`}
+                  >
+                    <span className={`w-2 h-2 rounded-full ${intAlive ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'}`} />
+                    <span>{intAlive ? `交互会话运行中 (${intSessionId})` : intSessionId ? '会话已结束（产出文件仍可下载）' : '尚未启动交互会话'}</span>
+                  </span>
+                  {intHistory.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustomCmdText([...intHistory, 'q'].join('\n'));
+                        setSaveModalOpen(true);
+                      }}
+                      className="px-2 py-0.5 rounded-lg bg-amber-500/15 border border-amber-400/35 text-amber-200 hover:bg-amber-500/25 cursor-pointer"
+                    >
+                      将本次操作 ({intHistory.length} 步) 存为自定义模板
+                    </button>
+                  )}
+                </div>
+
+                {intAlive && (
+                  <button
+                    type="button"
+                    onClick={stopInteractive}
+                    className="px-2.5 py-0.5 rounded-lg bg-rose-600/80 hover:bg-rose-500 text-white font-semibold flex items-center gap-1 cursor-pointer"
+                  >
+                    <Square className="w-3 h-3 fill-current" />
+                    <span>结束会话</span>
+                  </button>
+                )}
+              </div>
+
+              {/* Live Multiwfn Terminal Screen */}
+              <pre
+                ref={intPreRef}
+                className="min-h-[180px] h-[340px] max-h-[75vh] resize-y overflow-auto rounded-xl bg-[#05080f] border border-slate-800 p-3.5 text-xs font-mono text-emerald-100/90 whitespace-pre-wrap leading-relaxed"
+              >
+                {intOutput ||
+                  '点击上方「以当前模板进入交互窗口」或「打开空白主菜单」，即可在 WaveCraft 内实时操作原版 Multiwfn 命令行窗口。\n\n• 可先选左侧任意模板自动进入对应子菜单，再自由键入任意后续指令（如修改参数、导出 Cube/TXT/XYZ/WFN）；\n• Multiwfn 运行期间生成的所有文件将自动出现在下方「实时产出文件区」，支持一键下载或保存到本地目录！'}
+              </pre>
+
+              {/* Interactive Keyboard Input + Quick Shortcut Keys */}
+              <div className="space-y-2">
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    sendInteractiveLine();
+                  }}
+                  className="flex items-center gap-2"
+                >
+                  <input
+                    value={intInput}
+                    onChange={(e) => setIntInput(e.target.value)}
+                    disabled={!intAlive}
+                    placeholder={
+                      intAlive
+                        ? '输入 Multiwfn 菜单数字/指令后按 Enter 发送（留空直接按 Enter 表示回车默认）...'
+                        : '请先点击上方按钮启动 Multiwfn 交互会话...'
+                    }
+                    className="flex-1 bg-slate-950 border border-slate-700 focus:border-emerald-400 rounded-xl px-3 py-2 text-xs font-mono text-emerald-200 disabled:opacity-50"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!intAlive}
+                    className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>发送</span>
+                  </button>
+                </form>
+
+                {intAlive && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="text-slate-500">快捷指令:</span>
+                    {[
+                      { label: 'Enter (默认)', cmd: '' },
+                      { label: '0 返回上级', cmd: '0' },
+                      { label: '-10 回主菜单', cmd: '-10' },
+                      { label: 'y (确认)', cmd: 'y' },
+                      { label: 'n (否)', cmd: 'n' },
+                      { label: '2 导出/保存', cmd: '2' },
+                      { label: 'q 安全退出', cmd: 'q' },
+                    ].map((btn) => (
+                      <button
+                        key={btn.label}
+                        type="button"
+                        onClick={() => sendInteractiveLine(btn.cmd)}
+                        className="px-2 py-0.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 hover:text-emerald-200 font-mono cursor-pointer"
+                      >
+                        {btn.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Live Generated Files Panel for Interactive Session */}
+              <div className="p-3 rounded-xl bg-slate-950/90 border border-slate-800 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-cyan-300 flex items-center gap-1.5">
+                    <FolderOutput className="w-3.5 h-3.5" />
+                    <span>本次交互实时生成的 Multiwfn 文件 ({intFiles.length})</span>
+                  </span>
+                  {intFiles.length > 0 && (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        value={intExportDir}
+                        onChange={(e) => setIntExportDir(e.target.value)}
+                        placeholder="导出目标目录"
+                        className="w-48 bg-slate-900 border border-slate-700 rounded-lg px-2 py-0.5 text-[11px] font-mono text-slate-200"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleExportInteractiveFiles}
+                        className="px-2.5 py-0.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-200 text-[11px] font-semibold cursor-pointer"
+                      >
+                        全部保存到目录
+                      </button>
+                    </div>
+                  )}
+                </div>
+                {intFiles.length === 0 ? (
+                  <div className="text-[11px] text-slate-500">
+                    在交互窗口中执行任意导出指令（如导出 .cub / .txt / .chg / .xyz / .wfn）后，生成的文件将自动显示于此并支持一键下载。
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap gap-2">
+                    {intFiles.map((f) => (
+                      <a
+                        key={f.path}
+                        href={api.downloadUrl(f.path)}
+                        download={f.name}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-xs font-mono text-emerald-200"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>{f.name}</span>
+                        <span className="text-[10px] text-slate-400">
+                          ({(f.size_bytes / 1024).toFixed(1)} KB)
+                        </span>
+                      </a>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
+              <div className="md:col-span-4">
+                <label className="block text-[11px] text-slate-400 mb-1">
+                  实际命令流 (可自定义编辑)
+                </label>
+                <textarea
+                  rows={5}
+                  value={customCmdText}
+                  onChange={(e) => setCustomCmdText(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-xs font-mono text-cyan-300"
+                />
+                <button
+                  disabled={busy || !inspection}
+                  onClick={runCommand}
+                  className="mt-2 w-full py-2 rounded-xl bg-gradient-to-r from-sky-500 to-cyan-500 text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {busy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Play className="w-3.5 h-3.5" />
+                  )}
+                  <span>执行 Multiwfn 命令序列</span>
+                </button>
+
+                <div className="flex items-center gap-1.5 mt-2 flex-wrap">
+                  <Tooltip content="将当前编写的命令流持久化保存为快捷模板，支持随时一键调用" title="另存模板">
+                    <button
+                      type="button"
+                      onClick={() => setSaveModalOpen(true)}
+                      className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-[11px] font-medium text-amber-300 flex items-center gap-1 transition cursor-pointer"
+                    >
+                      <Star className="w-3 h-3 text-amber-400" />
+                      <span>另存为自定义模板</span>
+                    </button>
+                  </Tooltip>
+
+                  <Tooltip content="复制当前命令序列至系统剪贴板" title="剪贴板">
+                    <button
+                      type="button"
+                      onClick={copyCommands}
+                      className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-800 hover:border-slate-700 text-[11px] text-slate-300 hover:text-white flex items-center gap-1 transition cursor-pointer"
+                    >
+                      {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                      <span>{copied ? '已复制' : '复制'}</span>
+                    </button>
+                  </Tooltip>
+
+                  <Tooltip content="导出为 Linux Shell 批处理执行脚本 (.sh)" title="跨平台脚本">
+                    <button
+                      type="button"
+                      onClick={() => handleExportScript('sh')}
+                      className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-800 hover:border-slate-700 text-[11px] font-mono text-slate-300 hover:text-white transition cursor-pointer"
+                    >
+                      .sh
+                    </button>
+                  </Tooltip>
+
+                  <Tooltip content="导出为 Windows CMD/Batch 批处理执行脚本 (.bat)" title="跨平台脚本">
+                    <button
+                      type="button"
+                      onClick={() => handleExportScript('bat')}
+                      className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-800 hover:border-slate-700 text-[11px] font-mono text-slate-300 hover:text-white transition cursor-pointer"
+                    >
+                      .bat
+                    </button>
+                  </Tooltip>
+                </div>
+
+                {saveNotice && (
+                  <div className="mt-1.5 p-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-[10px] text-emerald-200">
+                    {saveNotice}
+                  </div>
+                )}
+              </div>
+
+              <div className="md:col-span-8 space-y-2">
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[11px] text-slate-400">Multiwfn 标准输出流</label>
+                  <div className="flex items-center gap-1.5">
+                    <ExportToolbar title="multiwfn_raw_output" rawText={stdout} />
+                    <Tooltip content="全屏沉浸浏览 Multiwfn 完整控制台输出" title="终端全屏" shortcut="[F]">
+                      <button
+                        type="button"
+                        onClick={() => setIsTerminalMaximized(true)}
+                        className="p-1 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-sky-300 transition cursor-pointer"
+                      >
+                        <Maximize2 className="w-3.5 h-3.5" />
+                      </button>
+                    </Tooltip>
+                  </div>
+                </div>
+                <ExpandableConsole
+                  title="终端输出流"
+                  content={stdout}
+                  placeholder="选择功能项并点击执行后，Multiwfn 实时输出将显示在此处..."
+                  initialHeight={240}
+                  onClear={() => setStdout('')}
+                />
+                {rawGeneratedFiles.length > 0 && (
+                  <div className="p-2.5 rounded-xl bg-slate-950/90 border border-slate-800 flex flex-wrap items-center gap-2 text-xs">
+                    <span className="text-[11px] text-cyan-300 font-semibold">本次产出文件:</span>
+                    {rawGeneratedFiles.map((fp) => {
+                      const fname = fp.split(/[\\/]/).pop() || fp;
+                      return (
+                        <a
+                          key={fp}
+                          href={api.downloadUrl(fp)}
+                          download={fname}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 font-mono text-[11px] text-emerald-200"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>{fname}</span>
+                        </a>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Fullscreen Terminal Modal */}
           {isTerminalMaximized && (
-            <div className="fixed inset-0 z-50 bg-[#070b12]/95 backdrop-blur-2xl p-6 flex flex-col">
+            <div className="fixed inset-0 z-50 bg-[#070b12] p-6 flex flex-col">
               <div className="flex items-center justify-between pb-3 border-b border-slate-800">
                 <div className="flex items-center gap-2">
                   <Terminal className="w-4 h-4 text-sky-400" />
@@ -1293,7 +2252,7 @@ export const FunctionMenuWorkspace: React.FC<{
               </button>
             )}
           </div>
-          <div className="max-h-[200px] overflow-y-auto space-y-1.5">
+          <div className="min-h-[140px] max-h-[70vh] resize-y overflow-y-auto space-y-1.5">
             {tasks.length === 0 ? (
               <div className="text-xs text-slate-500 py-4 text-center">暂无任务记录</div>
             ) : (

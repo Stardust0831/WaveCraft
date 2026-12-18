@@ -7,6 +7,8 @@ export interface MolecularControlsOptions {
   dampingFactor?: number;
   enableDamping?: boolean;
   rotationMode?: 'free' | 'horizon';
+  minDistance?: number;
+  maxDistance?: number;
 }
 
 /**
@@ -33,6 +35,8 @@ export class MolecularControls {
   zoomSpeed: number = 1.0;
   dampingFactor: number = 0.08;
   enableDamping: boolean = true;
+  minDistance: number = 0.8;
+  maxDistance: number = 1500;
 
   // 'free' = 360° unconstrained trackball tumbling ("上下翻转"); 'horizon' = locked world-Y up
   rotationMode: 'free' | 'horizon' = 'free';
@@ -67,6 +71,8 @@ export class MolecularControls {
     if (options?.dampingFactor !== undefined) this.dampingFactor = options.dampingFactor;
     if (options?.enableDamping !== undefined) this.enableDamping = options.enableDamping;
     if (options?.rotationMode !== undefined) this.rotationMode = options.rotationMode;
+    if (options?.minDistance !== undefined) this.minDistance = options.minDistance;
+    if (options?.maxDistance !== undefined) this.maxDistance = options.maxDistance;
 
     this.onPointerDownBound = this.onPointerDown.bind(this);
     this.onPointerMoveBound = this.onPointerMove.bind(this);
@@ -269,7 +275,7 @@ export class MolecularControls {
     const dist = eye.length();
 
     const scale = deltaY > 0 ? 1.08 : 0.92;
-    const newDist = Math.max(0.15, Math.min(dist * scale, 1500));
+    const newDist = Math.max(this.minDistance, Math.min(dist * scale, this.maxDistance));
     eye.setLength(newDist);
     cam.position.copy(target).add(eye);
   }
