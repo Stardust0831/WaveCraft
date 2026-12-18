@@ -3,11 +3,19 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+fn default_zero_u64() -> u64 {
+    0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WaveCraftConfig {
     pub multiwfn_path: Option<String>,
     pub examples_dir: Option<String>,
     pub default_threads: usize,
+    /// Default Multiwfn calculation timeout in seconds. `0` means unlimited (run until
+    /// completion or manual cancellation, matching native Multiwfn behavior).
+    #[serde(default = "default_zero_u64")]
+    pub multiwfn_timeout_secs: u64,
     pub work_dir_root: String,
     pub recent_files: Vec<String>,
     pub theme: String,
@@ -33,6 +41,7 @@ impl Default for WaveCraftConfig {
             multiwfn_path: Self::detect_multiwfn_path(),
             examples_dir: Self::detect_examples_dir(),
             default_threads: detected_threads,
+            multiwfn_timeout_secs: 0,
             work_dir_root: Self::default_work_dir_root(),
             recent_files: Vec::new(),
             theme: "quantum-obsidian".to_string(),
@@ -430,5 +439,35 @@ fn collect_examples(
             continue;
         }
         collect_examples(root, &path, depth + 1, supported_exts, out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_multiwfn_timeout_secs_defaults_to_unlimited_for_legacy_config() {
+        // Config written by v4.0.23 and earlier has no `multiwfn_timeout_secs` key.
+        let legacy = r#"{
+            "multiwfn_path": null,
+            "examples_dir": null,
+            "default_threads": 8,
+            "work_dir_root": "workspace_runs",
+            "recent_files": [],
+            "theme": "quantum-obsidian",
+            "language": "zh-CN"
+        }"#;
+        let cfg: WaveCraftConfig = serde_json::from_str(legacy).expect("legacy config must parse");
+        assert_eq!(cfg.multiwfn_timeout_secs, 0);
+        assert_eq!(WaveCraftConfig::default().multiwfn_timeout_secs, 0);
+
+        let mut explicit = cfg.clone();
+        explicit.multiwfn_timeout_secs = 7200;
+        let encoded = serde_json::to_string(&explicit).expect("config must serialize");
+        assert!(encoded.contains("\"multiwfn_timeout_secs\":7200"));
+        let decoded: WaveCraftConfig =
+            serde_json::from_str(&encoded).expect("serialized config must parse");
+        assert_eq!(decoded.multiwfn_timeout_secs, 7200);
     }
 }

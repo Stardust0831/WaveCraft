@@ -36,6 +36,7 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
   const [espMinAu, setEspMinAu] = useState<number>(-0.042);
   const [espMaxAu, setEspMaxAu] = useState<number>(0.028);
   const [espSurfaceRangeAu, setEspSurfaceRangeAu] = useState<[number, number] | null>(null);
+  const [espShellOptimized, setEspShellOptimized] = useState(false);
   const [espUnit, setEspUnit] = useState<'kcal' | 'au'>('kcal');
   const [espMinInput, setEspMinInput] = useState<string>('-26.4');
   const [espMaxInput, setEspMaxInput] = useState<string>('17.6');
@@ -85,6 +86,7 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
       setCubeId(res.cube_id);
       setColorCubeId(null);
       setEspSurfaceRangeAu(null);
+      setEspShellOptimized(false);
       setSlice(res.slice_2d);
       setIsosurface(res.isosurface);
       setDurationMs(res.duration_ms);
@@ -125,6 +127,7 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
       setIsoOpacity(1.0);
       setSlice(res.slice_2d);
       setIsosurface(res.isosurface);
+      setEspShellOptimized(res.shell_optimized === true);
       setColormap('rdbu');
       setDurationMs(res.duration_ms);
       const detected = res.surface_range_au ?? res.isosurface?.surface_value_range ?? null;
@@ -217,8 +220,12 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
   const handlePlaneOrIndexChange = async (newPlane: string, newIndex?: number) => {
     setPlane(newPlane);
     if (!cubeId) return;
+    // In ESP mapped mode the initial slice comes from the ESP color cube,
+    // unless the shell-optimized ESP cube is in use (its slices are zero
+    // outside the shell), in which case use the density cube.
+    const sliceCubeId = colorCubeId && !espShellOptimized ? colorCubeId : cubeId;
     try {
-      const next = await api.getCubeSlice(cubeId, newPlane, newIndex);
+      const next = await api.getCubeSlice(sliceCubeId, newPlane, newIndex);
       setSlice(next);
     } catch {
       // ignore
@@ -228,6 +235,31 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
   const handleIsoSlider = async (val: number) => {
     setIsovalue(val);
     if (!cubeId) return;
+    // The shell-optimized ESP cube is only valid for the isovalue it was computed with
+    // (default ρ=0.001). For any other isovalue, recompute the full-grid ESP mapped surface.
+    if (colorCubeId && Math.abs(val - 0.001) > 1e-9) {
+      if (!inspection) return;
+      try {
+        const res = await api.computeEspMappedSurface({
+          file_path: inspection.file_path,
+          grid_quality: gridQuality,
+          isovalue: val,
+          auto_range: true,
+        });
+        setCubeId(res.cube_id);
+        setColorCubeId(res.color_cube_id);
+        setSlice(res.slice_2d);
+        setIsosurface(res.isosurface);
+        setIsovalue(val);
+        setEspShellOptimized(res.shell_optimized === true);
+        setEspSurfaceRangeAu(res.surface_range_au ?? res.isosurface?.surface_value_range ?? null);
+        const applied = res.color_range_au ?? res.isosurface?.color_range ?? [-0.042, 0.028];
+        syncEspInputs(applied[0], applied[1], espUnit);
+      } catch {
+        // ignore
+      }
+      return;
+    }
     try {
       const iso = await api.getCubeIsosurface(
         cubeId,
@@ -351,7 +383,12 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
           </div>
         )}
 
-        {durationMs !== null && (
+        {espShellOptimized && (
+        <div className="text-[10px] text-sky-300">
+          已启用 ρ=0.001 壳层优化：ESP 网格仅包含该等值附近的点（isovalue 变更将重新计算完整网格）。
+        </div>
+      )}
+      {durationMs !== null && (
           <div className="text-xs font-mono text-emerald-300">
             已完成 · {(durationMs / 1000).toFixed(2)}s
           </div>

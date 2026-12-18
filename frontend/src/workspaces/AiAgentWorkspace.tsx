@@ -98,7 +98,7 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
   const [temperature, setTemperature] = useState<number>(0.3);
   const [agentGridQuality, setAgentGridQuality] = useState<string>('Coarse');
   const [agentFragmentAtoms, setAgentFragmentAtoms] = useState<string>('');
-  const [multiwfnTimeoutSecs, setMultiwfnTimeoutSecs] = useState<number>(600);
+  const [multiwfnTimeoutSecs, setMultiwfnTimeoutSecs] = useState<number>(0);
   const [llmTimeoutSecs, setLlmTimeoutSecs] = useState<number>(120);
   const [cliTimeoutSecs, setCliTimeoutSecs] = useState<number>(120);
   const [sobkoChunksPath, setSobkoChunksPath] = useState<string>('');
@@ -875,13 +875,16 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
               />
             </div>
             <div>
-              <label className="text-slate-400 block mb-1">Multiwfn 联动超时 (s)</label>
+              <label className="text-slate-400 block mb-1">Multiwfn 联动超时 (s，0=无限制)</label>
               <input
                 type="number"
-                min={15}
-                max={3600}
+                min={0}
                 value={multiwfnTimeoutSecs}
-                onChange={(e) => setMultiwfnTimeoutSecs(Math.max(15, parseInt(e.target.value, 10) || 600))}
+                onChange={(e) => {
+                  const v = parseInt(e.target.value, 10);
+                  setMultiwfnTimeoutSecs(Number.isFinite(v) && v >= 0 ? v : 0);
+                }}
+                placeholder="0 = 无限制"
                 className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 font-mono text-slate-200 text-xs"
               />
             </div>

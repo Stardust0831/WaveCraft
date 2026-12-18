@@ -24,7 +24,7 @@ use uuid::Uuid;
 use wavecraft_core::commands::{CommandGenerator, REALSPACE_FUNCTIONS};
 use wavecraft_core::config::WaveCraftConfig;
 use wavecraft_core::cube::{DualIsosurfaceResult, Slice2DData};
-use wavecraft_core::engine::MultiwfnEngine;
+use wavecraft_core::engine::{MultiwfnEngine, MultiwfnSettingsOverrides};
 use wavecraft_core::menu_catalog::build_full_menu_catalog;
 use wavecraft_core::parser::{
     build_dos_curve, build_spectrum_curve, enrich_homo_lumo, parse_aromaticity, parse_bond_orders,
@@ -336,6 +336,17 @@ fn err_resp(status: StatusCode, msg: impl Into<String>) -> (StatusCode, Json<Api
     (status, Json(ApiError { error: msg.into() }))
 }
 
+/// Resolve an optional per-request Multiwfn timeout. `0` means unlimited (run until completion
+/// or manual cancellation); `None` falls back to the global `WaveCraftConfig` default.
+fn resolve_timeout_value(requested: Option<u64>, config_default: u64) -> u64 {
+    requested.unwrap_or(config_default)
+}
+
+async fn resolve_multiwfn_timeout(state: &AppState, requested: Option<u64>) -> u64 {
+    let config_default = state.engine.get_config().await.multiwfn_timeout_secs;
+    resolve_timeout_value(requested, config_default)
+}
+
 #[derive(Deserialize)]
 struct InspectReq {
     file_path: String,
@@ -345,18 +356,21 @@ struct InspectReq {
 struct ChargeReq {
     file_path: String,
     method: String,
+    timeout_secs: Option<u64>,
 }
 
 #[derive(Deserialize)]
 struct ChargeCompareReq {
     file_path: String,
     methods: Vec<String>,
+    timeout_secs: Option<u64>,
 }
 
 #[derive(Deserialize)]
 struct BondReq {
     file_path: String,
     method: String,
+    timeout_secs: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -364,6 +378,7 @@ struct OrbitalCompReq {
     file_path: String,
     orbital_index: usize,
     method: Option<String>,
+    timeout_secs: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -372,6 +387,7 @@ struct OrbitalCubeReq {
     orbital_index: usize,
     grid_quality: Option<String>,
     isovalue: Option<f64>,
+    timeout_secs: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -382,6 +398,7 @@ struct RealspaceReq {
     isovalue: Option<f64>,
     plane: Option<String>,
     slice_index: Option<usize>,
+    timeout_secs: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -407,6 +424,7 @@ struct EspMappedReq {
     color_min_au: Option<f64>,
     color_max_au: Option<f64>,
     auto_range: Option<bool>,
+    timeout_secs: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -415,6 +433,7 @@ struct DosReq {
     fwhm_ev: Option<f64>,
     broadening: Option<String>,
     num_points: Option<usize>,
+    timeout_secs: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -434,6 +453,7 @@ struct WeakReq {
     output_mode: Option<String>,
     fragment_atoms: Option<String>,
     isovalue: Option<f64>,
+    timeout_secs: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -441,18 +461,21 @@ struct SimpleFileReq {
     file_path: String,
     method: Option<String>,
     ring_atoms: Option<String>,
+    timeout_secs: Option<u64>,
 }
 
 #[derive(Deserialize)]
 struct PlanarityReq {
     file_path: String,
     heavy_only: Option<bool>,
+    timeout_secs: Option<u64>,
 }
 
 #[derive(Deserialize)]
 struct EspSurfaceReq {
     file_path: String,
     grid_spacing: Option<f64>,
+    timeout_secs: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -461,12 +484,14 @@ struct BatchWorkflowReq {
     include_mpp: Option<bool>,
     include_esp: Option<bool>,
     esp_grid_spacing: Option<f64>,
+    timeout_secs: Option<u64>,
 }
 
 #[derive(Deserialize)]
 struct ExportReq {
     file_path: String,
     format: String,
+    timeout_secs: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -474,6 +499,7 @@ struct ExecuteRawReq {
     file_path: String,
     commands: Vec<String>,
     task_name: Option<String>,
+    timeout_secs: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -482,6 +508,7 @@ struct LineReq {
     func_id: String,
     atom1: usize,
     atom2: usize,
+    timeout_secs: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -945,9 +972,15 @@ async fn charges_handler(
 ) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
     let cmds = CommandGenerator::charge_commands(&req.method)
         .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
+    let timeout_secs = resolve_multiwfn_timeout(&state, req.timeout_secs).await;
     let res = state
         .engine
-        .run_multiwfn(&req.file_path, &cmds, &format!("电荷分析 ({})", req.method), 600)
+        .run_multiwfn(
+            &req.file_path,
+            &cmds,
+            &format!("电荷分析 ({})", req.method),
+            timeout_secs,
+        )
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -996,6 +1029,7 @@ async fn charges_compare_handler(
     State(state): State<AppState>,
     Json(req): Json<ChargeCompareReq>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
+    let timeout_secs = resolve_multiwfn_timeout(&state, req.timeout_secs).await;
     let mut series = Vec::new();
     for method in req.methods.into_iter().take(6) {
         let Ok(cmds) = CommandGenerator::charge_commands(&method) else {
@@ -1003,7 +1037,12 @@ async fn charges_compare_handler(
         };
         if let Ok(res) = state
             .engine
-            .run_multiwfn(&req.file_path, &cmds, &format!("电荷对比 ({method})"), 180)
+            .run_multiwfn(
+                &req.file_path,
+                &cmds,
+                &format!("电荷对比 ({method})"),
+                timeout_secs,
+            )
             .await
         {
             let mut charges = Vec::new();
@@ -1036,9 +1075,15 @@ async fn bonds_handler(
 ) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
     let cmds = CommandGenerator::bond_order_commands(&req.method)
         .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
+    let timeout_secs = resolve_multiwfn_timeout(&state, req.timeout_secs).await;
     let res = state
         .engine
-        .run_multiwfn(&req.file_path, &cmds, &format!("键级分析 ({})", req.method), 300)
+        .run_multiwfn(
+            &req.file_path,
+            &cmds,
+            &format!("键级分析 ({})", req.method),
+            timeout_secs,
+        )
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -1077,13 +1122,14 @@ async fn orbital_comp_handler(
 ) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
     let method = req.method.unwrap_or_else(|| "Mulliken".to_string());
     let cmds = CommandGenerator::orbital_composition_commands(req.orbital_index, &method);
+    let timeout_secs = resolve_multiwfn_timeout(&state, req.timeout_secs).await;
     let res = state
         .engine
         .run_multiwfn(
             &req.file_path,
             &cmds,
             &format!("轨道 #{} 成分 ({})", req.orbital_index, method),
-            120,
+            timeout_secs,
         )
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -1129,13 +1175,14 @@ async fn orbital_cube_handler(
     let grid = req.grid_quality.unwrap_or_else(|| "Coarse".to_string());
     let iso = req.isovalue.unwrap_or(0.03);
     let cmds = CommandGenerator::orbital_cube_commands(req.orbital_index, &grid);
+    let timeout_secs = resolve_multiwfn_timeout(&state, req.timeout_secs).await;
     let res = state
         .engine
         .run_multiwfn(
             &req.file_path,
             &cmds,
             &format!("分子轨道 #{} Cube ({})", req.orbital_index, grid),
-            600,
+            timeout_secs,
         )
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -1174,13 +1221,14 @@ async fn realspace_handler(
     let plane = req.plane.unwrap_or_else(|| "xy".to_string());
     let cmds = CommandGenerator::realspace_cube_commands(&req.func_id, &grid)
         .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
+    let timeout_secs = resolve_multiwfn_timeout(&state, req.timeout_secs).await;
     let res = state
         .engine
         .run_multiwfn(
             &req.file_path,
             &cmds,
             &format!("实空间函数 {} ({})", req.func_id, grid),
-            1800,
+            timeout_secs,
         )
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -1269,17 +1317,40 @@ async fn esp_mapped_surface_handler(
         }
     };
     let cmds = CommandGenerator::esp_mapped_surface_commands(&grid);
+    let timeout_secs = resolve_multiwfn_timeout(&state, req.timeout_secs).await;
 
-    let res = state
-        .engine
-        .run_multiwfn(
-            &req.file_path,
-            &cmds,
-            &format!("ESP 映射表面 ({grid}, ρ={iso:.4} a.u.)"),
-            1800,
-        )
-        .await
-        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    // The default ESP mapped surface request uses the ρ=0.001 density isosurface; use
+    // Multiwfn's native shell optimization (ESPrhoiso=0.001, ESPrhonlay=1, internal ESP)
+    // only for that isovalue. Other isovalues must keep the full-grid ESP cube.
+    let shell_optimized = (iso - 0.001).abs() <= 1e-9;
+    let shell_overrides = MultiwfnSettingsOverrides {
+        esprhoiso: Some(0.001),
+        esprhonlay: Some(1),
+        force_internal_esp: true,
+    };
+    let res = if shell_optimized {
+        state
+            .engine
+            .run_multiwfn_with_settings(
+                &req.file_path,
+                &cmds,
+                &format!("ESP 映射表面 ({grid}, ρ={iso:.4} a.u.)"),
+                timeout_secs,
+                &shell_overrides,
+            )
+            .await
+    } else {
+        state
+            .engine
+            .run_multiwfn(
+                &req.file_path,
+                &cmds,
+                &format!("ESP 映射表面 ({grid}, ρ={iso:.4} a.u.)"),
+                timeout_secs,
+            )
+            .await
+    }
+    .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     let mut isosurface = None;
     let mut slice_2d = None;
@@ -1292,8 +1363,14 @@ async fn esp_mapped_surface_handler(
             } else {
                 None
             };
+            // The shell-optimized ESP cube is zero outside the rho=0.001 shell,
+            // so its slices would be empty; keep the full-grid density slice.
             if let Some(ref ec) = esp_cube {
-                slice_2d = Some(ec.extract_slice("xy", None));
+                if !shell_optimized {
+                    slice_2d = Some(ec.extract_slice("xy", None));
+                } else {
+                    slice_2d = Some(density_cube.extract_slice("xy", None));
+                }
             } else {
                 slice_2d = Some(density_cube.extract_slice("xy", None));
             }
@@ -1319,6 +1396,7 @@ async fn esp_mapped_surface_handler(
         "isosurface": isosurface,
         "color_range_au": applied_range,
         "surface_range_au": surface_range,
+        "shell_optimized": shell_optimized,
         "duration_ms": res.duration_ms,
         "stdout": res.stdout,
     })))
@@ -1343,9 +1421,10 @@ async fn dos_handler(
 
     if orbitals.is_empty() {
         let cmds = vec!["6".into(), "3".into(), "-1".into(), "q".into()];
+        let timeout_secs = resolve_multiwfn_timeout(&state, req.timeout_secs).await;
         let res = state
             .engine
-            .run_multiwfn(&req.file_path, &cmds, "DOS 轨道能级提取", 120)
+            .run_multiwfn(&req.file_path, &cmds, "DOS 轨道能级提取", timeout_secs)
             .await
             .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         orbitals = parse_orbitals(&res.stdout);
@@ -1491,13 +1570,14 @@ async fn weak_interaction_handler(
         has_wavefunction,
     );
 
+    let timeout_secs = resolve_multiwfn_timeout(&state, req.timeout_secs).await;
     let res = state
         .engine
         .run_multiwfn(
             clean_path,
             &cmds,
             &format!("弱相互作用 {} ({})", req.method, mode),
-            600,
+            timeout_secs,
         )
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -1663,9 +1743,10 @@ async fn aim_handler(
     Json(req): Json<SimpleFileReq>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
     let cmds = CommandGenerator::aim_topology_commands();
+    let timeout_secs = resolve_multiwfn_timeout(&state, req.timeout_secs).await;
     let res = state
         .engine
-        .run_multiwfn(&req.file_path, &cmds, "AIM 临界点拓扑分析", 300)
+        .run_multiwfn(&req.file_path, &cmds, "AIM 临界点拓扑分析", timeout_secs)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -1730,13 +1811,14 @@ async fn aromaticity_handler(
     let ring_atoms = req.ring_atoms.unwrap_or_default();
     let cmds = CommandGenerator::aromaticity_commands(&method, &ring_atoms)
         .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
+    let timeout_secs = resolve_multiwfn_timeout(&state, req.timeout_secs).await;
     let res = state
         .engine
         .run_multiwfn(
             &req.file_path,
             &cmds,
             &format!("芳香性分析 ({method})"),
-            180,
+            timeout_secs,
         )
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -1772,9 +1854,15 @@ async fn export_handler(
 ) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
     let (cmds, filename) = CommandGenerator::export_commands(&req.format)
         .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
+    let timeout_secs = resolve_multiwfn_timeout(&state, req.timeout_secs).await;
     let res = state
         .engine
-        .run_multiwfn(&req.file_path, &cmds, &format!("导出格式 ({})", req.format), 120)
+        .run_multiwfn(
+            &req.file_path,
+            &cmds,
+            &format!("导出格式 ({})", req.format),
+            timeout_secs,
+        )
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -1801,9 +1889,10 @@ async fn execute_raw_handler(
     MultiwfnEngine::validate_raw_commands(&req.commands)
         .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
     let name = req.task_name.unwrap_or_else(|| "自定义 Multiwfn 指令".to_string());
+    let timeout_secs = resolve_multiwfn_timeout(&state, req.timeout_secs).await;
     let res = state
         .engine
-        .run_multiwfn(&req.file_path, &req.commands, &name, 180)
+        .run_multiwfn(&req.file_path, &req.commands, &name, timeout_secs)
         .await
         .map_err(|e| {
             let status = if e.contains("forrtl 59")
@@ -1849,13 +1938,14 @@ async fn line_handler(
 ) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
     let cmds = CommandGenerator::line_commands(&req.func_id, req.atom1, req.atom2)
         .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
+    let timeout_secs = resolve_multiwfn_timeout(&state, req.timeout_secs).await;
     let res = state
         .engine
         .run_multiwfn(
             &req.file_path,
             &cmds,
             &format!("线性质剖面 {} ({}-{})", req.func_id, req.atom1, req.atom2),
-            120,
+            timeout_secs,
         )
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -1887,9 +1977,15 @@ async fn fuzzy_handler(
 ) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
     let analysis = req.method.unwrap_or_else(|| "li_di".to_string());
     let cmds = CommandGenerator::fuzzy_commands(&analysis);
+    let timeout_secs = resolve_multiwfn_timeout(&state, req.timeout_secs).await;
     let res = state
         .engine
-        .run_multiwfn(&req.file_path, &cmds, &format!("Fuzzy 原子空间 ({analysis})"), 180)
+        .run_multiwfn(
+            &req.file_path,
+            &cmds,
+            &format!("Fuzzy 原子空间 ({analysis})"),
+            timeout_secs,
+        )
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let fuzzy = parse_fuzzy_lidi(&res.stdout);
@@ -1920,9 +2016,15 @@ async fn cdft_handler(
 ) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
     let mode = req.method.unwrap_or_else(|| "ow_fukui".to_string());
     let cmds = CommandGenerator::cdft_commands(&mode);
+    let timeout_secs = resolve_multiwfn_timeout(&state, req.timeout_secs).await;
     let res = state
         .engine
-        .run_multiwfn(&req.file_path, &cmds, &format!("概念 DFT ({mode})"), 120)
+        .run_multiwfn(
+            &req.file_path,
+            &cmds,
+            &format!("概念 DFT ({mode})"),
+            timeout_secs,
+        )
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let entries = parse_cdft_fukui(&res.stdout);
@@ -1964,9 +2066,15 @@ async fn multipole_handler(
     Json(req): Json<SimpleFileReq>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
     let cmds = CommandGenerator::multipole_commands();
+    let timeout_secs = resolve_multiwfn_timeout(&state, req.timeout_secs).await;
     let res = state
         .engine
-        .run_multiwfn(&req.file_path, &cmds, "电偶极/多极矩与 <R^2>", 120)
+        .run_multiwfn(
+            &req.file_path,
+            &cmds,
+            "电偶极/多极矩与 <R^2>",
+            timeout_secs,
+        )
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let multipole = parse_multipole(&res.stdout);
@@ -2004,9 +2112,10 @@ async fn planarity_handler(
 ) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
     let heavy_only = req.heavy_only.unwrap_or(true);
     let cmds = CommandGenerator::mpp_planarity_commands(heavy_only);
+    let timeout_secs = resolve_multiwfn_timeout(&state, req.timeout_secs).await;
     let res = state
         .engine
-        .run_multiwfn(&req.file_path, &cmds, "分子平面性 (MPP/SDP)", 120)
+        .run_multiwfn(&req.file_path, &cmds, "分子平面性 (MPP/SDP)", timeout_secs)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let planarity = parse_mpp_planarity(&res.stdout);
@@ -2053,9 +2162,10 @@ async fn esp_surface_handler(
 ) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
     let spacing = req.grid_spacing.unwrap_or(0.25);
     let cmds = CommandGenerator::esp_surface_commands(spacing);
+    let timeout_secs = resolve_multiwfn_timeout(&state, req.timeout_secs).await;
     let res = state
         .engine
-        .run_multiwfn(&req.file_path, &cmds, "ESP 分子表面定量分析", 1800)
+        .run_multiwfn(&req.file_path, &cmds, "ESP 分子表面定量分析", timeout_secs)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let esp = parse_esp_surface(&res.stdout);
@@ -2112,6 +2222,7 @@ struct BatchJobCreateReq {
     custom_commands: Option<Vec<String>>,
     concurrency: Option<usize>,
     skip_paths: Option<Vec<String>>,
+    timeout_secs: Option<u64>,
 }
 
 fn collect_wavefunction_files(
@@ -2235,6 +2346,7 @@ async fn batch_job_create_handler(
     let esp_spacing = req.esp_grid_spacing.unwrap_or(0.35).clamp(0.15, 0.8);
     let custom_cmds = req.custom_commands.filter(|v| !v.is_empty());
     let concurrency = req.concurrency.unwrap_or(2).clamp(1, 4);
+    let timeout_secs = resolve_multiwfn_timeout(&state, req.timeout_secs).await;
 
     let job_id = format!("batch_{}", &Uuid::new_v4().to_string()[..8]);
     let cancel_flag = Arc::new(AtomicBool::new(false));
@@ -2324,6 +2436,7 @@ async fn batch_job_create_handler(
             let jid = bg_job_id.clone();
             let cflag = cancel_flag.clone();
             let ccmds = custom_cmds.clone();
+            let job_timeout_secs = timeout_secs;
 
             let h = tokio::spawn(async move {
                 let Ok(_permit) = sem_clone.acquire().await else {
@@ -2397,7 +2510,12 @@ async fn batch_job_create_handler(
                         let m_cmds = CommandGenerator::multipole_commands();
                         match st
                             .engine
-                            .run_multiwfn(&run_path, &m_cmds, &format!("批量偶极矩 {name}"), 120)
+                            .run_multiwfn(
+                                &run_path,
+                                &m_cmds,
+                                &format!("批量偶极矩 {name}"),
+                                job_timeout_secs,
+                            )
                             .await
                         {
                             Ok(r) => dipole_debye = parse_multipole(&r.stdout).dipole_debye,
@@ -2409,7 +2527,12 @@ async fn batch_job_create_handler(
                         let p_cmds = CommandGenerator::mpp_planarity_commands(true);
                         match st
                             .engine
-                            .run_multiwfn(&run_path, &p_cmds, &format!("批量平面性 {name}"), 120)
+                            .run_multiwfn(
+                                &run_path,
+                                &p_cmds,
+                                &format!("批量平面性 {name}"),
+                                job_timeout_secs,
+                            )
                             .await
                         {
                             Ok(r) => {
@@ -2425,7 +2548,12 @@ async fn batch_job_create_handler(
                         let e_cmds = CommandGenerator::esp_surface_commands(esp_spacing);
                         match st
                             .engine
-                            .run_multiwfn(&run_path, &e_cmds, &format!("批量ESP {name}"), 300)
+                            .run_multiwfn(
+                                &run_path,
+                                &e_cmds,
+                                &format!("批量ESP {name}"),
+                                job_timeout_secs,
+                            )
                             .await
                         {
                             Ok(r) => {
@@ -2440,7 +2568,12 @@ async fn batch_job_create_handler(
                             if !cflag.load(Ordering::Relaxed) {
                                 match st
                                     .engine
-                                    .run_multiwfn(&run_path, cmds, &format!("批量自定义 {name}"), 180)
+                                    .run_multiwfn(
+                                        &run_path,
+                                        cmds,
+                                        &format!("批量自定义 {name}"),
+                                        job_timeout_secs,
+                                    )
                                     .await
                                 {
                                     Ok(r) => {
@@ -2670,6 +2803,7 @@ async fn batch_workflow_handler(
     let include_mpp = req.include_mpp.unwrap_or(true);
     let include_esp = req.include_esp.unwrap_or(false);
     let esp_spacing = req.esp_grid_spacing.unwrap_or(0.35);
+    let timeout_secs = resolve_multiwfn_timeout(&state, req.timeout_secs).await;
 
     let mut rows = Vec::new();
     for path in req.file_paths.iter().take(64) {
@@ -2686,7 +2820,12 @@ async fn batch_workflow_handler(
         let m_cmds = CommandGenerator::multipole_commands();
         let dipole_debye = match state
             .engine
-            .run_multiwfn(path, &m_cmds, &format!("批处理偶极矩 {name}"), 120)
+            .run_multiwfn(
+                path,
+                &m_cmds,
+                &format!("批处理偶极矩 {name}"),
+                timeout_secs,
+            )
             .await
         {
             Ok(r) => parse_multipole(&r.stdout).dipole_debye,
@@ -2697,7 +2836,12 @@ async fn batch_workflow_handler(
             let p_cmds = CommandGenerator::mpp_planarity_commands(true);
             match state
                 .engine
-                .run_multiwfn(path, &p_cmds, &format!("批处理平面性 {name}"), 120)
+                .run_multiwfn(
+                    path,
+                    &p_cmds,
+                    &format!("批处理平面性 {name}"),
+                    timeout_secs,
+                )
                 .await
             {
                 Ok(r) => {
@@ -2714,7 +2858,12 @@ async fn batch_workflow_handler(
             let e_cmds = CommandGenerator::esp_surface_commands(esp_spacing);
             match state
                 .engine
-                .run_multiwfn(path, &e_cmds, &format!("批处理 ESP {name}"), 300)
+                .run_multiwfn(
+                    path,
+                    &e_cmds,
+                    &format!("批处理 ESP {name}"),
+                    timeout_secs,
+                )
                 .await
             {
                 Ok(r) => Some(parse_esp_surface(&r.stdout)),
@@ -4477,7 +4626,9 @@ async fn agent_chat_handler(
         .filter(|s| !s.is_empty())
         .unwrap_or("Coarse")
         .to_string();
-    let multiwfn_timeout = req.multiwfn_timeout_secs.unwrap_or(600).clamp(15, 3600);
+    let default_multiwfn_timeout = state.engine.get_config().await.multiwfn_timeout_secs;
+    let multiwfn_timeout =
+        resolve_timeout_value(req.multiwfn_timeout_secs, default_multiwfn_timeout);
     let llm_timeout = req.llm_timeout_secs.unwrap_or(120).clamp(10, 600);
     let cli_timeout = req.cli_timeout_secs.unwrap_or(120).clamp(15, 600);
     let temperature = req.temperature.unwrap_or(0.3).clamp(0.0, 2.0);
@@ -4581,10 +4732,15 @@ async fn agent_chat_handler(
                         None
                     }
                 });
+                let timeout_label = if multiwfn_timeout == 0 {
+                    "无限制".to_string()
+                } else {
+                    format!("{multiwfn_timeout}s")
+                };
                 steps.push(serde_json::json!({
                     "type": "tool_call",
                     "title": "启动 Multiwfn 执行 IGMH 计算",
-                    "detail": format!("Method=IGMH, Grid={}, Timeout={}s, Fragment={}", agent_grid, multiwfn_timeout, frag.as_deref().unwrap_or("whole"))
+                    "detail": format!("Method=IGMH, Grid={}, Timeout={}, Fragment={}", agent_grid, timeout_label, frag.as_deref().unwrap_or("whole"))
                 }));
                 let cmds = CommandGenerator::weak_interaction_commands_for_wfn(
                     "IGMH",
@@ -5224,6 +5380,14 @@ mod tests {
         assert!(!is_allowed_local_origin("null", 18420));
         assert!(!is_allowed_local_origin("file://", 18420));
         assert!(!is_allowed_local_origin("https://evil.example", 18420));
+    }
+
+    #[test]
+    fn test_resolve_timeout_value_supports_unlimited() {
+        assert_eq!(resolve_timeout_value(None, 0), 0);
+        assert_eq!(resolve_timeout_value(None, 3600), 3600);
+        assert_eq!(resolve_timeout_value(Some(0), 3600), 0);
+        assert_eq!(resolve_timeout_value(Some(120), 3600), 120);
     }
 
     #[test]

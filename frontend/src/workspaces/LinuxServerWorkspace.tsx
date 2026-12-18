@@ -90,7 +90,7 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
   const [multiwfnStdout, setMultiwfnStdout] = useState<string>('');
   const [probeTimeoutSecs, setProbeTimeoutSecs] = useState<number>(18);
   const [cmdTimeoutSecs, setCmdTimeoutSecs] = useState<number>(60);
-  const [remoteMwfnTimeoutSecs, setRemoteMwfnTimeoutSecs] = useState<number>(300);
+  const [remoteMwfnTimeoutSecs, setRemoteMwfnTimeoutSecs] = useState<number>(0);
 
   // HPC Copilot Profile & Read-Only Probe / Guardrailed Job Generator (editable thresholds)
   const [hpcProfiles, setHpcProfiles] = useState<Array<{
@@ -802,14 +802,14 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
             </div>
             <div>
               <label className="text-[11px] font-semibold text-slate-400 block mb-1">
-                远程 Multiwfn 卸载超时 (s)
+                远程 Multiwfn 卸载超时 (s，0=无限制)
               </label>
               <input
                 type="number"
-                min={30}
-                max={3600}
+                min={0}
                 value={remoteMwfnTimeoutSecs}
-                onChange={(e) => setRemoteMwfnTimeoutSecs(Math.max(30, Number(e.target.value) || 300))}
+                onChange={(e) => setRemoteMwfnTimeoutSecs(Math.max(0, Math.floor(Number(e.target.value) || 0)))}
+                placeholder="0 = 无限制"
                 className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-xs font-mono text-slate-200"
               />
             </div>

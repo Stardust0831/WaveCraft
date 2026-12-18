@@ -60,6 +60,7 @@ export interface WaveCraftConfig {
   multiwfn_path: string | null;
   examples_dir: string | null;
   default_threads: number;
+  multiwfn_timeout_secs: number;
   work_dir_root: string;
   recent_files: string[];
   theme: string;

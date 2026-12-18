@@ -365,7 +365,14 @@ impl MultiwfnEngine {
         let session_id = format!("int_{}", &Uuid::new_v4().simple().to_string()[..8]);
         let work_dir = PathBuf::from(&cfg.work_dir_root).join(format!("run_{session_id}"));
         fs::create_dir_all(&work_dir).map_err(|e| format!("无法创建交互工作目录: {e}"))?;
-        write_safe_settings_ini(mwfn_path, &work_dir, cfg.default_threads, false, false);
+        write_safe_settings_ini(
+            mwfn_path,
+            &work_dir,
+            cfg.default_threads,
+            false,
+            false,
+            &MultiwfnSettingsOverrides::default(),
+        );
 
         let mut cmd = Command::new(mwfn_path);
         cmd.arg(clean_input)
@@ -469,7 +476,7 @@ impl MultiwfnEngine {
                         }
                     }
                     _ = &mut kill_rx => {
-                        let _ = child.kill().await;
+                        Self::terminate_child_tree(&mut child).await;
                         break;
                     }
                     status = child.wait() => {
@@ -986,12 +993,39 @@ impl MultiwfnEngine {
         }
     }
 
+    /// Run a Multiwfn command sequence.
+    ///
+    /// `timeout_secs == 0` means unlimited: the process runs to completion (or until the user
+    /// cancels it via `/api/tasks/{id}/cancel`), matching native Multiwfn behavior. Any positive
+    /// value enforces a wall-clock timeout in seconds.
     pub async fn run_multiwfn(
         &self,
         input_file: &str,
         commands: &[String],
         task_name: &str,
         timeout_secs: u64,
+    ) -> Result<CalculationResult, String> {
+        self.run_multiwfn_with_settings(
+            input_file,
+            commands,
+            task_name,
+            timeout_secs,
+            &MultiwfnSettingsOverrides::default(),
+        )
+        .await
+    }
+
+    /// Like [`Self::run_multiwfn`], but applies optional per-run `settings.ini` overrides.
+    ///
+    /// Used by the ESP-mapped surface path to enable Multiwfn's native `ESPrhoiso` isosurface-shell
+    /// acceleration without changing general realspace/quantitative ESP runs.
+    pub async fn run_multiwfn_with_settings(
+        &self,
+        input_file: &str,
+        commands: &[String],
+        task_name: &str,
+        timeout_secs: u64,
+        settings_overrides: &MultiwfnSettingsOverrides,
     ) -> Result<CalculationResult, String> {
         let clean_input = strip_matching_quotes(input_file);
         let clean_input = clean_input.strip_prefix(r"\\?\").unwrap_or(clean_input);
@@ -1039,14 +1073,27 @@ impl MultiwfnEngine {
         let mut disable_cubegen = false;
         let mut low_mem_mode = false;
         let mut retry_reason: Option<&'static str> = None;
+        // When cubegen is used, Multiwfn forwards the `nthreads` setting to it. cubegen
+        // reserves per-thread memory before computing the ESP at fitting points, so start with
+        // a conservative thread budget (4) and drop to 2 on the first cubegen OOM failure.
+        let mut cubegen_thread_cap: usize = 4;
 
         let (stdout, stderr, exit_code, success) = loop {
             let eff_threads = if disable_cubegen && !low_mem_mode {
                 cfg.default_threads.clamp(1, 8)
+            } else if !disable_cubegen && !low_mem_mode && !settings_overrides.force_internal_esp {
+                cfg.default_threads.min(cubegen_thread_cap)
             } else {
                 cfg.default_threads
             };
-            write_safe_settings_ini(mwfn_path, &run_dir, eff_threads, disable_cubegen, low_mem_mode);
+            write_safe_settings_ini(
+                mwfn_path,
+                &run_dir,
+                eff_threads,
+                disable_cubegen,
+                low_mem_mode,
+                settings_overrides,
+            );
 
             let (cancel_tx, mut cancel_rx) = tokio::sync::oneshot::channel::<()>();
             {
@@ -1108,12 +1155,25 @@ impl MultiwfnEngine {
                 || nouseout_lower.contains("could not allocate memory")
                 || combined_lower.contains("galloc: could not allocate memory")
                 || (combined_lower.contains("cubegen")
-                    && (combined_lower.contains("espresult.cub") || code == 29));
+                    && (combined_lower.contains("espresult.cub") || code == 29))
+            || nouseout_lower.contains("out-of-memory error in routine")
+            || nouseout_lower.contains("use %mem");
             let is_libreta_oom = code == 41
                 || combined_lower.contains("forrtl: severe (41)")
                 || combined_lower.contains("insufficient virtual memory");
 
             if is_cubegen_oom && !disable_cubegen {
+                if cubegen_thread_cap > 2 {
+                    // cubegen ran out of memory with the initial thread budget; retry once
+                    // with a smaller thread budget (2) while keeping the external cubegen.
+                    cubegen_thread_cap = 2;
+                    if let Ok(entries) = fs::read_dir(&run_dir) {
+                        for entry in entries.flatten() {
+                            let _ = fs::remove_file(entry.path());
+                        }
+                    }
+                    continue;
+                }
                 disable_cubegen = true;
                 retry_reason = Some("cubegen");
                 if let Ok(entries) = fs::read_dir(&run_dir) {
@@ -1284,6 +1344,24 @@ impl MultiwfnEngine {
         })
     }
 
+    /// Kill a Multiwfn child process together with any subprocesses it spawned (e.g. Gaussian
+    /// `cubegen` during ESP/RESP evaluation). On Windows `Child::kill` only terminates the direct
+    /// child, which would otherwise leave `cubegen` running after a manual cancel or timeout.
+    async fn terminate_child_tree(child: &mut tokio::process::Child) {
+        #[cfg(windows)]
+        if let Some(pid) = child.id() {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let mut tk = Command::new("taskkill");
+            tk.args(["/F", "/T", "/PID", &pid.to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW);
+            let _ = tk.status().await;
+        }
+        let _ = child.kill().await;
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn spawn_and_stream_multiwfn(
         &self,
@@ -1361,68 +1439,82 @@ impl MultiwfnEngine {
             }
         });
 
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
+        // `timeout_secs == 0` = unlimited (native Multiwfn style), only manual cancellation stops it.
+        let deadline = (timeout_secs > 0)
+            .then(|| tokio::time::Instant::now() + Duration::from_secs(timeout_secs));
         let mut chunk = [0u8; 4096];
         let mut timed_out = false;
         let mut cancelled = false;
 
         loop {
-            let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if rem.is_zero() {
-                timed_out = true;
-                break;
-            }
-            tokio::select! {
-                _ = &mut *cancel_rx => {
-                    cancelled = true;
+            let read_res: std::io::Result<usize> = if let Some(dl) = deadline {
+                let rem = dl.saturating_duration_since(tokio::time::Instant::now());
+                if rem.is_zero() {
+                    timed_out = true;
                     break;
                 }
-                read_res = tokio::time::timeout(rem, child_stdout.read(&mut chunk)) => {
-                    match read_res {
-                        Ok(Ok(0)) => break,
-                        Ok(Ok(n)) => {
-                            if stdout_buf.len() < MAX_OUTPUT_BYTES {
-                                let take = (MAX_OUTPUT_BYTES - stdout_buf.len()).min(n);
-                                stdout_buf.extend_from_slice(&chunk[..take]);
-                                if take < n {
-                                    stdout_truncated = true;
-                                }
-                            } else {
-                                stdout_truncated = true;
-                            }
-                            let decoded_chunk = decode_process_bytes(&chunk[..n]);
-                            if let Some(last_meaningful) = decoded_chunk
-                                .split(['\r', '\n'])
-                                .map(str::trim)
-                                .rfind(|s| !s.is_empty() && s.len() > 2)
-                            {
-                                let pct = extract_progress_pct(last_meaningful);
-                                let mut active = self.active_runs.write().await;
-                                if let Some(slot) = active.get_mut(task_id) {
-                                    slot.progress.latest_line = last_meaningful.chars().take(160).collect();
-                                    if pct.is_some() {
-                                        slot.progress.progress_pct = pct;
-                                    }
-                                }
-                            }
-                        }
-                        Ok(Err(_)) => break,
+                tokio::select! {
+                    _ = &mut *cancel_rx => {
+                        cancelled = true;
+                        break;
+                    }
+                    res = tokio::time::timeout(rem, child_stdout.read(&mut chunk)) => match res {
+                        Ok(v) => v,
                         Err(_) => {
                             timed_out = true;
                             break;
                         }
                     }
                 }
+            } else {
+                tokio::select! {
+                    _ = &mut *cancel_rx => {
+                        cancelled = true;
+                        break;
+                    }
+                    res = child_stdout.read(&mut chunk) => res,
+                }
+            };
+
+            match read_res {
+                Ok(0) => break,
+                Ok(n) => {
+                    if stdout_buf.len() < MAX_OUTPUT_BYTES {
+                        let take = (MAX_OUTPUT_BYTES - stdout_buf.len()).min(n);
+                        stdout_buf.extend_from_slice(&chunk[..take]);
+                        if take < n {
+                            stdout_truncated = true;
+                        }
+                    } else {
+                        stdout_truncated = true;
+                    }
+                    let decoded_chunk = decode_process_bytes(&chunk[..n]);
+                    if let Some(last_meaningful) = decoded_chunk
+                        .split(['\r', '\n'])
+                        .map(str::trim)
+                        .rfind(|s| !s.is_empty() && s.len() > 2)
+                    {
+                        let pct = extract_progress_pct(last_meaningful);
+                        let mut active = self.active_runs.write().await;
+                        if let Some(slot) = active.get_mut(task_id) {
+                            slot.progress.latest_line = last_meaningful.chars().take(160).collect();
+                            if pct.is_some() {
+                                slot.progress.progress_pct = pct;
+                            }
+                        }
+                    }
+                }
+                Err(_) => break,
             }
         }
 
         if cancelled {
-            let _ = child.kill().await;
+            Self::terminate_child_tree(&mut child).await;
             let _ = child.wait().await;
             return Err("用户已手动中止当前 Multiwfn 计算任务。".to_string());
         }
         if timed_out {
-            let _ = child.kill().await;
+            Self::terminate_child_tree(&mut child).await;
             let _ = child.wait().await;
             return Err(format!("Multiwfn 计算超时（超过 {timeout_secs} 秒），可减小网格精度或点击取消重跑。"));
         }
@@ -1464,6 +1556,9 @@ impl MultiwfnEngine {
     /// Multiwfn 3.8(dev) release dates (e.g. Menu 20 optional `which kind of sign(lambda2)rho?`).
     /// Reads stdout incrementally and only sends each command when its expected prompt appears,
     /// cleanly skipping `optional: true` steps if the next step's prompt appears first.
+    ///
+    /// `total_timeout_secs == 0` disables the overall wall-clock deadline while preserving
+    /// each step's own prompt timeout. Positive values cap the whole interaction.
     pub async fn run_multiwfn_interactive(
         &self,
         input_file: &str,
@@ -1541,14 +1636,17 @@ impl MultiwfnEngine {
         let mut step_idx: usize = 0;
         let mut buf = [0u8; 4096];
 
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(total_timeout_secs.max(15));
+        let deadline = (total_timeout_secs > 0)
+            .then(|| tokio::time::Instant::now() + Duration::from_secs(total_timeout_secs));
 
         while step_idx < steps.len() {
             let step = &steps[step_idx];
-            let step_deadline = std::cmp::min(
-                deadline,
-                tokio::time::Instant::now() + Duration::from_secs(step.timeout_secs.max(5)),
-            );
+            let prompt_deadline =
+                tokio::time::Instant::now() + Duration::from_secs(step.timeout_secs.max(5));
+            let step_deadline = match deadline {
+                Some(dl) => std::cmp::min(dl, prompt_deadline),
+                None => prompt_deadline,
+            };
 
             let matched_idx: Option<usize> = loop {
                 let tail = decode_process_bytes(&all_bytes[scan_offset..]);
@@ -1611,7 +1709,8 @@ impl MultiwfnEngine {
                         step_idx += 1;
                         continue;
                     }
-                    let _ = child.kill().await;
+                    Self::terminate_child_tree(&mut child).await;
+                    let _ = child.wait().await;
                     let recent_txt = decode_process_bytes(&all_bytes[all_bytes.len().saturating_sub(600)..]);
                     return Err(format!(
                         "Multiwfn 交互状态机在步骤 #{} ({task_name}) 未匹配到预期提示 {:?}（可能是新版 Multiwfn 菜单变更）。最后输出: {}",
@@ -1628,8 +1727,13 @@ impl MultiwfnEngine {
         let _ = stdin.shutdown().await;
         drop(stdin);
 
-        let drain_rem = deadline.saturating_duration_since(tokio::time::Instant::now());
-        let _ = tokio::time::timeout(drain_rem.max(Duration::from_secs(5)), async {
+        let drain_cap = match deadline {
+            Some(dl) => dl
+                .saturating_duration_since(tokio::time::Instant::now())
+                .max(Duration::from_secs(5)),
+            None => Duration::from_secs(30),
+        };
+        let _ = tokio::time::timeout(drain_cap, async {
             while let Ok(n) = stdout.read(&mut buf).await {
                 if n == 0 {
                     break;
@@ -2545,6 +2649,18 @@ async fn convert_orca_json_to_molden(
     Err(errors.join(" ; "))
 }
 
+/// Optional per-run Multiwfn `settings.ini` overrides.
+#[derive(Debug, Clone, Default)]
+pub struct MultiwfnSettingsOverrides {
+    /// Value for Multiwfn's `ESPrhoiso`: evaluate ESP only on grid layers around the electron
+    /// density isosurface of this value (exact at isosurface vertices when paired with `esprhonlay=1`).
+    pub esprhoiso: Option<f64>,
+    /// Value for `ESPrhonlay` (number of boundary grid layers around the isosurface).
+    pub esprhonlay: Option<u32>,
+    /// Force `cubegenpath= none` so Multiwfn's built-in ESP evaluator (and `ESPrhoiso`) is used.
+    pub force_internal_esp: bool,
+}
+
 /// Safely rewrite Multiwfn's `settings.ini` for headless CLI execution and virtual-memory protection.
 ///
 /// - Forces `isilent= 1` so Dislin GUI popups never block.
@@ -2554,6 +2670,21 @@ async fn convert_orca_json_to_molden(
 /// - In `low_mem_mode` (triggered automatically after `forrtl: severe (41)`), forces `iESPcode= 1`
 ///   (Multiwfn internal non-LIBRETA ESP code) to eliminate LIBRETA multi-GB GTF-pair allocation.
 pub fn patch_settings_ini_text(ini_text: &str, threads: usize, low_mem_mode: bool) -> String {
+    patch_settings_ini_text_with_overrides(
+        ini_text,
+        threads,
+        low_mem_mode,
+        &MultiwfnSettingsOverrides::default(),
+    )
+}
+
+/// Same as [`patch_settings_ini_text`], plus optional per-run overrides.
+pub fn patch_settings_ini_text_with_overrides(
+    ini_text: &str,
+    threads: usize,
+    low_mem_mode: bool,
+    overrides: &MultiwfnSettingsOverrides,
+) -> String {
     let eff_threads = if low_mem_mode {
         threads.clamp(1, 4)
     } else {
@@ -2565,6 +2696,9 @@ pub fn patch_settings_ini_text(ini_text: &str, threads: usize, low_mem_mode: boo
     let mut saw_stack = false;
     let mut saw_iesp = false;
     let mut saw_cubegen = false;
+    let mut saw_esprhoiso = false;
+    let mut saw_esprhonlay = false;
+    let internal_esp = low_mem_mode || overrides.force_internal_esp;
 
     let mut out_lines: Vec<String> = Vec::new();
     for line in ini_text.lines() {
@@ -2588,9 +2722,23 @@ pub fn patch_settings_ini_text(ini_text: &str, threads: usize, low_mem_mode: boo
         } else if lower.starts_with("iespcode=") && low_mem_mode {
             saw_iesp = true;
             out_lines.push("  iESPcode= 1".to_string());
-        } else if lower.starts_with("cubegenpath=") && low_mem_mode {
+        } else if lower.starts_with("cubegenpath=") && internal_esp {
             saw_cubegen = true;
             out_lines.push("  cubegenpath= none".to_string());
+        } else if lower.starts_with("esprhoiso=") {
+            if let Some(v) = overrides.esprhoiso {
+                saw_esprhoiso = true;
+                out_lines.push(format!("  ESPrhoiso= {v}"));
+            } else {
+                out_lines.push(line.to_string());
+            }
+        } else if lower.starts_with("esprhonlay=") {
+            if let Some(n) = overrides.esprhonlay {
+                saw_esprhonlay = true;
+                out_lines.push(format!("  ESPrhonlay= {n}"));
+            } else {
+                out_lines.push(line.to_string());
+            }
         } else {
             out_lines.push(line.to_string());
         }
@@ -2608,8 +2756,18 @@ pub fn patch_settings_ini_text(ini_text: &str, threads: usize, low_mem_mode: boo
     if low_mem_mode && !saw_iesp {
         out_lines.push("  iESPcode= 1".to_string());
     }
-    if low_mem_mode && !saw_cubegen {
+    if internal_esp && !saw_cubegen {
         out_lines.push("  cubegenpath= none".to_string());
+    }
+    if let Some(v) = overrides.esprhoiso {
+        if !saw_esprhoiso {
+            out_lines.push(format!("  ESPrhoiso= {v}"));
+        }
+    }
+    if let Some(n) = overrides.esprhonlay {
+        if !saw_esprhonlay {
+            out_lines.push(format!("  ESPrhonlay= {n}"));
+        }
     }
     out_lines.join("\n") + "\n"
 }
@@ -2640,6 +2798,7 @@ fn write_safe_settings_ini(
     threads: usize,
     disable_cubegen: bool,
     low_mem_mode: bool,
+    overrides: &MultiwfnSettingsOverrides,
 ) {
     let orig_text = Path::new(mwfn_path)
         .parent()
@@ -2647,7 +2806,20 @@ fn write_safe_settings_ini(
         .filter(|p| p.is_file())
         .and_then(|p| fs::read_to_string(p).ok())
         .unwrap_or_default();
-    let mut patched = patch_settings_ini_text(&orig_text, threads, low_mem_mode);
+    // Multiwfn forwards the `nthreads` setting to the Gaussian cubegen utility, and cubegen
+    // reserves per-thread memory before computing the ESP at fitting points. Large thread
+    // counts make cubegen fail with an out-of-memory error (routine ShPair-CalcS2-2), so cap
+    // the thread count when cubegen is going to be used.
+    let mut eff_threads = threads;
+    if !disable_cubegen
+        && !low_mem_mode
+        && !overrides.force_internal_esp
+        && discover_cubegen_exe().is_some()
+    {
+        eff_threads = eff_threads.min(4);
+    }
+    let mut patched =
+        patch_settings_ini_text_with_overrides(&orig_text, eff_threads, low_mem_mode, overrides);
     if disable_cubegen {
         let mut saw = false;
         let mut replaced_lines = Vec::new();
@@ -2663,7 +2835,10 @@ fn write_safe_settings_ini(
             replaced_lines.push("  cubegenpath= none".to_string());
         }
         patched = replaced_lines.join("\n") + "\n";
-    } else if !low_mem_mode && patched.to_ascii_lowercase().contains("cubegenpath= none") {
+    } else if !low_mem_mode
+        && !overrides.force_internal_esp
+        && patched.to_ascii_lowercase().contains("cubegenpath= none")
+    {
         // If settings.ini has `cubegenpath= none` and Gaussian cubegen is in GAUSS_EXEDIR/PATH, wire it automatically for faster ESP
         if let Some(cg) = discover_cubegen_exe() {
             let cg_str = cg.to_string_lossy();
@@ -2773,6 +2948,47 @@ mod tests {
         assert_eq!(extract_progress_pct("Progress: [#####-----]   48.5 %"), Some(48.5));
         assert_eq!(extract_progress_pct("Completed 100%"), Some(100.0));
         assert_eq!(extract_progress_pct("Normal text without percent"), None);
+    }
+
+    #[test]
+    fn test_patch_settings_ini_esprhoiso_and_internal_esp_overrides() {
+        let sample = "  isilent= 0 // silent\n  nthreads= 8 // parallel\n  ompstacksize= 400000000 // stack\n  cubegenpath= \"/opt/g16/cubegen\"\n  iESPcode= 2 // Libreta\n  ESPrhoiso= 0 // shell\n  ESPrhonlay= 1 // layers\n";
+        let overrides = MultiwfnSettingsOverrides {
+            esprhoiso: Some(0.001),
+            esprhonlay: Some(1),
+            force_internal_esp: true,
+        };
+        let out = patch_settings_ini_text_with_overrides(sample, 8, false, &overrides);
+        assert!(out.contains("cubegenpath= none"));
+        assert!(out.contains("ESPrhoiso= 0.001"));
+        assert!(out.contains("ESPrhonlay= 1"));
+        assert!(out.contains("iESPcode= 2"));
+        assert!(out.contains("nthreads= 8"));
+
+        // Low-memory retry still keeps the shell override and switches to iESPcode=1.
+        let low_mem = patch_settings_ini_text_with_overrides(sample, 8, true, &overrides);
+        assert!(low_mem.contains("iESPcode= 1"));
+        assert!(low_mem.contains("nthreads= 4"));
+        assert!(low_mem.contains("ESPrhoiso= 0.001"));
+        assert!(low_mem.contains("ESPrhonlay= 1"));
+        assert!(low_mem.contains("cubegenpath= none"));
+
+        // Missing keys are appended so Multiwfn still sees the override.
+        let appended = patch_settings_ini_text_with_overrides("  isilent= 0\n", 8, false, &overrides);
+        assert!(appended.contains("ESPrhoiso= 0.001"));
+        assert!(appended.contains("ESPrhonlay= 1"));
+        assert!(appended.contains("cubegenpath= none"));
+
+        // Default overrides must not alter the user's existing settings.ini values.
+        let unchanged = patch_settings_ini_text_with_overrides(
+            sample,
+            8,
+            false,
+            &MultiwfnSettingsOverrides::default(),
+        );
+        assert!(unchanged.contains("ESPrhoiso= 0"));
+        assert!(unchanged.contains("cubegenpath= \"/opt/g16/cubegen\""));
+        assert!(unchanged.contains("iESPcode= 2"));
     }
 
     #[tokio::test]

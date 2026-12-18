@@ -259,6 +259,7 @@ export const api = {
       isosurface: DualIsosurfaceResult | null;
       color_range_au: [number, number];
       surface_range_au?: [number, number] | null;
+      shell_optimized?: boolean;
       duration_ms: number;
       stdout: string;
     }>('/realspace/esp-mapped', {

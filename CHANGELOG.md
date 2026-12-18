@@ -2,6 +2,24 @@
 
 All notable changes to **WaveCraft** are documented in this file.
 
+## [v4.0.24] - 2026-12-18
+
+- **Unlimited Multiwfn Timeout by Default + Per-Request Overrides (`config.rs`, `engine.rs`, `main.rs`, frontend, `scripts/linux_bridge.py`)**:
+  - `WaveCraftConfig.multiwfn_timeout_secs` defaults to `0` (unlimited); the legacy config JSON without the key still parses.
+  - `run_multiwfn` / `run_multiwfn_interactive` treat `timeout_secs == 0` as "run until completion or manual cancellation"; positive values enforce a wall-clock timeout.
+  - All Multiwfn-facing API request structs accept an optional `timeout_secs` per request; `None` falls back to the global config default.
+  - UI settings (FileHub, AiAgent, LinuxServer remote Multiwfn) expose the timeout with `0 = 无限制`; Linux bridge `exec_timeout: 0` means unlimited.
+- **cubegen Thread Cap + OOM Retry (`engine.rs`)**:
+  - Multiwfn forwards the `nthreads` setting to the Gaussian `cubegen` utility; cubegen reserves per-thread memory before computing ESP at fitting points, so when cubegen is used the thread budget is capped to 4 (and reduced to 2 on the first cubegen OOM, then external cubegen is disabled only if 2 threads also fail).
+  - cubegen OOM detection now recognizes `Out-of-memory error in routine` / `Use %mem` in `nouseout`, enabling the staged retry instead of a hard failure.
+- **ESP Mapped Surface ρ=0.001 Shell Optimization (`main.rs`, `engine.rs`)**:
+  - The ESP mapped surface request with `isovalue ≈ 0.001` now applies Multiwfn's native shell optimization (`ESPrhoiso=0.001`, `ESPrhonlay=1`, internal ESP via new `MultiwfnSettingsOverrides` / `run_multiwfn_with_settings`), making the ESP grid evaluation shell-only (validated bit-identical at isovolume corners on CH3Cl).
+  - The response reports `shell_optimized: true`; the frontend recomputes the full-grid ESP mapped surface when the isovalue is changed away from 0.001.
+  - In shell-optimized mode the returned `slice_2d` is taken from the full-grid density cube (the shell-only ESP cube is zero outside the rho=0.001 shell), and plane/index slice changes use the density cube while the ESP color cube is still used for isosurface coloring.
+- **Kill the Multiwfn process tree on cancel/timeout (`engine.rs`)**:
+  - Cancellation, timeout, and interactive session termination now use `taskkill /F /T /PID` on Windows so spawned `cubegen` children do not keep running.
+- **Tests**: config serde default/round-trip for `multiwfn_timeout_secs`, settings override patching, `resolve_timeout_value`, and linux-bridge optional timeout parsing.
+
 ## [v4.0.23] - 2026-12-18
 
 - **Two-Stage ESP `cubegen` / `Libreta` OOM Recovery (`engine.rs`)**:

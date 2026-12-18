@@ -47,6 +47,7 @@ export const FileHubWorkspace: React.FC<FileHubWorkspaceProps> = ({
   const [manualPath, setManualPath] = useState('');
   const [mwfnPathInput, setMwfnPathInput] = useState(config?.multiwfn_path || '');
   const [threadsInput, setThreadsInput] = useState(config?.default_threads || 8);
+  const [timeoutInput, setTimeoutInput] = useState(config?.multiwfn_timeout_secs ?? 0);
   const [savedNotice, setSavedNotice] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [dialogError, setDialogError] = useState<string | null>(null);
@@ -56,6 +57,7 @@ export const FileHubWorkspace: React.FC<FileHubWorkspaceProps> = ({
     if (config) {
       setMwfnPathInput(config.multiwfn_path || '');
       setThreadsInput(config.default_threads || 8);
+      setTimeoutInput(config.multiwfn_timeout_secs ?? 0);
     }
   }, [config]);
 
@@ -90,7 +92,8 @@ export const FileHubWorkspace: React.FC<FileHubWorkspaceProps> = ({
     await onSaveConfig({
       ...config,
       multiwfn_path: mwfnPathInput.trim() || null,
-      default_threads: Number(threadsInput) || 8,
+      default_threads: Math.max(1, Number(threadsInput) || 8),
+      multiwfn_timeout_secs: Math.max(0, Math.floor(Number(timeoutInput) || 0)),
     });
     setSavedNotice(true);
     setTimeout(() => setSavedNotice(false), 2500);
@@ -221,22 +224,38 @@ export const FileHubWorkspace: React.FC<FileHubWorkspaceProps> = ({
                 {health?.multiwfn_found ? '● 可执行文件已连接' : '● 未检测到'}
               </span>
             </div>
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
               <input
                 value={mwfnPathInput}
                 onChange={(e) => setMwfnPathInput(e.target.value)}
                 placeholder="Multiwfn.exe 完整路径"
-                className="flex-1 min-w-0 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-200 focus:outline-none focus:border-sky-500"
+                className="flex-1 min-w-[160px] bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-200 focus:outline-none focus:border-sky-500"
               />
-              <input
-                type="number"
-                min={1}
-                max={64}
-                value={threadsInput}
-                onChange={(e) => setThreadsInput(Number(e.target.value))}
-                className="w-14 shrink-0 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs font-mono text-slate-200 text-center"
-                title="并发线程数"
-              />
+              <div className="flex items-center gap-1 shrink-0" title="并发线程数">
+                <span className="text-[10px] text-slate-500">线程</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={64}
+                  value={threadsInput}
+                  onChange={(e) => setThreadsInput(Number(e.target.value))}
+                  className="w-14 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs font-mono text-slate-200 text-center"
+                />
+              </div>
+              <div
+                className="flex items-center gap-1 shrink-0"
+                title="Multiwfn 单任务超时秒数；0 表示无限制（与原生 Multiwfn 一致，可随时手动取消）"
+              >
+                <span className="text-[10px] text-slate-500">超时(s)</span>
+                <input
+                  type="number"
+                  min={0}
+                  value={timeoutInput}
+                  onChange={(e) => setTimeoutInput(Math.max(0, Math.floor(Number(e.target.value) || 0)))}
+                  placeholder="0=无限制"
+                  className="w-16 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs font-mono text-slate-200 text-center"
+                />
+              </div>
               <button
                 onClick={handleSaveSettings}
                 className="shrink-0 whitespace-nowrap px-3 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-400/30 text-xs font-medium flex items-center gap-1 cursor-pointer"
@@ -244,6 +263,9 @@ export const FileHubWorkspace: React.FC<FileHubWorkspaceProps> = ({
                 {savedNotice ? <Check className="w-3.5 h-3.5" /> : <Save className="w-3.5 h-3.5" />}
                 <span>{savedNotice ? '已保存' : '保存'}</span>
               </button>
+            </div>
+            <div className="text-[10px] text-slate-500">
+              超时设为 0 表示无限制（与原生 Multiwfn 一致，可随时点击取消）；仅任务运行期间生效。
             </div>
           </div>
           </div>

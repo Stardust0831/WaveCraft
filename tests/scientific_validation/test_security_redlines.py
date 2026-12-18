@@ -120,6 +120,16 @@ class TestSecurityAndPrivacyRedlines(unittest.TestCase):
         with self.assertRaises(ValueError):
             bridge.handle_fetch_file({"remote_path": "/tmp/..", "local_dir": "."})
 
+    def test_linux_bridge_optional_exec_timeout_supports_unlimited(self):
+        bridge = load_linux_bridge()
+        self.assertIsNone(bridge._parse_optional_timeout(0, 60.0))
+        self.assertIsNone(bridge._parse_optional_timeout("0", 0.0))
+        self.assertIsNone(bridge._parse_optional_timeout("", 0.0))
+        self.assertIsNone(bridge._parse_optional_timeout(None, 0.0))
+        self.assertEqual(bridge._parse_optional_timeout(120, 60.0), 120.0)
+        self.assertEqual(bridge._parse_optional_timeout(None, 60.0), 60.0)
+        self.assertEqual(bridge._parse_optional_timeout("invalid", 60.0), 60.0)
+
 
 if __name__ == "__main__":
     unittest.main()

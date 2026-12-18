@@ -458,10 +458,19 @@ def handle_fetch_file(payload: Dict[str, Any]) -> Dict[str, Any]:
         client.close()
 
 
+def _parse_optional_timeout(value: Any, default: float = 0.0):
+    """Parse exec timeout; 0 / empty / None means unlimited (matches native multi-hour Multiwfn)."""
+    try:
+        t = float(value if value not in (None, "") else default)
+    except (TypeError, ValueError):
+        t = float(default)
+    return None if t <= 0 else t
+
+
 def handle_exec_cmd(payload: Dict[str, Any]) -> Dict[str, Any]:
     cmd = payload.get("command", "").strip()
     work_dir = payload.get("work_dir", "").strip()
-    timeout = int(payload.get("exec_timeout", 60))
+    timeout = _parse_optional_timeout(payload.get("exec_timeout"), 60.0)
 
     if not cmd:
         raise ValueError("必须提供 command")
@@ -505,7 +514,8 @@ def handle_exec_multiwfn(payload: Dict[str, Any]) -> Dict[str, Any]:
     commands = payload.get("commands", [])
     raw_wd = payload.get("work_dir", "").strip() or os.path.dirname(remote_file) or "."
     work_dir = validate_remote_path(raw_wd, allowed_workdir=allowed_workdir) if raw_wd != "." else "."
-    timeout = int(payload.get("exec_timeout", 300))
+    # Default 0 = unlimited so remote Multiwfn can run for hours/days just like local Multiwfn.
+    timeout = _parse_optional_timeout(payload.get("exec_timeout"), 0.0)
 
     cmd_stream = "\n".join(commands) + "\n" if commands else ""
 
