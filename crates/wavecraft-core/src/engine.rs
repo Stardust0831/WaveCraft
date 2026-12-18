@@ -365,7 +365,7 @@ impl MultiwfnEngine {
         let session_id = format!("int_{}", &Uuid::new_v4().simple().to_string()[..8]);
         let work_dir = PathBuf::from(&cfg.work_dir_root).join(format!("run_{session_id}"));
         fs::create_dir_all(&work_dir).map_err(|e| format!("无法创建交互工作目录: {e}"))?;
-        write_safe_settings_ini(mwfn_path, &work_dir, cfg.default_threads, false);
+        write_safe_settings_ini(mwfn_path, &work_dir, cfg.default_threads, false, false);
 
         let mut cmd = Command::new(mwfn_path);
         cmd.arg(clean_input)
@@ -1036,11 +1036,17 @@ impl MultiwfnEngine {
         }
 
         let start = Instant::now();
+        let mut disable_cubegen = false;
         let mut low_mem_mode = false;
-        let mut auto_retried_oom = false;
+        let mut retry_reason: Option<&'static str> = None;
 
         let (stdout, stderr, exit_code, success) = loop {
-            write_safe_settings_ini(mwfn_path, &run_dir, cfg.default_threads, low_mem_mode);
+            let eff_threads = if disable_cubegen && !low_mem_mode {
+                cfg.default_threads.clamp(1, 8)
+            } else {
+                cfg.default_threads
+            };
+            write_safe_settings_ini(mwfn_path, &run_dir, eff_threads, disable_cubegen, low_mem_mode);
 
             let (cancel_tx, mut cancel_rx) = tokio::sync::oneshot::channel::<()>();
             {
@@ -1056,11 +1062,13 @@ impl MultiwfnEngine {
                             elapsed_ms: start.elapsed().as_millis() as u64,
                             latest_line: if low_mem_mode {
                                 "检测到内存受限 (forrtl 41)，已自动切换低内存引擎 (iESPcode=1) 重新计算中...".to_string()
+                            } else if disable_cubegen {
+                                "检测到外部 cubegen 内存受限，已自动切换 Multiwfn 内置快速 Libreta 引擎重新计算中...".to_string()
                             } else {
                                 "正在启动 Multiwfn 引擎并读取波函数...".to_string()
                             },
                             progress_pct: None,
-                            low_mem_retry: low_mem_mode,
+                            low_mem_retry: low_mem_mode || disable_cubegen,
                         },
                         started_instant: start,
                         cancel_tx: Some(cancel_tx),
@@ -1093,14 +1101,32 @@ impl MultiwfnEngine {
             };
 
             let combined_lower = format!("{out_str}\n{err_str}").to_ascii_lowercase();
-            let is_oom = code == 41
+            let nouseout_lower = fs::read_to_string(run_dir.join("nouseout"))
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let is_cubegen_oom = nouseout_lower.contains("galloc")
+                || nouseout_lower.contains("could not allocate memory")
+                || combined_lower.contains("galloc: could not allocate memory")
+                || (combined_lower.contains("cubegen")
+                    && (combined_lower.contains("espresult.cub") || code == 29));
+            let is_libreta_oom = code == 41
                 || combined_lower.contains("forrtl: severe (41)")
                 || combined_lower.contains("insufficient virtual memory");
 
-            if is_oom && !low_mem_mode {
+            if is_cubegen_oom && !disable_cubegen {
+                disable_cubegen = true;
+                retry_reason = Some("cubegen");
+                if let Ok(entries) = fs::read_dir(&run_dir) {
+                    for entry in entries.flatten() {
+                        let _ = fs::remove_file(entry.path());
+                    }
+                }
+                continue;
+            }
+            if is_libreta_oom && !low_mem_mode {
+                disable_cubegen = true;
                 low_mem_mode = true;
-                auto_retried_oom = true;
-                // Clean partial files from failed OOM attempt before retrying
+                retry_reason = Some("libreta_oom");
                 if let Ok(entries) = fs::read_dir(&run_dir) {
                     for entry in entries.flatten() {
                         let _ = fs::remove_file(entry.path());
@@ -1109,10 +1135,16 @@ impl MultiwfnEngine {
                 continue;
             }
 
-            let final_stdout = if auto_retried_oom && ok {
-                format!(
-                    "[WaveCraft 自动容错] 检测到 LIBRETA 虚拟内存不足 (forrtl 41)，已自动切换低内存 ESP 引擎 (iESPcode=1, ompstacksize=64MB) 并计算成功。\n{out_str}"
-                )
+            let final_stdout = if ok {
+                match retry_reason {
+                    Some("libreta_oom") => format!(
+                        "[WaveCraft 自动容错] 检测到 LIBRETA 虚拟内存不足 (forrtl 41)，已自动切换低内存 ESP 引擎 (cubegenpath=none, iESPcode=1, ompstacksize=64MB) 并计算成功。\n{out_str}"
+                    ),
+                    Some("cubegen") => format!(
+                        "[WaveCraft 自动容错] 检测到外部 cubegen 空间分配受限，已自动切换 Multiwfn 内置快速 Libreta ESP 引擎 (cubegenpath=none, iESPcode=2) 并计算成功。\n{out_str}"
+                    ),
+                    _ => out_str,
+                }
             } else {
                 out_str
             };
@@ -2532,6 +2564,7 @@ pub fn patch_settings_ini_text(ini_text: &str, threads: usize, low_mem_mode: boo
     let mut saw_threads = false;
     let mut saw_stack = false;
     let mut saw_iesp = false;
+    let mut saw_cubegen = false;
 
     let mut out_lines: Vec<String> = Vec::new();
     for line in ini_text.lines() {
@@ -2555,6 +2588,9 @@ pub fn patch_settings_ini_text(ini_text: &str, threads: usize, low_mem_mode: boo
         } else if lower.starts_with("iespcode=") && low_mem_mode {
             saw_iesp = true;
             out_lines.push("  iESPcode= 1".to_string());
+        } else if lower.starts_with("cubegenpath=") && low_mem_mode {
+            saw_cubegen = true;
+            out_lines.push("  cubegenpath= none".to_string());
         } else {
             out_lines.push(line.to_string());
         }
@@ -2571,6 +2607,9 @@ pub fn patch_settings_ini_text(ini_text: &str, threads: usize, low_mem_mode: boo
     }
     if low_mem_mode && !saw_iesp {
         out_lines.push("  iESPcode= 1".to_string());
+    }
+    if low_mem_mode && !saw_cubegen {
+        out_lines.push("  cubegenpath= none".to_string());
     }
     out_lines.join("\n") + "\n"
 }
@@ -2595,7 +2634,13 @@ fn discover_cubegen_exe() -> Option<PathBuf> {
     None
 }
 
-fn write_safe_settings_ini(mwfn_path: &str, run_dir: &Path, threads: usize, low_mem_mode: bool) {
+fn write_safe_settings_ini(
+    mwfn_path: &str,
+    run_dir: &Path,
+    threads: usize,
+    disable_cubegen: bool,
+    low_mem_mode: bool,
+) {
     let orig_text = Path::new(mwfn_path)
         .parent()
         .map(|p| p.join("settings.ini"))
@@ -2603,8 +2648,23 @@ fn write_safe_settings_ini(mwfn_path: &str, run_dir: &Path, threads: usize, low_
         .and_then(|p| fs::read_to_string(p).ok())
         .unwrap_or_default();
     let mut patched = patch_settings_ini_text(&orig_text, threads, low_mem_mode);
-    // If settings.ini has `cubegenpath= none` and Gaussian cubegen is in GAUSS_EXEDIR/PATH, wire it automatically for 10x+ faster ESP!
-    if patched.to_ascii_lowercase().contains("cubegenpath= none") {
+    if disable_cubegen {
+        let mut saw = false;
+        let mut replaced_lines = Vec::new();
+        for line in patched.lines() {
+            if line.trim_start().to_ascii_lowercase().starts_with("cubegenpath=") {
+                saw = true;
+                replaced_lines.push("  cubegenpath= none".to_string());
+            } else {
+                replaced_lines.push(line.to_string());
+            }
+        }
+        if !saw {
+            replaced_lines.push("  cubegenpath= none".to_string());
+        }
+        patched = replaced_lines.join("\n") + "\n";
+    } else if !low_mem_mode && patched.to_ascii_lowercase().contains("cubegenpath= none") {
+        // If settings.ini has `cubegenpath= none` and Gaussian cubegen is in GAUSS_EXEDIR/PATH, wire it automatically for faster ESP
         if let Some(cg) = discover_cubegen_exe() {
             let cg_str = cg.to_string_lossy();
             let mut replaced_lines = Vec::new();
@@ -2695,18 +2755,20 @@ mod tests {
 
     #[test]
     fn test_patch_settings_ini_low_mem_and_progress_parser() {
-        let sample = "  isilent= 0 // silent\n  nthreads= 8 // parallel\n  ompstacksize= 400000000 // stack\n  iESPcode= 2 // Libreta\n";
+        let sample = "  isilent= 0 // silent\n  nthreads= 8 // parallel\n  ompstacksize= 400000000 // stack\n  cubegenpath= \"/opt/g16/cubegen\"\n  iESPcode= 2 // Libreta\n";
         let normal = patch_settings_ini_text(sample, 8, false);
         assert!(normal.contains("isilent= 1"));
         assert!(normal.contains("nthreads= 8"));
         assert!(normal.contains("ompstacksize= 100000000"));
         assert!(normal.contains("iESPcode= 2"));
+        assert!(normal.contains("cubegenpath= \"/opt/g16/cubegen\""));
 
         let low_mem = patch_settings_ini_text(sample, 8, true);
         assert!(low_mem.contains("isilent= 1"));
         assert!(low_mem.contains("nthreads= 4"));
         assert!(low_mem.contains("ompstacksize= 64000000"));
         assert!(low_mem.contains("iESPcode= 1"));
+        assert!(low_mem.contains("cubegenpath= none"));
 
         assert_eq!(extract_progress_pct("Progress: [#####-----]   48.5 %"), Some(48.5));
         assert_eq!(extract_progress_pct("Completed 100%"), Some(100.0));

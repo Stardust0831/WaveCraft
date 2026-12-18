@@ -326,7 +326,7 @@ pub fn build_full_menu_catalog() -> Vec<MenuCategory> {
                 fn_item("15", "2", "计算原子多极矩与 <r²>", "计算 Fuzzy 空间原子偶极/四极矩", "text", vec![], vec!["15", "2", "1", "0", "q"]),
                 fn_item("15", "5", "计算 PDI 对位离域指数", "评估六元环对位电子离域程度", "text", vec![param_text("ring_atoms", "六元环原子序号", "1,2,3,4,5,6", "沿顺时针/逆时针输入 6 个成环原子序号")], vec!["15", "5", "{ring_atoms}", "q", "0", "q"]),
                 fn_item("15", "6", "计算 FLU 芳香性波动指数", "评估环共轭芳香性波动", "text", vec![param_text("ring_atoms", "环原子序号", "1,2,3,4,5,6", "沿顺时针/逆时针输入成环原子序号")], vec!["15", "6", "{ring_atoms}", "q", "0", "q"]),
-                fn_item("15", "13", "计算原子有效体积、极化率与 C6 系数", "输出原子的自由/有效体积与色散系数（需按提示输入自由原子波函数路径）", "text", vec![param_text("free_atom_wfn", "自由原子 .wfn 路径", "", "体系首个元素对应的自由态原子波函数文件路径")], vec!["15", "13", "{free_atom_wfn}", "0", "q"]),
+                fn_item("15", "13", "计算原子有效体积、极化率与 C6 系数", "输出原子的自由/有效体积与色散系数（单元素填1条路径；多元素分子请按提示每行填1个自由原子路径或使用交互终端）", "text", vec![param_text("free_atom_wfn", "自由原子 .wfn 路径", "", "体系对应元素的自由态原子波函数文件路径（多元素请换行依次填写）")], vec!["15", "13", "{free_atom_wfn}", "0", "q"]),
             ],
         },
         MenuCategory {
@@ -335,7 +335,7 @@ pub fn build_full_menu_catalog() -> Vec<MenuCategory> {
             description: "片段间给体-受体电子转移、极化与轨道相互作用图".into(),
             icon: "GitMerge".into(),
             items: vec![
-                fn_item("16", "1", "CDA 电荷分解分析", "基于复合物与两个片段波函数分解电荷转移与极化", "text", vec![param_text("frag1_file", "片段 1 波函数", "", "片段 1 的 .fch/.wfn/.mwfn 路径"), param_text("frag2_file", "片段 2 波函数", "", "片段 2 的 .fch/.wfn/.mwfn 路径")], vec!["16", "2", "{frag1_file}", "{frag2_file}", "0", "q"]),
+                fn_item("16", "1", "CDA 电荷分解分析", "基于复合物与两个片段波函数分解电荷转移与极化", "text", vec![param_text("frag1_file", "片段 1 波函数", "", "片段 1 的 .fch/.wfn/.mwfn 路径"), param_text("frag2_file", "片段 2 波函数", "", "片段 2 的 .fch/.wfn/.mwfn 路径")], vec!["16", "2", "{frag1_file}", "{frag2_file}", "0", "-1", "q"]),
             ],
         },
         MenuCategory {
@@ -411,7 +411,7 @@ pub fn build_full_menu_catalog() -> Vec<MenuCategory> {
             description: "扩展过渡态与化学价自然轨道能量分解分析".into(),
             icon: "Activity".into(),
             items: vec![
-                fn_item("23", "1", "ETS-NOCV 能量与轨道分解", "基于复合物与片段波函数分解成键通道", "text", vec![param_text("frag1_file", "片段 1 波函数", "", "片段 1 的 .fch/.wfn/.mwfn 路径"), param_text("frag2_file", "片段 2 波函数", "", "片段 2 的 .fch/.wfn/.mwfn 路径")], vec!["23", "2", "{frag1_file}", "{frag2_file}", "0", "q"]),
+                fn_item("23", "1", "ETS-NOCV 能量与轨道分解", "基于复合物与片段波函数分解成键通道", "text", vec![param_text("frag1_file", "片段 1 波函数", "", "片段 1 的 .fch/.wfn/.mwfn 路径"), param_text("frag2_file", "片段 2 波函数", "", "片段 2 的 .fch/.wfn/.mwfn 路径")], vec!["23", "2", "{frag1_file}", "{frag2_file}", "0", "-10", "q"]),
             ],
         },
         MenuCategory {

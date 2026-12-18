@@ -2,6 +2,23 @@
 
 All notable changes to **WaveCraft** are documented in this file.
 
+## [v4.0.23] - 2026-12-18
+
+- **Two-Stage ESP `cubegen` / `Libreta` OOM Recovery (`engine.rs`)**:
+  - Added automatic detection of Gaussian `cubegen` allocation failures (`galloc: could not allocate memory` in `nouseout`/stdout or missing `ESPresult.cub` on exit code `29`) and automatic two-stage recovery: Stage 1 disables external `cubegenpath` and retries with Multiwfn's fast built-in **Libreta (`iESPcode=2`)** engine; Stage 2 falls back to `iESPcode=1` (`nthreads <= 4`, `ompstacksize=64MB`) only if Libreta itself hits `forrtl: severe (41)`.
+- **Laplacian (LBO) & IBSI Bond Order Parsing + Command Fix (`parser.rs` & `commands.rs`)**:
+  - Updated `parse_bond_orders()` to parse Multiwfn Laplacian bond order lines (`# 1: 1(C ) 2(H ): 0.826834` with trailing colon) and `IBSI` output lines (`Dist: ... Int(...): ... IBSI: <val>`).
+  - Fixed `CommandGenerator::bond_order_commands("IBSI")` to send `["9", "10", "1", "0", "0", "0", "q"]` instead of invalid `"n"`.
+- **Menu Catalog Submenu Exit & Parameter Fixes (`menu_catalog.rs`)**:
+  - Fixed `16_1` (CDA) and `23_1` (ETS-NOCV) submenu exit sequences (`-1` and `-10` before `q`), eliminating `forrtl: severe (59)` crashes after printing results.
+  - Clarified `15_13` multi-element free-atom `.wfn` prompt behavior.
+- **Unified Data Directory Isolation (`main.rs`)**:
+  - Updated `remote_config_path()` and `custom_templates_path()` to use `WaveCraftConfig::data_root_dir().join("config")` (`WAVECRAFT_DATA_DIR` / `%LOCALAPPDATA%\WaveCraft` / repo root) instead of relative `"config"`, matching `wavecraft_config.json`.
+
+## [v4.0.22] - 2026-12-17
+
+- Added 3D **Licorice** rendering style, anti-clip camera scaling, `labelScope` toggles, resizable multi-panel layouts, full-catalog search, and complete 121-item Multiwfn menu catalog coverage.
+
 ## [v4.0.21] - 2026-12-17
 
 - **Multi-Version ORCA `.gbw` & `.json` Auto-Conversion Pipeline (`engine.rs`)**:

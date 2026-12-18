@@ -3976,11 +3976,15 @@ fn strip_remote_server_secrets(mut val: serde_json::Value) -> serde_json::Value 
 }
 
 fn remote_config_path() -> PathBuf {
-    PathBuf::from("config").join("remote_servers.json")
+    WaveCraftConfig::data_root_dir()
+        .join("config")
+        .join("remote_servers.json")
 }
 
 fn custom_templates_path() -> PathBuf {
-    PathBuf::from("config").join("custom_templates.json")
+    WaveCraftConfig::data_root_dir()
+        .join("config")
+        .join("custom_templates.json")
 }
 
 async fn remote_config_get_handler() -> impl IntoResponse {
@@ -5432,5 +5436,12 @@ mod tests {
         assert!(execute_archive_rollback(work_root.to_str().unwrap(), &snapshot_id).is_err());
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_remote_and_custom_template_paths_follow_data_root_dir() {
+        let root = WaveCraftConfig::data_root_dir().join("config");
+        assert_eq!(remote_config_path(), root.join("remote_servers.json"));
+        assert_eq!(custom_templates_path(), root.join("custom_templates.json"));
     }
 }

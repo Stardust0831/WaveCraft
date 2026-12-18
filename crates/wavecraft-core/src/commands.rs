@@ -192,7 +192,7 @@ impl CommandGenerator {
         } else if lower.contains("laplacian") || lower.contains("拉普拉斯") {
             vec!["9", "8", "n", "0", "q"]
         } else if lower.contains("ibsi") {
-            vec!["9", "10", "n", "0", "q"]
+            vec!["9", "10", "1", "0", "0", "0", "q"]
         } else if lower.contains("av1245") {
             vec!["9", "11", "n", "0", "q"]
         } else if lower.contains("multicenter") || lower.contains("多中心") {
@@ -811,5 +811,17 @@ mod tests {
         assert!(CommandGenerator::validate_weak_fragments(Some("10-5"), Some(25)).is_err());
         assert!(CommandGenerator::validate_weak_fragments(Some("0-3"), Some(25)).is_err());
         assert!(CommandGenerator::validate_weak_fragments(Some("foo"), Some(25)).is_err());
+    }
+
+    #[test]
+    fn test_ibsi_bond_order_command_sequence() {
+        assert_eq!(
+            CommandGenerator::bond_order_commands("IBSI").unwrap(),
+            vec!["9", "10", "1", "0", "0", "0", "q"]
+        );
+        assert_eq!(
+            CommandGenerator::bond_order_commands("Laplacian").unwrap(),
+            vec!["9", "8", "n", "0", "q"]
+        );
     }
 }

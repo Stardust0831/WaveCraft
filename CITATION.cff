@@ -2,8 +2,8 @@ cff-version: 1.2.0
 message: "If you use this software in your research, please cite it as below."
 type: software
 title: "WaveCraft: High-Performance Rust + WebGL Wavefunction Visualization Workbench"
-version: "4.0.21"
-date-released: "2026-12-17"
+version: "4.0.23"
+date-released: "2026-12-18"
 license: "MIT"
 repository-code: "https://github.com/yangdw2024/WaveCraft"
 url: "https://github.com/yangdw2024/WaveCraft"

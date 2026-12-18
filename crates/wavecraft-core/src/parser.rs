@@ -1898,9 +1898,11 @@ pub fn parse_chg_file(content: &str) -> Vec<ChargeEntry> {
 pub fn parse_bond_orders(output: &str) -> Vec<BondOrderEntry> {
     let mut entries = Vec::new();
 
-    // Multiwfn standard: #    1:         1(C )    2(H )    0.93327430
+    // Multiwfn standard & Laplacian (LBO):
+    //   #    1:         1(C )    2(H )    0.93327430
+    //   #    1:    1(C )    2(H ):  0.826834
     let re1 = Regex::new(
-        r"#\s*\d+:\s*(\d+)\(([A-Za-z]+)\s*\)\s+(\d+)\(([A-Za-z]+)\s*\)\s+([-+\d.]+)",
+        r"#\s*\d+:\s*(\d+)\(([A-Za-z]+)\s*\)\s+(\d+)\(([A-Za-z]+)\s*\):?\s+([-+\d.]+)",
     )
     .unwrap();
     for caps in re1.captures_iter(output) {
@@ -1916,6 +1918,30 @@ pub fn parse_bond_orders(output: &str) -> Vec<BondOrderEntry> {
                 atom2: format!("{}({})", a2, caps[4].trim()),
                 bond_order: bo,
             });
+        }
+    }
+
+    if entries.is_empty() {
+        // Multiwfn IBSI (Menu 9 -> 10):
+        //    1(C )    2(H )  Dist:  1.0903   Int(dg_pair): 0.45052   IBSI: 0.66878
+        let re_ibsi = Regex::new(
+            r"(?m)^\s*(\d+)\(([A-Za-z]+)\s*\)\s+(\d+)\(([A-Za-z]+)\s*\)\s+Dist:\s*[-+\d.]+\s+Int\([^)]*\):\s*[-+\d.]+\s+IBSI:\s*([-+\d.]+)",
+        )
+        .unwrap();
+        for caps in re_ibsi.captures_iter(output) {
+            if let (Ok(a1), Ok(a2), Ok(bo)) = (
+                caps[1].parse::<usize>(),
+                caps[3].parse::<usize>(),
+                caps[5].parse::<f64>(),
+            ) {
+                entries.push(BondOrderEntry {
+                    atom1_index: a1,
+                    atom2_index: a2,
+                    atom1: format!("{}({})", a1, caps[2].trim()),
+                    atom2: format!("{}({})", a2, caps[4].trim()),
+                    bond_order: bo,
+                });
+            }
         }
     }
 
@@ -3047,5 +3073,28 @@ mod tests {
         assert_eq!(pts.len(), 2, "Single-fragment intramolecular IGM/IGMH must fall back to dg_intra");
         assert!((pts[0].rdg - 0.015).abs() < 1e-6);
         assert!((pts[1].rdg - 0.032).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_parse_bond_orders_laplacian_and_ibsi() {
+        let lbo = "\
+ The bond orders >=  0.050000
+ #    1:    1(C )    2(H ):  0.826834
+ #    2:    1(C )    5(Cl):  0.419510
+";
+        let lbo_entries = parse_bond_orders(lbo);
+        assert_eq!(lbo_entries.len(), 2);
+        assert_eq!(lbo_entries[0].atom1, "1(C)");
+        assert_eq!(lbo_entries[0].atom2, "2(H)");
+        assert!((lbo_entries[0].bond_order - 0.826834).abs() < 1e-6);
+
+        let ibsi = "\
+    1(C )    2(H )  Dist:  1.0903   Int(dg_pair): 0.45052   IBSI: 0.66878
+    1(C )    5(Cl)  Dist:  1.8035   Int(dg_pair): 0.58930   IBSI: 0.31974
+";
+        let ibsi_entries = parse_bond_orders(ibsi);
+        assert_eq!(ibsi_entries.len(), 2);
+        assert!((ibsi_entries[0].bond_order - 0.66878).abs() < 1e-6);
+        assert!((ibsi_entries[1].bond_order - 0.31974).abs() < 1e-6);
     }
 }
