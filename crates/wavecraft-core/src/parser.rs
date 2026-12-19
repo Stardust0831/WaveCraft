@@ -1955,6 +1955,16 @@ pub struct MultipoleResult {
     pub quadrupole_xx_yy_zz: Option<[f64; 3]>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct FuzzyFragmentDipole {
+    pub num_electrons: Option<f64>,
+    pub net_charge: Option<f64>,
+    pub dipole_debye: Option<f64>,
+    pub dipole_xyz_debye: Option<[f64; 3]>,
+    pub dipole_xyz_au: Option<[f64; 3]>,
+    pub spatial_extent_r2: Option<f64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CdftAtomEntry {
     pub index: usize,
@@ -2126,6 +2136,64 @@ pub fn parse_multipole(output: &str) -> MultipoleResult {
     }
     if let (Some(xx), Some(yy), Some(zz)) = (qxx, qyy, qzz) {
         res.quadrupole_xx_yy_zz = Some([xx, yy, zz]);
+    }
+    res
+}
+
+/// Parse the fragment summary printed by Multiwfn Menu 15 -> -5 -> 2 -> 1.
+pub fn parse_fuzzy_fragment_multipole(stdout: &str) -> FuzzyFragmentDipole {
+    let mut res = FuzzyFragmentDipole::default();
+    let tail = stdout
+        .find("Molecular dipole and multipole moments")
+        .map(|i| &stdout[i..])
+        .unwrap_or(stdout);
+
+    if let Some(c) = Regex::new(
+        r"(?i)Total number of electrons:\s*([-+\d.Ee]+)\s+Net charge:\s*([-+\d.Ee]+)",
+    )
+    .unwrap()
+    .captures(tail)
+    {
+        res.num_electrons = c[1].parse().ok();
+        res.net_charge = c[2].parse().ok();
+    }
+    if let Some(c) = Regex::new(
+        r"(?i)Molecular dipole moment \(a\.u\.\):\s*([-+\d.Ee]+)\s+([-+\d.Ee]+)\s+([-+\d.Ee]+)",
+    )
+    .unwrap()
+    .captures(tail)
+    {
+        if let (Ok(x), Ok(y), Ok(z)) = (c[1].parse(), c[2].parse(), c[3].parse()) {
+            res.dipole_xyz_au = Some([x, y, z]);
+        }
+    }
+    if let Some(c) = Regex::new(
+        r"(?i)Molecular dipole moment \(Debye\):\s*([-+\d.Ee]+)\s+([-+\d.Ee]+)\s+([-+\d.Ee]+)",
+    )
+    .unwrap()
+    .captures(tail)
+    {
+        if let (Ok(x), Ok(y), Ok(z)) = (c[1].parse::<f64>(), c[2].parse::<f64>(), c[3].parse::<f64>()) {
+            res.dipole_xyz_debye = Some([x, y, z]);
+            res.dipole_debye = Some((x * x + y * y + z * z).sqrt());
+        }
+    }
+    if let Some(c) = Regex::new(
+        r"(?i)Magnitude of molecular dipole moment \(a\.u\.&Debye\):\s*[-+\d.Ee]+\s+([-+\d.Ee]+)",
+    )
+    .unwrap()
+    .captures(tail)
+    {
+        if let Ok(mag) = c[1].parse::<f64>() {
+            res.dipole_debye = Some(mag);
+        }
+    }
+    if let Some(c) =
+        Regex::new(r"(?i)Molecular electronic spatial extent\s*<r\^2>:\s*([-+\d.Ee]+)")
+            .unwrap()
+            .captures(tail)
+    {
+        res.spatial_extent_r2 = c[1].parse().ok();
     }
     res
 }
@@ -3282,6 +3350,7 @@ pub struct PlanarityResult {
     pub sdp_angstrom: Option<f64>,
     pub max_positive_angstrom: Option<f64>,
     pub max_negative_angstrom: Option<f64>,
+    pub plane_equation: Option<[f64; 4]>,
     pub atom_deviations: Vec<AtomDeviation>,
 }
 
@@ -3291,11 +3360,25 @@ pub fn parse_mpp_planarity(stdout: &str) -> PlanarityResult {
     let re_sdp = Regex::new(r"Span of deviation from plane \(SDP\) is\s+([-+\d.]+)").unwrap();
     let re_pos = Regex::new(r"Maximal positive deviation.*?:\s+([-+\d.]+)").unwrap();
     let re_neg = Regex::new(r"Maximal negative deviation.*?:\s+([-+\d.]+)").unwrap();
+    let re_plane = Regex::new(
+        r"Plane equation:\s*A=\s*([-+\d.Ee]+)\s+B=\s*([-+\d.Ee]+)\s+C=\s*([-+\d.Ee]+)\s+D=\s*([-+\d.Ee]+)",
+    )
+    .unwrap();
     let re_atom = Regex::new(
         r"Deviation of atom\s+(\d+)\(\s*([A-Za-z]+)\s*\)\s+to the plane:\s+([-+\d.]+)",
     )
     .unwrap();
 
+    if let Some(c) = re_plane.captures(stdout) {
+        if let (Ok(a), Ok(b), Ok(cc), Ok(d)) = (
+            c[1].parse::<f64>(),
+            c[2].parse::<f64>(),
+            c[3].parse::<f64>(),
+            c[4].parse::<f64>(),
+        ) {
+            res.plane_equation = Some([a, b, cc, d]);
+        }
+    }
     if let Some(c) = re_mpp.captures(stdout) {
         res.mpp_angstrom = c[1].parse().ok();
     }

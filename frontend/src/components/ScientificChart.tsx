@@ -1007,11 +1007,16 @@ export const SpectrumChart: React.FC<{ curve: SpectrumCurve }> = ({ curve }) => 
     const frac = (x - minX) / Math.max(1e-9, maxX - minX);
     return padL + (reverseX ? 1 - frac : frac) * plotW;
   };
-  const yOf = (y: number) => padT + (1 - (y - minY) / Math.max(1e-9, maxY - minY)) * plotH;
-  const yOfStick = (f: number) =>
-    isUvVis
-      ? padT + (1 - (f - rightMin) / Math.max(1e-9, rightMax - rightMin)) * plotH
-      : yOf(f);
+  const revY = Boolean(settings.reverseY);
+  const yOf = (y: number) => {
+    const frac = (y - minY) / Math.max(1e-9, maxY - minY);
+    return revY ? padT + frac * plotH : padT + (1 - frac) * plotH;
+  };
+  const yOfStick = (f: number) => {
+    if (!isUvVis) return yOf(f);
+    const frac = (f - rightMin) / Math.max(1e-9, rightMax - rightMin);
+    return revY ? padT + frac * plotH : padT + (1 - frac) * plotH;
+  };
   const yZeroRaw = yOf(0);
   const yZero = Math.min(padT + plotH, Math.max(padT, yZeroRaw));
 
@@ -1159,12 +1164,13 @@ export const SpectrumChart: React.FC<{ curve: SpectrumCurve }> = ({ curve }) => 
             </clipPath>
           </defs>
 
-          {/* Optional Grid (drawn behind all data layers; independent from global style grid) */}
-          {settings.showGrid && (
+          {/* Optional Grid: honors BOTH global ChartStyleToolbar showGrid and spectrum showGrid */}
+          {style.showGrid && settings.showGrid && (
             <g>
               {xTicks.map((xv, i) => (
                 <line
                   key={`gx-${i}`}
+                  data-grid="true"
                   x1={xOf(xv)}
                   y1={padT}
                   x2={xOf(xv)}
@@ -1177,6 +1183,7 @@ export const SpectrumChart: React.FC<{ curve: SpectrumCurve }> = ({ curve }) => 
               {yTicks.map((yv, i) => (
                 <line
                   key={`gy-${i}`}
+                  data-grid="true"
                   x1={padL}
                   y1={yOf(yv)}
                   x2={padL + plotW}
@@ -1275,7 +1282,9 @@ export const SpectrumChart: React.FC<{ curve: SpectrumCurve }> = ({ curve }) => 
               const envY = yOf(curve.y_values[nearestIdx] ?? 0);
               const stickY = yOfStick(pk.intensity);
               const anchorY =
-                pk.intensity >= 0 ? Math.min(stickY, envY) - 8 : Math.max(stickY, envY) + 14;
+                (pk.intensity >= 0) !== revY
+                  ? Math.min(stickY, envY) - 8
+                  : Math.max(stickY, envY) + 14;
               const sy = Math.max(padT + 14, Math.min(padT + plotH - 8, anchorY));
               return (
                 <text

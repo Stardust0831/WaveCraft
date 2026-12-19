@@ -50,7 +50,58 @@ export const TopBar: React.FC<TopBarProps> = ({
   onJumpToFileHub,
 }) => {
   const fileInputRef = React.useRef<HTMLInputElement>(null);
-  const featured = examples.slice(0, 24);
+  const exampleGroups = React.useMemo(() => {
+    const groups: { label: string; patterns: string[] }[] = [
+      {
+        label: '① 基础闭壳层波函数 (ESP/轨道/电荷/键级)',
+        patterns: ['ch3cl.fchk', 'h2o.fch', 'co.fch', 'benzene.fch', 'oxirane.fchk'],
+      },
+      {
+        label: '② 开壳层 / 重原子 / ECP',
+        patterns: ['ethanol_triplet.fch', 'au_def2tzvp.fch', 'c4h8-uno.wfn'],
+      },
+      {
+        label: '③ 弱相互作用 / 二聚体 (IGMH/NCI/EDA)',
+        patterns: ['phenoldimer.wfn', '2-pyridoxine_2-aminopyridine.wfn', 'c2h4_hf.wfn'],
+      },
+      {
+        label: '④ 光谱分析 (IR/Raman/UV/ECD/VCD/ROA/NMR)',
+        patterns: [
+          'nh3bf3_freq.out',
+          '2-methyloxirane_raman.out',
+          'acetic_acid_tddft.out',
+          'indigo_td-b3lyp_water.out',
+          'asn_tddft.out',
+          's-methyloxirane_vcd.out',
+          's-methyloxirane_roa.out',
+          'acetaldehyde.out',
+        ],
+      },
+      {
+        label: '⑤ 激发态 / 极化率 / AdNDP / 高级分析',
+        patterns: ['d-pi-a.fchk', 'd-pi-a.out', 'dft_polar_freq.out', 'li5+.47'],
+      },
+    ];
+    const used = new Set<string>();
+    const out: { label: string; items: ExampleFileInfo[] }[] = [];
+    for (const g of groups) {
+      const items: ExampleFileInfo[] = [];
+      for (const pat of g.patterns) {
+        const hit = examples.find(
+          (e) => !used.has(e.path) && e.name.toLowerCase() === pat
+        );
+        if (hit) {
+          used.add(hit.path);
+          items.push(hit);
+        }
+      }
+      if (items.length > 0) out.push({ label: g.label, items });
+    }
+    if (out.length === 0 && examples.length > 0) {
+      out.push({ label: '内置示例', items: examples.slice(0, 16) });
+    }
+    return out;
+  }, [examples]);
   const summary = inspection?.summary;
   const [appearance, setAppearance] = useState<AppAppearance>(() => loadAppearance());
   const [appearanceOpen, setAppearanceOpen] = useState(false);
@@ -148,12 +199,16 @@ export const TopBar: React.FC<TopBarProps> = ({
             }}
           >
             <option value="" className="bg-slate-900">
-              快速切换 Multiwfn 示例...
+              快速切换 Multiwfn 典型示例...
             </option>
-            {featured.map((ex) => (
-              <option key={ex.path} value={ex.path} className="bg-slate-900">
-                [{ex.category}] {ex.name}
-              </option>
+            {exampleGroups.map((grp) => (
+              <optgroup key={grp.label} label={grp.label} className="bg-slate-900 text-sky-300">
+                {grp.items.map((ex) => (
+                  <option key={ex.path} value={ex.path} className="bg-slate-900 text-slate-200">
+                    {ex.name}
+                  </option>
+                ))}
+              </optgroup>
             ))}
           </select>
         </div>

@@ -158,6 +158,12 @@ export const api = {
       body: '{}',
     }),
 
+  openNativeFolderDialog: () =>
+    reqJson<{ dir_path: string | null; cancelled: boolean }>('/dialog/folder', {
+      method: 'POST',
+      body: '{}',
+    }),
+
   inspectMolecule: (file_path: string) => {
     const cleanPath = file_path.trim().replace(/^["']|["']$/g, '');
     return reqJson<MoleculeInspection>('/inspect', {
@@ -505,6 +511,17 @@ export const api = {
     }>('/multipole', {
       method: 'POST',
       body: JSON.stringify({ file_path }),
+    }),
+
+  calculateFragmentMultipole: (params: {
+    file_path: string;
+    fragments: string[];
+    partition?: 'becke' | 'hirshfeld';
+    origin_mode?: 'centroid' | 'origin';
+  }) =>
+    reqJson<import('../types/quantum').FragmentDipoleResponse>('/multipole/fragments', {
+      method: 'POST',
+      body: JSON.stringify(params),
     }),
 
   calculatePlanarity: (file_path: string, heavy_only = true) =>
@@ -1169,6 +1186,16 @@ export const api = {
       message: string;
     }>(`/archive/rollback/${encodeURIComponent(snapshotId)}`, {
       method: 'POST',
+    }),
+
+  scanExistingArchiveDir: (dir_path: string) =>
+    reqJson<{
+      dir_path: string;
+      count: number;
+      items: import('../types/quantum').ExistingArchiveItem[];
+    }>('/archive/scan-existing', {
+      method: 'POST',
+      body: JSON.stringify({ dir_path }),
     }),
 
   downloadUrl: (path: string) =>

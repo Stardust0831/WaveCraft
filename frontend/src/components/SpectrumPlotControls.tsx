@@ -312,6 +312,12 @@ export const SpectrumPlotControls: React.FC<SpectrumPlotControlsProps> = ({
                   className={inputCls}
                 />
               </div>
+              <Toggle
+                checked={Boolean(settings.reverseY)}
+                onChange={(v) => onChange({ reverseY: v })}
+                label="反向 Y 轴（倒置 / 透射谱）"
+                title="开启后 Y 轴最大值在下方、0 在上方，适合红外透过率 (%T) 风格"
+              />
             </div>
 
             {/* Right Axis (UV-Vis oscillator strength f) */}

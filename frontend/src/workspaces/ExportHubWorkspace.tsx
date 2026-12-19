@@ -12,18 +12,23 @@ import {
   FileSpreadsheet,
   FileText,
   Folder,
+  FolderOpen,
   HardDrive,
   History,
+  Info,
   Loader2,
   RefreshCw,
   RotateCcw,
+  ScanSearch,
   Sparkles,
 } from 'lucide-react';
 import { api } from '../api/client';
 import type {
   ArchiveExportRecord,
+  ExistingArchiveItem,
   GeneratedFileInfo,
   MoleculeInspection,
+  ReusedAnalysisPayload,
   TaskRecord,
 } from '../types/quantum';
 
@@ -42,6 +47,7 @@ function formatShortTime(iso?: string): string {
 interface ExportHubWorkspaceProps {
   inspection: MoleculeInspection | null;
   tasks?: TaskRecord[];
+  onReuseAnalysis?: (payload: ReusedAnalysisPayload) => void;
 }
 
 function buildDeterministicScientificReport(
@@ -132,6 +138,7 @@ function buildXyzFromInspection(inspection: MoleculeInspection): string {
 export const ExportHubWorkspace: React.FC<ExportHubWorkspaceProps> = ({
   inspection,
   tasks = [],
+  onReuseAnalysis,
 }) => {
   const defaultDir = useMemo(() => {
     if (!inspection?.file_path) return './wavecraft_exports';
@@ -162,11 +169,62 @@ export const ExportHubWorkspace: React.FC<ExportHubWorkspaceProps> = ({
   const [archiveHistory, setArchiveHistory] = useState<ArchiveExportRecord[]>([]);
   const [rollingBackId, setRollingBackId] = useState<string | null>(null);
   const [expandedSnapId, setExpandedSnapId] = useState<string | null>(null);
+  const [hideRolledBack, setHideRolledBack] = useState(false);
+
+  const [existingItems, setExistingItems] = useState<ExistingArchiveItem[]>([]);
+  const [scanningExisting, setScanningExisting] = useState(false);
+  const [scanNotice, setScanNotice] = useState<string | null>(null);
+  const [browsingFolder, setBrowsingFolder] = useState(false);
 
   const [busy, setBusy] = useState(false);
   const [resultMessage, setResultMessage] = useState<string | null>(null);
   const [filesWritten, setFilesWritten] = useState<string[]>([]);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+
+  const handleBrowseTargetDir = async () => {
+    setBrowsingFolder(true);
+    try {
+      const res = await api.openNativeFolderDialog();
+      if (!res.cancelled && res.dir_path) {
+        setTargetDir(res.dir_path);
+      }
+    } catch (e: any) {
+      setResultMessage(`打开目录选择窗口失败: ${e.message}`);
+    } finally {
+      setBrowsingFolder(false);
+    }
+  };
+
+  const handleScanExisting = async (dirToScan?: string) => {
+    const dir = (dirToScan ?? targetDir).trim();
+    if (!dir) return;
+    setScanningExisting(true);
+    setScanNotice(null);
+    try {
+      const res = await api.scanExistingArchiveDir(dir);
+      setExistingItems(res.items || []);
+      setScanNotice(
+        res.count > 0
+          ? `已从目录发现 ${res.count} 个已有分析产物（可直接载入复用，避免重复调用 Multiwfn 计算）`
+          : '该目录暂未发现可复用的 WaveCraft 分析产物（.json / .csv / .cub / .xyz / .report.md）'
+      );
+    } catch (e: any) {
+      setExistingItems([]);
+      setScanNotice(`扫描失败: ${e.message}`);
+    } finally {
+      setScanningExisting(false);
+    }
+  };
+
+  const visibleArchiveHistory = useMemo(() => {
+    if (!hideRolledBack) return archiveHistory;
+    return archiveHistory.filter((r) => !r.rolled_back);
+  }, [archiveHistory, hideRolledBack]);
+
+  const rolledBackCount = useMemo(
+    () => archiveHistory.filter((r) => r.rolled_back).length,
+    [archiveHistory]
+  );
 
   const refreshArchiveHistory = useCallback(async () => {
     try {
@@ -322,20 +380,101 @@ export const ExportHubWorkspace: React.FC<ExportHubWorkspaceProps> = ({
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <input
               value={targetDir}
               onChange={(e) => setTargetDir(e.target.value)}
               placeholder="请输入导出目录 (如 ./wavecraft_exports 或 /path/to/exports)"
-              className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs font-mono text-slate-200 placeholder-slate-600 focus:outline-none focus:border-sky-500/60"
+              className="flex-1 min-w-[220px] bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs font-mono text-slate-200 placeholder-slate-600 focus:outline-none focus:border-sky-500/60"
             />
             <button
+              type="button"
+              onClick={handleBrowseTargetDir}
+              disabled={browsingFolder}
+              className="px-3 py-2.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-xs text-sky-200 transition cursor-pointer shrink-0 font-semibold flex items-center gap-1.5 disabled:opacity-50"
+            >
+              {browsingFolder ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FolderOpen className="w-3.5 h-3.5" />}
+              <span>浏览目录</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleScanExisting()}
+              disabled={scanningExisting || !targetDir.trim()}
+              className="px-3 py-2.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-xs text-emerald-200 transition cursor-pointer shrink-0 font-semibold flex items-center gap-1.5 disabled:opacity-50"
+              title="扫描该目录中已有的计算结果，跳过重复 Multiwfn 计算直接复用"
+            >
+              {scanningExisting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ScanSearch className="w-3.5 h-3.5" />}
+              <span>扫描并复用已有结果</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setTargetDir(defaultDir)}
               className="px-3 py-2.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-300 hover:text-white transition cursor-pointer shrink-0 font-medium"
             >
               恢复分子同目录
             </button>
           </div>
+          {scanNotice && (
+            <div className="px-3 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-200">
+              {scanNotice}
+            </div>
+          )}
+          {existingItems.length > 0 && (
+            <div className="space-y-1.5 pt-1 min-h-[100px] max-h-[45vh] resize-y overflow-y-auto pr-1">
+              {existingItems.map((item) => {
+                const canReuseToUi =
+                  item.reusable_json &&
+                  (item.kind === 'planarity_json' ||
+                    item.kind === 'multipole_json' ||
+                    item.kind === 'fragment_dipole_json' ||
+                    item.kind === 'esp_surface_json' ||
+                    item.kind === 'aim_json');
+                return (
+                  <div
+                    key={item.path}
+                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-950/85 border border-slate-800 text-xs"
+                  >
+                    <div className="min-w-0 flex-1 flex items-center gap-2 flex-wrap">
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      <span className="font-mono text-slate-100 truncate">{item.name}</span>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-cyan-300 font-mono shrink-0">
+                        {item.kind}
+                      </span>
+                      <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                        {(item.size_bytes / 1024).toFixed(1)} KB
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {canReuseToUi && onReuseAnalysis && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onReuseAnalysis({
+                              kind: item.kind as ReusedAnalysisPayload['kind'],
+                              source_path: item.path,
+                              source_name: item.name,
+                              data: item.reusable_json!,
+                            })
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-sky-200 text-[11px] font-semibold cursor-pointer"
+                        >
+                          载入复用（免重算）
+                        </button>
+                      )}
+                      <a
+                        href={api.downloadUrl(item.path)}
+                        download={item.name}
+                        className="px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-200 text-[11px] flex items-center gap-1"
+                      >
+                        <Download className="w-3 h-3" />
+                        <span>下载</span>
+                      </a>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
 
@@ -570,20 +709,42 @@ export const ExportHubWorkspace: React.FC<ExportHubWorkspaceProps> = ({
         <div className="flex items-center justify-between flex-wrap gap-2">
           <h3 className="text-xs font-bold text-slate-200 uppercase tracking-wider flex items-center gap-1.5">
             <History className="w-3.5 h-3.5 text-amber-400" />
-            <span>本地归档历史记录与一键回滚 ({archiveHistory.length} 批次)</span>
+            <span>
+              本地归档历史记录与一键回滚 ({visibleArchiveHistory.length}/{archiveHistory.length} 批次)
+            </span>
           </h3>
-          <span className="text-[11px] text-slate-400">
-            每次归档自动备份被覆盖的原文件，可随时回滚撤销该批次写入并恢复旧版
+          <div className="flex items-center gap-2 flex-wrap">
+            {rolledBackCount > 0 && (
+              <label className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer px-2 py-0.5 rounded-lg bg-slate-900 border border-slate-700">
+                <input
+                  type="checkbox"
+                  checked={hideRolledBack}
+                  onChange={(e) => setHideRolledBack(e.target.checked)}
+                  className="accent-amber-400"
+                />
+                <span>隐藏已回滚记录 ({rolledBackCount})</span>
+              </label>
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-start gap-2 px-3 py-2 rounded-xl bg-slate-900/70 border border-slate-800 text-[11px] text-slate-300 leading-relaxed">
+          <Info className="w-3.5 h-3.5 text-sky-400 shrink-0 mt-0.5" />
+          <span>
+            <b className="text-slate-100">回滚与复用说明：</b>
+            「回滚此次归档」仅<b className="text-amber-300">撤销该批次写入到导出目录的文件并恢复被覆盖前的旧文件</b>（保护磁盘不被误覆盖），不会删除源波函数；如需直接读取目录中已经算好的 <span className="font-mono text-cyan-300">MPP/SDP、偶极矩、AIM、ESP</span> 结果以避免重复计算，请使用上方「<b className="text-emerald-300">扫描并复用已有结果</b>」。
           </span>
         </div>
 
-        {archiveHistory.length === 0 ? (
+        {visibleArchiveHistory.length === 0 ? (
           <div className="py-4 text-center text-xs text-slate-400 border border-dashed border-slate-700 rounded-xl">
-            暂无归档批次记录。点击上方「一键归档」后，系统会持久化保存完整操作日志与覆盖前备份快照。
+            {archiveHistory.length === 0
+              ? '暂无归档批次记录。点击上方「一键归档」后，系统会持久化保存完整操作日志与覆盖前备份快照。'
+              : '所有记录均已回滚并被当前筛选隐藏，取消勾选上方「隐藏已回滚记录」即可查看。'}
           </div>
         ) : (
           <div className="space-y-2 min-h-[180px] max-h-[70vh] resize-y overflow-y-auto pr-1">
-            {archiveHistory.map((rec) => {
+            {visibleArchiveHistory.map((rec) => {
               const isExpanded = expandedSnapId === rec.snapshot_id;
               return (
                 <div

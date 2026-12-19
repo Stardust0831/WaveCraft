@@ -213,6 +213,60 @@ function pointInPolygon(x: number, y: number, poly: { x: number; y: number }[]):
   return inside;
 }
 
+export interface DipoleArrowStyleConfig {
+  color: string;
+  scale: number;
+  shaftRadius: number;
+  headRadius: number;
+  headLengthRatio: number;
+  originMode: 'centroid' | 'origin';
+  showLabel: boolean;
+  showComponents: boolean;
+  showFragments: boolean;
+}
+
+export const DEFAULT_DIPOLE_STYLE: DipoleArrowStyleConfig = {
+  color: '#f59e0b',
+  scale: 1.0,
+  shaftRadius: 0.11,
+  headRadius: 0.26,
+  headLengthRatio: 0.24,
+  originMode: 'centroid',
+  showLabel: true,
+  showComponents: false,
+  showFragments: true,
+};
+
+export interface FragmentDipoleVector {
+  label: string;
+  x: number;
+  y: number;
+  z: number;
+  total?: number;
+  origin: [number, number, number];
+  color?: string;
+}
+
+export interface PlanarityVisualConfig {
+  autoLimit: boolean;
+  limitAngstrom: number;
+  overflowBlack: boolean;
+  vmdOutline: boolean;
+  showPlane: boolean;
+  planeColor: string;
+  planeOpacity: number;
+}
+
+export const DEFAULT_PLANARITY_VISUAL: PlanarityVisualConfig = {
+  autoLimit: true,
+  limitAngstrom: 2.0,
+  overflowBlack: false,
+  vmdOutline: true,
+  showPlane: true,
+  planeColor: '#38bdf8',
+  planeOpacity: 0.22,
+};
+
 interface Molecule3DCanvasProps {
   atoms: Atom3D[];
   bonds: BondLink[];
@@ -221,7 +275,11 @@ interface Molecule3DCanvasProps {
   isosurface?: DualIsosurfaceResult | null;
   criticalPoints?: CriticalPoint[];
   dipoleVector?: { x: number; y: number; z: number; total?: number } | null;
+  fragmentDipoles?: FragmentDipoleVector[];
+  dipoleStyle?: DipoleArrowStyleConfig;
   atomDeviations?: { atom_index: number; deviation_angstrom: number }[];
+  planeEquation?: [number, number, number, number] | null;
+  planarityStyle?: PlanarityVisualConfig;
   isoOpacity?: number;
   isoPosColor?: string;
   isoNegColor?: string;
@@ -241,17 +299,50 @@ interface Molecule3DCanvasProps {
   resizable?: boolean;
 }
 
-function deviationToBwrHex(ds: number, limit: number): number {
-  const norm = Math.max(-1, Math.min(1, ds / Math.max(0.6, limit)));
+function deviationToBwrHex(ds: number, limit: number, overflowBlack = false): number {
+  const safeLim = Math.max(0.05, limit);
+  if (overflowBlack && Math.abs(ds) > safeLim) {
+    return 0x111827;
+  }
+  const norm = Math.max(-1, Math.min(1, ds / safeLim));
   const c = new THREE.Color();
   if (norm < 0) {
     const t = -norm;
-    c.setRGB(1.0 - 0.9 * t, 1.0 - 0.9 * t, 1.0);
+    c.setRGB(1.0 - 0.88 * t, 1.0 - 0.88 * t, 1.0);
   } else {
     const t = norm;
-    c.setRGB(1.0, 1.0 - 0.9 * t, 1.0 - 0.9 * t);
+    c.setRGB(1.0, 1.0 - 0.88 * t, 1.0 - 0.88 * t);
   }
   return c.getHex();
+}
+
+function makeTextBadgeSprite(text: string, bgHex: string, fgHex = '#ffffff'): THREE.Sprite {
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d')!;
+  const font = 'bold 28px Arial, Helvetica, sans-serif';
+  ctx.font = font;
+  const tw = ctx.measureText(text).width;
+  canvas.width = Math.max(120, Math.ceil(tw + 32));
+  canvas.height = 48;
+  ctx.font = font;
+  ctx.fillStyle = bgHex;
+  ctx.beginPath();
+  ctx.roundRect(2, 2, canvas.width - 4, canvas.height - 4, 10);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.fillStyle = fgHex;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, canvas.width / 2, canvas.height / 2 + 1);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  const mat = new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true });
+  const sp = new THREE.Sprite(mat);
+  sp.renderOrder = 10;
+  sp.scale.set((canvas.width / 48) * 0.55, 0.55, 1);
+  return sp;
 }
 
 type RenderStyle = 'ball-stick' | 'spacefill' | 'wireframe' | 'licorice';
@@ -304,7 +395,11 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
   isosurface,
   criticalPoints,
   dipoleVector,
+  fragmentDipoles,
+  dipoleStyle,
   atomDeviations,
+  planeEquation,
+  planarityStyle,
   isoOpacity = 0.62,
   isoPosColor = '#0ea5e9',
   isoNegColor = '#f43f5e',
@@ -893,14 +988,22 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
     const sphereGeo = new THREE.SphereGeometry(1, 32, 24);
     const cylGeo = new THREE.CylinderGeometry(1, 1, 1, 18);
 
+    const effPlanarity = planarityStyle || DEFAULT_PLANARITY_VISUAL;
+    const effDipole = dipoleStyle || DEFAULT_DIPOLE_STYLE;
     const devMap = new Map<number, number>();
-    let maxAbsDev = 0.6;
+    let maxAbsDev = 0.5;
     if (atomDeviations && atomDeviations.length > 0) {
       for (const d of atomDeviations) {
         devMap.set(d.atom_index, d.deviation_angstrom);
         maxAbsDev = Math.max(maxAbsDev, Math.abs(d.deviation_angstrom));
       }
     }
+    const devLimit = effPlanarity.autoLimit ? maxAbsDev : Math.max(0.05, effPlanarity.limitAngstrom);
+    const hasPlanarityColor = Boolean(atomDeviations && atomDeviations.length > 0);
+    const outlineMat =
+      hasPlanarityColor && effPlanarity.vmdOutline
+        ? new THREE.MeshBasicMaterial({ color: 0x0f172a, side: THREE.BackSide })
+        : null;
 
     // Atoms
     for (const atom of atoms) {
@@ -913,7 +1016,7 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
       const dev = devMap.get(atom.index);
       const colorHex =
         dev !== undefined
-          ? deviationToBwrHex(dev, maxAbsDev)
+          ? deviationToBwrHex(dev, devLimit, effPlanarity.overflowBlack)
           : colorByCharge && q !== undefined
             ? chargeToHexColor(q)
             : new THREE.Color(atom.color || '#94a3b8').getHex();
@@ -921,8 +1024,8 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
       const isSelected = selectedIndices.includes(atom.index);
       const mat = new THREE.MeshStandardMaterial({
         color: colorHex,
-        roughness: 0.25,
-        metalness: 0.15,
+        roughness: hasPlanarityColor ? 0.22 : 0.25,
+        metalness: hasPlanarityColor ? 0.08 : 0.15,
         emissive: isSelected ? new THREE.Color('#38bdf8') : new THREE.Color(0x000000),
         emissiveIntensity: isSelected ? 0.55 : 0.0,
       });
@@ -934,6 +1037,13 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
       group.add(mesh);
       atomMeshesRef.current.push(mesh);
       pickableObjectsRef.current.push(mesh);
+
+      if (outlineMat && dev !== undefined) {
+        const outlineMesh = new THREE.Mesh(sphereGeo, outlineMat);
+        outlineMesh.position.copy(mesh.position);
+        outlineMesh.scale.setScalar(radius * 1.11);
+        group.add(outlineMesh);
+      }
 
       if (isSelected) {
         const ringGeo = new THREE.RingGeometry(radius * 1.25, radius * 1.45, 32);
@@ -1259,7 +1369,81 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
       }
     }
 
-    // 3D Dipole Moment Vector Arrow (proportional to molecular span)
+    // Optional fitted least-squares MPP/SDP reference plane
+    if (hasPlanarityColor && effPlanarity.showPlane && planeEquation && atoms.length > 0) {
+      const [pa, pb, pc, pd] = planeEquation;
+      const normal = new THREE.Vector3(pa, pb, pc);
+      const nLen = normal.length();
+      if (nLen > 1e-6) {
+        normal.divideScalar(nLen);
+        let maxR = 2.0;
+        for (const a of atoms) {
+          const r = Math.hypot(a.x - center.x, a.y - center.y, a.z - center.z);
+          if (r > maxR) maxR = r;
+        }
+        const distCenter = (pa * center.x + pb * center.y + pc * center.z + pd) / nLen;
+        const planeOrigin = normal.clone().multiplyScalar(-distCenter);
+        const side = maxR * 2.1;
+        const planeGeo = new THREE.PlaneGeometry(side, side);
+        const planeMat = new THREE.MeshBasicMaterial({
+          color: new THREE.Color(effPlanarity.planeColor || '#38bdf8'),
+          transparent: true,
+          opacity: Math.max(0.05, Math.min(0.65, effPlanarity.planeOpacity)),
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        });
+        const planeMesh = new THREE.Mesh(planeGeo, planeMat);
+        planeMesh.position.copy(planeOrigin);
+        planeMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), normal);
+        group.add(planeMesh);
+      }
+    }
+
+    const addDipoleArrow = (
+      vec: THREE.Vector3,
+      originLocal: THREE.Vector3,
+      colorHex: string,
+      length: number,
+      shaftR: number,
+      headR: number,
+      headRatio: number,
+      label?: string
+    ) => {
+      const mag = vec.length();
+      if (mag <= 1e-4) return;
+      const safeLen = Math.max(0.6, length);
+      const headLen = safeLen * Math.max(0.12, Math.min(0.5, headRatio));
+      const shaftLen = Math.max(0.2, safeLen - headLen);
+      const dirVec = vec.clone().normalize();
+
+      const arrowGroup = new THREE.Group();
+      const mat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(colorHex),
+        emissive: new THREE.Color(colorHex),
+        emissiveIntensity: 0.22,
+        roughness: 0.22,
+        metalness: 0.35,
+      });
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(shaftR, shaftR, shaftLen, 20), mat);
+      shaft.position.y = shaftLen / 2;
+      arrowGroup.add(shaft);
+
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(headR, headLen, 24), mat);
+      cone.position.y = shaftLen + headLen / 2;
+      arrowGroup.add(cone);
+
+      arrowGroup.position.copy(originLocal);
+      arrowGroup.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dirVec);
+      group.add(arrowGroup);
+
+      if (label) {
+        const sp = makeTextBadgeSprite(label, colorHex);
+        sp.position.copy(originLocal.clone().add(dirVec.clone().multiplyScalar(safeLen + 0.65)));
+        group.add(sp);
+      }
+    };
+
+    // 3D Total Dipole Moment Vector Arrow (proportional to molecular span * user scale)
     if (dipoleVector) {
       const dv = new THREE.Vector3(dipoleVector.x, dipoleVector.y, dipoleVector.z);
       const mag = dv.length();
@@ -1269,32 +1453,87 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
           const r = Math.hypot(a.x - center.x, a.y - center.y, a.z - center.z);
           if (r > maxR) maxR = r;
         }
-        const arrowLen = Math.max(2.2, Math.min(7.5, maxR * 0.85));
-        const headLen = arrowLen * 0.24;
-        const shaftLen = arrowLen - headLen;
+        const baseLen = Math.max(2.2, Math.min(8.0, maxR * 0.85));
+        const arrowLen = baseLen * Math.max(0.25, Math.min(3.0, effDipole.scale));
         const dirVec = dv.clone().normalize();
-        const origin = dirVec.clone().multiplyScalar(-arrowLen * 0.35);
+        const originLocal =
+          effDipole.originMode === 'origin'
+            ? new THREE.Vector3(-center.x, -center.y, -center.z)
+            : dirVec.clone().multiplyScalar(-arrowLen * 0.32);
 
-        const arrowGroup = new THREE.Group();
-        const goldMat = new THREE.MeshStandardMaterial({
-          color: 0xf59e0b,
-          emissive: 0xb45309,
-          emissiveIntensity: 0.25,
-          roughness: 0.25,
-          metalness: 0.45,
-        });
-        const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, shaftLen, 20), goldMat);
-        shaft.position.y = shaftLen / 2;
-        arrowGroup.add(shaft);
+        addDipoleArrow(
+          dv,
+          originLocal,
+          effDipole.color || '#f59e0b',
+          arrowLen,
+          effDipole.shaftRadius,
+          effDipole.headRadius,
+          effDipole.headLengthRatio,
+          effDipole.showLabel ? `μ = ${(dipoleVector.total ?? mag).toFixed(2)} D` : undefined
+        );
 
-        const cone = new THREE.Mesh(new THREE.ConeGeometry(0.26, headLen, 24), goldMat);
-        cone.position.y = shaftLen + headLen / 2;
-        arrowGroup.add(cone);
-
-        arrowGroup.position.copy(origin);
-        arrowGroup.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dirVec);
-        group.add(arrowGroup);
+        if (effDipole.showComponents) {
+          const comps: Array<[THREE.Vector3, string, string]> = [
+            [new THREE.Vector3(dv.x, 0, 0), '#ef4444', `μx ${dv.x.toFixed(2)}`],
+            [new THREE.Vector3(0, dv.y, 0), '#10b981', `μy ${dv.y.toFixed(2)}`],
+            [new THREE.Vector3(0, 0, dv.z), '#3b82f6', `μz ${dv.z.toFixed(2)}`],
+          ];
+          for (const [cv, col, lbl] of comps) {
+            const cm = cv.length();
+            if (cm > 0.05) {
+              addDipoleArrow(
+                cv,
+                originLocal,
+                col,
+                arrowLen * (cm / mag),
+                effDipole.shaftRadius * 0.6,
+                effDipole.headRadius * 0.65,
+                effDipole.headLengthRatio,
+                effDipole.showLabel ? lbl : undefined
+              );
+            }
+          }
+        }
       }
+    }
+
+    // Optional 3D Fragment Dipole Arrows (anchored at each fragment centroid)
+    if (effDipole.showFragments && fragmentDipoles && fragmentDipoles.length > 0) {
+      let maxR = 1.5;
+      for (const a of atoms) {
+        const r = Math.hypot(a.x - center.x, a.y - center.y, a.z - center.z);
+        if (r > maxR) maxR = r;
+      }
+      const refMag = Math.max(
+        1.0,
+        ...fragmentDipoles.map((fd) => fd.total ?? Math.hypot(fd.x, fd.y, fd.z))
+      );
+      const fragPalette = ['#06b6d4', '#ec4899', '#8b5cf6', '#10b981', '#eab308', '#f97316'];
+      fragmentDipoles.forEach((fd, idx) => {
+        const fv = new THREE.Vector3(fd.x, fd.y, fd.z);
+        const fmag = fv.length();
+        if (fmag <= 1e-4) return;
+        const originLocal = new THREE.Vector3(
+          fd.origin[0] - center.x,
+          fd.origin[1] - center.y,
+          fd.origin[2] - center.z
+        );
+        const flen =
+          Math.max(1.4, Math.min(6.0, maxR * 0.55)) *
+          Math.max(0.35, Math.min(1.4, fmag / refMag)) *
+          Math.max(0.25, Math.min(3.0, effDipole.scale));
+        const col = fd.color || fragPalette[idx % fragPalette.length];
+        addDipoleArrow(
+          fv,
+          originLocal,
+          col,
+          flen,
+          effDipole.shaftRadius * 0.85,
+          effDipole.headRadius * 0.85,
+          effDipole.headLengthRatio,
+          effDipole.showLabel ? `${fd.label}: ${(fd.total ?? fmag).toFixed(2)} D` : undefined
+        );
+      });
     }
 
     scene.add(group);
@@ -1336,7 +1575,11 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
     isoNegColor,
     isoWireframe,
     dipoleVector,
+    fragmentDipoles,
+    dipoleStyle,
     atomDeviations,
+    planeEquation,
+    planarityStyle,
     criticalPoints,
     showSymbols,
     showIndices,
@@ -2601,6 +2844,37 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
                 </button>
                 <span className="text-rose-300">缺电子 (+)</span>
               </div>
+            </div>
+          );
+        })()}
+
+        {/* Floating BWR Planarity Deviation Colorbar (VMD MPP.vmd style) */}
+        {atomDeviations && atomDeviations.length > 0 && isosurface?.color_scale !== 'bwr' && !pubPanelOpen && (() => {
+          const effP = planarityStyle || DEFAULT_PLANARITY_VISUAL;
+          const autoMax = Math.max(0.5, ...atomDeviations.map((d) => Math.abs(d.deviation_angstrom)));
+          const lim = effP.autoLimit ? autoMax : Math.max(0.05, effP.limitAngstrom);
+          return (
+            <div className="absolute top-3 right-3 pointer-events-auto bg-[#0a101e]/94 border border-slate-700/85 rounded-xl p-2.5 shadow-xl flex flex-col gap-1.5 w-52">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-slate-100">
+                <span>MPP 平面偏离 d_s</span>
+                <span className="font-mono text-cyan-300 text-[10px]">Å (BWR)</span>
+              </div>
+              <div className="flex justify-between text-[10px] font-mono">
+                <span className="text-blue-300">-{lim.toFixed(2)}</span>
+                <span className="text-slate-100">0.00</span>
+                <span className="text-rose-300">+{lim.toFixed(2)}</span>
+              </div>
+              <div
+                className="h-2.5 rounded-full w-full border border-slate-700/60"
+                style={{
+                  background: 'linear-gradient(to right, #1f1fff 0%, #ffffff 50%, #ff1f1f 100%)',
+                }}
+              />
+              {effP.overflowBlack && (
+                <div className="text-[10px] text-slate-400 text-center">
+                  |d_s| &gt; {lim.toFixed(2)} Å 以深色溢出显示
+                </div>
+              )}
             </div>
           );
         })()}

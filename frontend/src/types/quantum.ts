@@ -436,7 +436,49 @@ export interface PlanarityResult {
   sdp_angstrom?: number | null;
   max_positive_angstrom?: number | null;
   max_negative_angstrom?: number | null;
+  plane_equation?: [number, number, number, number] | null;
   atom_deviations: AtomDeviation[];
+}
+
+export interface FragmentDipoleItem {
+  label: string;
+  atom_expr: string;
+  atom_count: number;
+  partition: string;
+  origin_mode: string;
+  origin_angstrom: [number, number, number];
+  num_electrons?: number | null;
+  net_charge?: number | null;
+  dipole_debye?: number | null;
+  dipole_xyz_debye?: [number, number, number] | null;
+  dipole_xyz_au?: [number, number, number] | null;
+  spatial_extent_r2?: number | null;
+}
+
+export interface FragmentDipoleResponse {
+  task_id: string;
+  partition: string;
+  origin_mode: string;
+  fragments: FragmentDipoleItem[];
+  pairwise_angles: { pair: string; angle_deg: number }[];
+  duration_ms: number;
+  stdout: string;
+}
+
+export interface ExistingArchiveItem {
+  name: string;
+  path: string;
+  kind: string;
+  size_bytes: number;
+  modified_at?: string | null;
+  reusable_json?: Record<string, any> | null;
+}
+
+export interface ReusedAnalysisPayload {
+  kind: 'planarity_json' | 'multipole_json' | 'fragment_dipole_json' | 'esp_surface_json' | 'aim_json';
+  source_path: string;
+  source_name: string;
+  data: Record<string, any>;
 }
 
 export interface EspSurfaceResult {

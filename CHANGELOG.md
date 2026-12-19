@@ -2,6 +2,24 @@
 
 All notable changes to **WaveCraft** are documented in this file.
 
+## [v4.0.31] - 2026-12-19
+
+- **Fragment Dipole Moments & Customizable 3D Dipole Arrows (`commands.rs`, `parser.rs`, `main.rs`, `Molecule3DCanvas.tsx`, `AdvancedAndMenuWorkspaces.tsx`)**:
+  - Added `POST /api/multipole/fragments` powered by Multiwfn `Menu 15 -> -5 -> 2 -> 1` (fuzzy atomic space integration) supporting up to 8 fragments, Becke / built-in Hirshfeld (`-1 -> 3`) partitions, explicit reference origin (`centroid` via `-10 -> x,y,z -> 1` Bohr vs molecular origin `(0,0,0)`), net charge, `<r²>`, pairwise dipole angles, and structured CSV/JSON artifact persistence.
+  - Added `require_wavefunction_file` guard to `/api/multipole` and fail-closed atom range validation.
+  - Added draggable `FloatingPlotCard` controls for 3D dipole arrow styling (color, length scale, shaft/cone radius, head ratio, origin mode, Debye badges, X/Y/Z component arrows, and fragment dipole arrows).
+- **VMD/Publication-Grade Planarity (MPP/SDP) Visualization & Script Export**:
+  - Parsed fitted least-squares plane equation `[A, B, C, D]` from Multiwfn `Menu 26 -> 3` output (`PlanarityResult.plane_equation`) and rendered an optional translucent fitted plane in `Molecule3DCanvas`.
+  - Added BWR deviation colorbar legend, manual/auto symmetric range, optional `|d_s| > limit` dark overflow mode, VMD-style dark outline halo, draggable `FloatingPlotCard` controls, and one-click relative-path `.vmd` script export.
+- **Native Folder Picker, Archive Result Reuse & Rollback Clarity (`main.rs`, `ExportHubWorkspace.tsx`, `AdvancedAndMenuWorkspaces.tsx`)**:
+  - Added `POST /api/dialog/folder` (Win32 `SHBrowseForFolderW` + macOS/Linux fallbacks, protected by `DIALOG_OPEN_LOCK` and session token) and wired `浏览目录` buttons into both Export Hub and the Batch Queue directory scanner.
+  - Added `POST /api/archive/scan-existing` and one-click `载入复用（免重算）` to reload existing analysis JSON/CSV artifacts directly into the UI without rerunning Multiwfn.
+  - Clarified rollback vs reuse semantics in Export Hub and added a toggle to hide rolled-back archive records.
+- **Full Resizability, Prominent Full-Menu Nav & Spectrum Plot Polish**:
+  - Converted all `AdvancedToolsWorkspace` cards (Fuzzy, CDFT/Dipole, MPP/SDP, ESP surface, Batch Queue) to `ResizableSplitPane` + `ResizablePanel`.
+  - Raised `ResizablePanel` default `maxHeight` from `1100` to `4000` (with double-click to reset height) and highlighted `全功能菜单` (`CLI`) in the left sidebar.
+  - Included clean spectrum defaults (grid off by default, single-source grid toggle fix, `reverseY` axis reversal, wider `FloatingPlotCard`, and curated 5-group example selector in `TopBar`).
+
 ## [v4.0.30] - 2026-12-19
 
 - **P0/P1 Scientific Fail-Closed Guards (`main.rs`, `engine.rs`, `RealSpaceWorkspace.tsx`)**:

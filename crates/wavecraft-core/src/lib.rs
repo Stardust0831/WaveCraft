@@ -13,8 +13,9 @@ pub use engine::{
 };
 pub use menu_catalog::{MenuCategory, MenuFunctionTemplate, MenuParam};
 pub use parser::{
-    AromaticityResult, Atom3D, BondLink, BondOrderEntry, CdftAtomEntry, ChargeEntry, CriticalPoint,
-    DosCurve, DosPoint, FormatCapabilities, FormatMarkers, FuzzyLiEntry, FuzzyResult, LinePoint,
-    MultipoleResult, NciPoint, OrbitalCompositionEntry, OrbitalInfo, SpectrumCurve, SpectrumPeak,
-    ThermochemistryInfo, WavefunctionSummary,
+    parse_fuzzy_fragment_multipole, AromaticityResult, Atom3D, AtomDeviation, BondLink,
+    BondOrderEntry, CdftAtomEntry, ChargeEntry, CriticalPoint, DosCurve, DosPoint,
+    FormatCapabilities, FormatMarkers, FuzzyFragmentDipole, FuzzyLiEntry, FuzzyResult, LinePoint,
+    MultipoleResult, NciPoint, OrbitalCompositionEntry, OrbitalInfo, PlanarityResult,
+    SpectrumCurve, SpectrumPeak, ThermochemistryInfo, WavefunctionSummary,
 };

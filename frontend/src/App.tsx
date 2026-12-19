@@ -8,6 +8,7 @@ import type {
   MenuFunctionTemplate,
   MoleculeInspection,
   RealspaceFunctionDef,
+  ReusedAnalysisPayload,
   TaskRecord,
   WaveCraftConfig,
   WorkspaceId,
@@ -63,6 +64,7 @@ export function App() {
   const [globalError, setGlobalError] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
+  const [reusedPayload, setReusedPayload] = useState<ReusedAnalysisPayload | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [liveTasks, setLiveTasks] = useState<ActiveTaskProgress[]>([]);
   const [selectedMenuTemplate, setSelectedMenuTemplate] =
@@ -399,7 +401,14 @@ export function App() {
 
           {visitedWorkspaces.has('export-hub') && (
             <div style={{ display: activeWorkspace === 'export-hub' ? 'block' : 'none' }}>
-              <ExportHubWorkspace inspection={inspection} tasks={tasks} />
+              <ExportHubWorkspace
+                inspection={inspection}
+                tasks={tasks}
+                onReuseAnalysis={(payload) => {
+                  setReusedPayload(payload);
+                  setActiveWorkspace('advanced');
+                }}
+              />
             </div>
           )}
 
@@ -417,6 +426,8 @@ export function App() {
               <AdvancedToolsWorkspace
                 key={inspection?.file_path || 'none'}
                 inspection={inspection}
+                reusedPayload={reusedPayload}
+                onReusedPayloadConsumed={() => setReusedPayload(null)}
               />
             </div>
           )}

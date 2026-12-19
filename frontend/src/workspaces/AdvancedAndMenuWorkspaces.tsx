@@ -6,6 +6,7 @@ import {
   Copy,
   Download,
   FileCode,
+  FolderOpen,
   FolderOutput,
   GitMerge,
   Hexagon,
@@ -16,6 +17,7 @@ import {
   Search,
   Send,
   Share2,
+  SlidersHorizontal,
   Square,
   Star,
   Terminal,
@@ -33,6 +35,7 @@ import type {
   CriticalPoint,
   CustomMenuTemplate,
   EspSurfaceResult,
+  FragmentDipoleResponse,
   FuzzyResult,
   GeneratedFileInfo,
   MenuCategory,
@@ -40,10 +43,18 @@ import type {
   MoleculeInspection,
   MultipoleResult,
   PlanarityResult,
+  ReusedAnalysisPayload,
   TaskRecord,
   BatchWorkflowRow,
 } from '../types/quantum';
-import { Molecule3DCanvas } from '../components/Molecule3DCanvas';
+import {
+  DEFAULT_DIPOLE_STYLE,
+  DEFAULT_PLANARITY_VISUAL,
+  Molecule3DCanvas,
+  type DipoleArrowStyleConfig,
+  type PlanarityVisualConfig,
+} from '../components/Molecule3DCanvas';
+import { FloatingPlotCard } from '../components/FloatingPlotCard';
 import { ExportToolbar } from '../components/ExportToolbar';
 import { ExpandableConsole } from '../components/ExpandableConsole';
 import { Tooltip } from '../components/Tooltip';
@@ -53,7 +64,9 @@ import { CapabilityNotice } from '../components/CapabilityNotice';
 
 export const AdvancedToolsWorkspace: React.FC<{
   inspection: MoleculeInspection | null;
-}> = ({ inspection }) => {
+  reusedPayload?: ReusedAnalysisPayload | null;
+  onReusedPayloadConsumed?: () => void;
+}> = ({ inspection, reusedPayload, onReusedPayloadConsumed }) => {
   const [cps, setCps] = useState<CriticalPoint[]>([]);
   const [aromMethod, setAromMethod] = useState('HOMA');
   const [ringAtoms, setRingAtoms] = useState('1,2,3,4,5,6');
@@ -69,12 +82,22 @@ export const AdvancedToolsWorkspace: React.FC<{
   const [fuzzyRes, setFuzzyRes] = useState<FuzzyResult | null>(null);
   const [cdftEntries, setCdftEntries] = useState<CdftAtomEntry[]>([]);
   const [multipoleRes, setMultipoleRes] = useState<MultipoleResult | null>(null);
+  const [fragExpr, setFragExpr] = useState('');
+  const [fragPartition, setFragPartition] = useState<'becke' | 'hirshfeld'>('becke');
+  const [fragOriginMode, setFragOriginMode] = useState<'centroid' | 'origin'>('centroid');
+  const [fragDipoleRes, setFragDipoleRes] = useState<FragmentDipoleResponse | null>(null);
   const [planarityRes, setPlanarityRes] = useState<PlanarityResult | null>(null);
   const [heavyOnly, setHeavyOnly] = useState(true);
   const [espRes, setEspRes] = useState<EspSurfaceResult | null>(null);
   const [espSpacing, setEspSpacing] = useState(0.25);
   const [show3dDipole, setShow3dDipole] = useState(true);
   const [show3dPlanarity, setShow3dPlanarity] = useState(false);
+  const [dipoleStyleOpen, setDipoleStyleOpen] = useState(false);
+  const [planarityStyleOpen, setPlanarityStyleOpen] = useState(false);
+  const [dipoleStyle, setDipoleStyle] = useState<DipoleArrowStyleConfig>(DEFAULT_DIPOLE_STYLE);
+  const [planarityStyle, setPlanarityStyle] = useState<PlanarityVisualConfig>(DEFAULT_PLANARITY_VISUAL);
+  const [reuseBanner, setReuseBanner] = useState<string | null>(null);
+  const [browsingBatchDir, setBrowsingBatchDir] = useState(false);
   const [batchScanDir, setBatchScanDir] = useState('');
   const [batchRecursive, setBatchRecursive] = useState(false);
   const [batchPathsText, setBatchPathsText] = useState(
@@ -308,6 +331,117 @@ echo "All molecules completed."
     }
   };
 
+  // Auto-ingest reused JSON artifact loaded from Export Hub (zero recomputation!)
+  useEffect(() => {
+    if (!reusedPayload) return;
+    const { kind, data, source_name } = reusedPayload;
+    if (kind === 'planarity_json') {
+      const pl = data.planarity || data;
+      setPlanarityRes(pl as PlanarityResult);
+      setShow3dPlanarity(true);
+      if (typeof data.heavy_only === 'boolean') setHeavyOnly(data.heavy_only);
+    } else if (kind === 'multipole_json') {
+      setMultipoleRes(data as MultipoleResult);
+      setShow3dDipole(true);
+    } else if (kind === 'fragment_dipole_json') {
+      setFragDipoleRes(data as FragmentDipoleResponse);
+      setShow3dDipole(true);
+    } else if (kind === 'esp_surface_json') {
+      setEspRes(data as EspSurfaceResult);
+    } else if (kind === 'aim_json' && Array.isArray(data.critical_points)) {
+      setCps(data.critical_points as CriticalPoint[]);
+    }
+    setReuseBanner(`已直接复用历史结果：${source_name}（零重算，已同步载入图表与 3D 视口）`);
+    const t = window.setTimeout(() => setReuseBanner(null), 5000);
+    onReusedPayloadConsumed?.();
+    return () => window.clearTimeout(t);
+  }, [reusedPayload, onReusedPayloadConsumed]);
+
+  const handleBrowseBatchDir = async () => {
+    setBrowsingBatchDir(true);
+    setError(null);
+    try {
+      const res = await api.openNativeFolderDialog();
+      if (!res.cancelled && res.dir_path) {
+        setBatchScanDir(res.dir_path);
+      }
+    } catch (e: any) {
+      setError(e.message || '打开目录选择窗口失败');
+    } finally {
+      setBrowsingBatchDir(false);
+    }
+  };
+
+  const handleExportPlanarityVmdScript = () => {
+    const autoMax =
+      planarityRes && planarityRes.atom_deviations.length > 0
+        ? Math.max(0.5, ...planarityRes.atom_deviations.map((d) => Math.abs(d.deviation_angstrom)))
+        : 2.0;
+    const lim = planarityStyle.autoLimit ? autoMax : Math.max(0.05, planarityStyle.limitAngstrom);
+    const stem = (inspection?.file_name || 'molecule').replace(/\.[^.]+$/, '');
+    const vmdScript = [
+      '# WaveCraft MPP/SDP Planarity Publication VMD Script',
+      `# Workflow: load ${stem}.pqr (generated by Multiwfn 26 -> 3 -> export pqr) in VMD, then: source ${stem}_mpp.vmd`,
+      'set molid [molinfo top]',
+      'if {$molid == -1} {',
+      `    puts "Please load ${stem}.pqr into VMD first!"`,
+      '    return',
+      '}',
+      'mol delrep all $molid',
+      'mol representation CPK 1.0 0.3 24 24',
+      'mol color Charge',
+      'mol selection all',
+      'mol material Opaque',
+      'mol addrep $molid',
+      `mol scaleminmax 0 $molid -${lim.toFixed(3)} ${lim.toFixed(3)}`,
+      'color scale method BWR',
+      'color Display Background white',
+      'material change ambient Opaque 0.08',
+      'material change mirror Opaque 0.0',
+      'material change outline Opaque 4.0',
+      'material change outlinewidth Opaque 0.5',
+      'light 3 on',
+      'display update',
+      `puts "MPP/SDP BWR range applied: -${lim.toFixed(3)} to +${lim.toFixed(3)} Angstrom"`,
+    ].join('\n');
+    const blob = new Blob([vmdScript + '\n'], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${stem}_mpp.vmd`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const runFragmentDipole = async () => {
+    if (!inspection) return;
+    const fragments = fragExpr
+      .split(/[;；\n]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (fragments.length === 0) {
+      setError('请先填写片段原子范围（用分号分隔多个片段，例如: 1-12; 13-25）');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.calculateFragmentMultipole({
+        file_path: inspection.file_path,
+        fragments,
+        partition: fragPartition,
+        origin_mode: fragOriginMode,
+      });
+      setFragDipoleRes(res);
+      setShow3dDipole(true);
+      setStdout(res.stdout);
+    } catch (e: any) {
+      setError(e.message || '片段偶极矩计算失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const runPlanarity = async () => {
     if (!inspection) return;
     setBusy(true);
@@ -474,6 +608,12 @@ echo "All molecules completed."
         needs={['advanced']}
         title="当前文件不含完整波函数：AIM 拓扑、芳香性、CDFT 等高级波函数分析不可用"
       />
+      {reuseBanner && (
+        <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-xs text-emerald-200 flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{reuseBanner}</span>
+        </div>
+      )}
       {error && (
         <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
           {error}
@@ -509,30 +649,258 @@ echo "All molecules completed."
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3 px-1 text-[11px] text-slate-300">
-              {multipoleRes?.dipole_xyz_debye && (
-                <label className="flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={show3dDipole}
-                    onChange={(e) => setShow3dDipole(e.target.checked)}
-                    className="accent-amber-400"
-                  />
-                  <span>3D 叠加偶极矢量箭头 ({multipoleRes.dipole_debye?.toFixed(2)} D)</span>
-                </label>
+            <div className="flex flex-wrap items-center gap-2.5 px-1 text-[11px] text-slate-300">
+              {(multipoleRes?.dipole_xyz_debye || (fragDipoleRes && fragDipoleRes.fragments.length > 0)) && (
+                <>
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={show3dDipole}
+                      onChange={(e) => setShow3dDipole(e.target.checked)}
+                      className="accent-amber-400"
+                    />
+                    <span>
+                      3D 偶极箭头
+                      {multipoleRes?.dipole_debye != null ? ` (总 ${multipoleRes.dipole_debye.toFixed(2)} D)` : ''}
+                    </span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setDipoleStyleOpen(true)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-amber-200 cursor-pointer"
+                  >
+                    <SlidersHorizontal className="w-3 h-3" />
+                    <span>偶极箭头样式</span>
+                  </button>
+                </>
               )}
               {planarityRes && planarityRes.atom_deviations.length > 0 && (
-                <label className="flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={show3dPlanarity}
-                    onChange={(e) => setShow3dPlanarity(e.target.checked)}
-                    className="accent-cyan-400"
-                  />
-                  <span>3D 平面性 d_s 蓝白红着色 (MPP={planarityRes.mpp_angstrom?.toFixed(3)} Å)</span>
-                </label>
+                <>
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={show3dPlanarity}
+                      onChange={(e) => setShow3dPlanarity(e.target.checked)}
+                      className="accent-cyan-400"
+                    />
+                    <span>3D 平面性 BWR 着色 (MPP={planarityRes.mpp_angstrom?.toFixed(3)} Å)</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setPlanarityStyleOpen(true)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/35 text-cyan-200 cursor-pointer"
+                  >
+                    <SlidersHorizontal className="w-3 h-3" />
+                    <span>平面性 VMD 样式</span>
+                  </button>
+                </>
               )}
             </div>
+
+            <FloatingPlotCard
+              open={dipoleStyleOpen}
+              title="3D 偶极矩箭头可视化参数"
+              subtitle="拖动标题栏移动 · 实时预览"
+              storageKey="dipole_style_card"
+              onClose={() => setDipoleStyleOpen(false)}
+              onReset={() => setDipoleStyle(DEFAULT_DIPOLE_STYLE)}
+            >
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                  <label className="space-y-1">
+                    <span className="text-slate-400 block">总偶极箭头颜色</span>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="color"
+                        value={dipoleStyle.color}
+                        onChange={(e) => setDipoleStyle((s) => ({ ...s, color: e.target.value }))}
+                        className="w-8 h-7 rounded bg-transparent cursor-pointer border border-slate-700"
+                      />
+                      <span className="font-mono text-slate-200">{dipoleStyle.color}</span>
+                    </div>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-slate-400 block">长度缩放 ({dipoleStyle.scale.toFixed(2)}×)</span>
+                    <input
+                      type="range"
+                      min={0.3}
+                      max={2.5}
+                      step={0.05}
+                      value={dipoleStyle.scale}
+                      onChange={(e) => setDipoleStyle((s) => ({ ...s, scale: Number(e.target.value) }))}
+                      className="w-full accent-amber-400"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-slate-400 block">箭杆半径 ({dipoleStyle.shaftRadius.toFixed(2)})</span>
+                    <input
+                      type="range"
+                      min={0.04}
+                      max={0.28}
+                      step={0.01}
+                      value={dipoleStyle.shaftRadius}
+                      onChange={(e) => setDipoleStyle((s) => ({ ...s, shaftRadius: Number(e.target.value) }))}
+                      className="w-full accent-amber-400"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-slate-400 block">箭头锥体半径 ({dipoleStyle.headRadius.toFixed(2)})</span>
+                    <input
+                      type="range"
+                      min={0.12}
+                      max={0.55}
+                      step={0.02}
+                      value={dipoleStyle.headRadius}
+                      onChange={(e) => setDipoleStyle((s) => ({ ...s, headRadius: Number(e.target.value) }))}
+                      className="w-full accent-amber-400"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-slate-400 block">箭头长度占比 ({Math.round(dipoleStyle.headLengthRatio * 100)}%)</span>
+                    <input
+                      type="range"
+                      min={0.14}
+                      max={0.45}
+                      step={0.02}
+                      value={dipoleStyle.headLengthRatio}
+                      onChange={(e) => setDipoleStyle((s) => ({ ...s, headLengthRatio: Number(e.target.value) }))}
+                      className="w-full accent-amber-400"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-slate-400 block">总偶极起点</span>
+                    <select
+                      value={dipoleStyle.originMode}
+                      onChange={(e) =>
+                        setDipoleStyle((s) => ({ ...s, originMode: e.target.value as 'centroid' | 'origin' }))
+                      }
+                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-slate-100"
+                    >
+                      <option value="centroid">分子几何中心（推荐）</option>
+                      <option value="origin">笛卡尔坐标原点 (0,0,0)</option>
+                    </select>
+                  </label>
+                </div>
+                <div className="flex flex-wrap items-center gap-4 pt-3 mt-3 border-t border-slate-800 text-xs text-slate-200">
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={dipoleStyle.showLabel}
+                      onChange={(e) => setDipoleStyle((s) => ({ ...s, showLabel: e.target.checked }))}
+                      className="accent-amber-400"
+                    />
+                    <span>显示 Debye 数值角标</span>
+                  </label>
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={dipoleStyle.showComponents}
+                      onChange={(e) => setDipoleStyle((s) => ({ ...s, showComponents: e.target.checked }))}
+                      className="accent-amber-400"
+                    />
+                    <span>叠加 X/Y/Z 分量箭头</span>
+                  </label>
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={dipoleStyle.showFragments}
+                      onChange={(e) => setDipoleStyle((s) => ({ ...s, showFragments: e.target.checked }))}
+                      className="accent-cyan-400"
+                    />
+                    <span>显示片段偶极箭头</span>
+                  </label>
+                </div>
+              </FloatingPlotCard>
+
+            <FloatingPlotCard
+              open={planarityStyleOpen}
+              title="平面性 (MPP/SDP) VMD 出版级着色参数"
+              subtitle="参考 CPK + BWR + 轮廓描边工作流"
+              storageKey="planarity_style_card"
+              onClose={() => setPlanarityStyleOpen(false)}
+              onReset={() => setPlanarityStyle(DEFAULT_PLANARITY_VISUAL)}
+            >
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                  <label className="flex items-center gap-2 cursor-pointer pt-4">
+                    <input
+                      type="checkbox"
+                      checked={planarityStyle.autoLimit}
+                      onChange={(e) => setPlanarityStyle((s) => ({ ...s, autoLimit: e.target.checked }))}
+                      className="accent-cyan-400"
+                    />
+                    <span>自动对称色标范围 (±max|d_s|)</span>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-slate-400 block">
+                      手动色标上限 (±{planarityStyle.limitAngstrom.toFixed(2)} Å)
+                    </span>
+                    <input
+                      type="number"
+                      min={0.1}
+                      max={15}
+                      step={0.1}
+                      disabled={planarityStyle.autoLimit}
+                      value={planarityStyle.limitAngstrom}
+                      onChange={(e) =>
+                        setPlanarityStyle((s) => ({ ...s, limitAngstrom: Math.max(0.1, Number(e.target.value) || 2.0) }))
+                      }
+                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 font-mono text-slate-100 disabled:opacity-40"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-slate-400 block">拟合平面透明度 ({Math.round(planarityStyle.planeOpacity * 100)}%)</span>
+                    <input
+                      type="range"
+                      min={0.05}
+                      max={0.65}
+                      step={0.03}
+                      value={planarityStyle.planeOpacity}
+                      onChange={(e) => setPlanarityStyle((s) => ({ ...s, planeOpacity: Number(e.target.value) }))}
+                      className="w-full accent-cyan-400"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-slate-400 block">拟合平面颜色</span>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="color"
+                        value={planarityStyle.planeColor}
+                        onChange={(e) => setPlanarityStyle((s) => ({ ...s, planeColor: e.target.value }))}
+                        className="w-8 h-7 rounded bg-transparent cursor-pointer border border-slate-700"
+                      />
+                      <span className="font-mono text-slate-200">{planarityStyle.planeColor}</span>
+                    </div>
+                  </label>
+                </div>
+                <div className="flex flex-wrap items-center gap-4 pt-3 mt-3 border-t border-slate-800 text-xs text-slate-200">
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={planarityStyle.vmdOutline}
+                      onChange={(e) => setPlanarityStyle((s) => ({ ...s, vmdOutline: e.target.checked }))}
+                      className="accent-cyan-400"
+                    />
+                    <span>VMD 风格深色描边轮廓</span>
+                  </label>
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={planarityStyle.showPlane}
+                      onChange={(e) => setPlanarityStyle((s) => ({ ...s, showPlane: e.target.checked }))}
+                      className="accent-cyan-400"
+                    />
+                    <span>叠加最小二乘拟合平面</span>
+                  </label>
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={planarityStyle.overflowBlack}
+                      onChange={(e) => setPlanarityStyle((s) => ({ ...s, overflowBlack: e.target.checked }))}
+                      className="accent-amber-400"
+                    />
+                    <span>|d_s| 超限深色溢出 (对齐 VMD MPP.vmd)</span>
+                  </label>
+                </div>
+              </FloatingPlotCard>
 
             <Molecule3DCanvas
               atoms={inspection?.atoms || []}
@@ -548,8 +916,25 @@ echo "All molecules completed."
                     }
                   : null
               }
+              fragmentDipoles={
+                show3dDipole && fragDipoleRes
+                  ? fragDipoleRes.fragments
+                      .filter((f) => f.dipole_xyz_debye)
+                      .map((f) => ({
+                        label: f.label,
+                        x: f.dipole_xyz_debye![0],
+                        y: f.dipole_xyz_debye![1],
+                        z: f.dipole_xyz_debye![2],
+                        total: f.dipole_debye ?? undefined,
+                        origin: f.origin_angstrom,
+                      }))
+                  : undefined
+              }
+              dipoleStyle={dipoleStyle}
               atomDeviations={show3dPlanarity ? planarityRes?.atom_deviations : undefined}
-              title={`3D 高级量子图谱 (${cps.length} 个临界点${show3dDipole && multipoleRes?.dipole_xyz_debye ? ' · 偶极矢量' : ''}${show3dPlanarity && planarityRes ? ' · MPP着色' : ''})`}
+              planeEquation={show3dPlanarity ? planarityRes?.plane_equation : undefined}
+              planarityStyle={planarityStyle}
+              title={`3D 高级量子图谱 (${cps.length} 个临界点${show3dDipole && multipoleRes?.dipole_xyz_debye ? ' · 偶极矢量' : ''}${show3dDipole && fragDipoleRes?.fragments?.length ? ` · ${fragDipoleRes.fragments.length}片段偶极` : ''}${show3dPlanarity && planarityRes ? ' · MPP BWR着色' : ''})`}
               heightClass="h-[420px]"
             />
 
@@ -752,338 +1137,531 @@ echo "All molecules completed."
         }
       />
 
-      {/* Fuzzy Atomic Space (Menu 15) & CDFT + Multipole (Menu 22 & 300-5) */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-        <div className="xl:col-span-6 glass-panel rounded-2xl p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <h3 className="text-sm font-bold text-slate-100">
-              Fuzzy 模糊原子空间 · 局域/离域指数 (Menu 15)
-            </h3>
-            <div className="flex items-center gap-2">
-              <ExportToolbar
-                title={`${inspection?.file_name || 'mol'}_fuzzy_li`}
-                rows={fuzzyRes?.li_entries}
-              />
-              <button
-                disabled={busy || !inspection}
-                onClick={runFuzzy}
-                className="px-3.5 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-400/35 text-xs font-semibold cursor-pointer disabled:opacity-50"
-              >
-                计算 LI / DI 矩阵
-              </button>
-            </div>
-          </div>
-
-          {fuzzyRes && fuzzyRes.li_entries.length > 0 ? (
-            <div className="space-y-3">
-              <div className="flex flex-wrap gap-2">
-                {fuzzyRes.li_entries.map((e) => (
-                  <div
-                    key={e.index}
-                    className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs font-mono"
+      {/* Fuzzy Atomic Space (Menu 15) & CDFT + Total/Fragment Dipole (Menu 22 / 300 / 15) */}
+      <ResizableSplitPane
+        storageKey="adv_fuzzy_cdft"
+        defaultSplit={46}
+        left={
+          <ResizablePanel
+            storageKey="adv_fuzzy_panel"
+            defaultHeight={360}
+            minHeight={200}
+            header={
+              <div className="flex items-center justify-between gap-2 flex-wrap w-full">
+                <h3 className="text-sm font-bold text-slate-100">
+                  Fuzzy 模糊原子空间 · 局域/离域指数 (Menu 15)
+                </h3>
+                <div className="flex items-center gap-2">
+                  <ExportToolbar
+                    title={`${inspection?.file_name || 'mol'}_fuzzy_li`}
+                    rows={fuzzyRes?.li_entries}
+                  />
+                  <button
+                    disabled={busy || !inspection}
+                    onClick={runFuzzy}
+                    className="px-3.5 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-400/35 text-xs font-semibold cursor-pointer disabled:opacity-50"
                   >
-                    <span className="text-slate-400">
-                      {e.index}({e.element}):{' '}
-                    </span>
-                    <span className="text-cyan-300 font-bold">{e.localization_index.toFixed(3)}</span>
-                  </div>
-                ))}
+                    计算 LI / DI 矩阵
+                  </button>
+                </div>
               </div>
-              {fuzzyRes.di_matrix.length > 0 && (
-                <div className="max-h-40 overflow-auto rounded-xl border border-slate-800">
-                  <table className="w-full text-[11px] font-mono">
-                    <thead className="bg-slate-900 text-slate-400">
-                      <tr>
-                        <th className="py-1 px-2 text-left">DI 矩阵</th>
-                        {fuzzyRes.di_matrix[0].map((_, j) => (
-                          <th key={j} className="py-1 px-2 text-right">
-                            #{j + 1}
-                          </th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800/60">
-                      {fuzzyRes.di_matrix.map((row, i) => (
-                        <tr key={i}>
-                          <td className="py-1 px-2 text-slate-400">#{i + 1}</td>
-                          {row.map((val, j) => (
-                            <td key={j} className="py-1 px-2 text-right text-slate-200">
-                              {val.toFixed(3)}
-                            </td>
+            }
+            bodyClassName="p-4 space-y-3"
+          >
+            {fuzzyRes && fuzzyRes.li_entries.length > 0 ? (
+              <div className="space-y-3">
+                <div className="flex flex-wrap gap-2">
+                  {fuzzyRes.li_entries.map((e) => (
+                    <div
+                      key={e.index}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs font-mono"
+                    >
+                      <span className="text-slate-400">
+                        {e.index}({e.element}):{' '}
+                      </span>
+                      <span className="text-cyan-300 font-bold">{e.localization_index.toFixed(3)}</span>
+                    </div>
+                  ))}
+                </div>
+                {fuzzyRes.di_matrix.length > 0 && (
+                  <div className="overflow-auto rounded-xl border border-slate-800">
+                    <table className="w-full text-[11px] font-mono">
+                      <thead className="bg-slate-900 text-slate-400 sticky top-0">
+                        <tr>
+                          <th className="py-1 px-2 text-left">DI 矩阵</th>
+                          {fuzzyRes.di_matrix[0].map((_, j) => (
+                            <th key={j} className="py-1 px-2 text-right">
+                              #{j + 1}
+                            </th>
                           ))}
                         </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/60">
+                        {fuzzyRes.di_matrix.map((row, i) => (
+                          <tr key={i}>
+                            <td className="py-1 px-2 text-slate-400">#{i + 1}</td>
+                            {row.map((val, j) => (
+                              <td key={j} className="py-1 px-2 text-right text-slate-200">
+                                {val.toFixed(3)}
+                              </td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="py-8 text-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-xl">
+                点击「计算 LI / DI 矩阵」解析原子电子定域化指数与多原子键共享电子对数
+              </div>
+            )}
+          </ResizablePanel>
+        }
+        right={
+          <ResizablePanel
+            storageKey="adv_cdft_dipole_panel"
+            defaultHeight={360}
+            minHeight={220}
+            header={
+              <div className="flex items-center justify-between gap-2 flex-wrap w-full">
+                <h3 className="text-sm font-bold text-slate-100">
+                  概念 DFT (OW-Fukui) 与总/片段电偶极矩 (Menu 22 / 300 / 15)
+                </h3>
+                <div className="flex items-center gap-2">
+                  <ExportToolbar
+                    title={`${inspection?.file_name || 'mol'}_cdft_multipole`}
+                    rows={
+                      cdftEntries.length > 0
+                        ? cdftEntries
+                        : multipoleRes
+                          ? [
+                              {
+                                Dipole_Debye: multipoleRes.dipole_debye,
+                                Mu_X: multipoleRes.dipole_xyz_debye?.[0],
+                                Mu_Y: multipoleRes.dipole_xyz_debye?.[1],
+                                Mu_Z: multipoleRes.dipole_xyz_debye?.[2],
+                                R2_au: multipoleRes.spatial_extent_r2,
+                              },
+                            ]
+                          : undefined
+                    }
+                  />
+                  <button
+                    disabled={busy || !inspection}
+                    onClick={runCdftAndMultipole}
+                    className="px-3.5 py-1.5 rounded-xl bg-violet-500/20 hover:bg-violet-500/30 text-violet-200 border border-violet-400/35 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    计算反应性与总偶极矩
+                  </button>
+                </div>
+              </div>
+            }
+            bodyClassName="p-4 space-y-3"
+          >
+            {multipoleRes && (
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs font-mono">
+                <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                  总偶极矩:{' '}
+                  <b className="text-sky-300">
+                    {multipoleRes.dipole_debye !== undefined && multipoleRes.dipole_debye !== null
+                      ? `${multipoleRes.dipole_debye.toFixed(4)} Debye`
+                      : '—'}
+                  </b>
+                </div>
+                <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                  分量 (X, Y, Z):{' '}
+                  <b className="text-amber-300">
+                    {multipoleRes.dipole_xyz_debye
+                      ? multipoleRes.dipole_xyz_debye.map((v) => v.toFixed(2)).join(', ')
+                      : '—'}
+                  </b>
+                </div>
+                <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                  电子空间范围 &lt;R²&gt;:{' '}
+                  <b className="text-violet-300">
+                    {multipoleRes.spatial_extent_r2 !== undefined &&
+                    multipoleRes.spatial_extent_r2 !== null
+                      ? `${multipoleRes.spatial_extent_r2.toFixed(2)} a.u.`
+                      : '—'}
+                  </b>
+                </div>
+              </div>
+            )}
+
+            {/* Fragment Dipole Moment (Multiwfn Menu 15 -> -5 -> 2 -> 1) */}
+            <div className="rounded-xl bg-slate-950/75 border border-slate-800 p-3 space-y-2">
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <span className="text-xs font-semibold text-cyan-200">
+                  片段偶极矩 (Multiwfn Menu 15 模糊原子空间积分)
+                </span>
+                <div className="flex items-center gap-1.5 text-[11px]">
+                  <button
+                    type="button"
+                    disabled={!inspection || inspection.atoms.length < 2}
+                    onClick={() => {
+                      const n = inspection!.atoms.length;
+                      const half = Math.floor(n / 2);
+                      setFragExpr(`1-${half}; ${half + 1}-${n}`);
+                    }}
+                    className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300 hover:text-white cursor-pointer disabled:opacity-40"
+                    title="按原子序号前后平均拆分为 2 个片段"
+                  >
+                    自动二分
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDipoleStyleOpen(true)}
+                    className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-400/35 text-amber-200 hover:bg-amber-500/25 cursor-pointer"
+                  >
+                    箭头样式
+                  </button>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <input
+                  value={fragExpr}
+                  onChange={(e) => setFragExpr(e.target.value)}
+                  placeholder="输入片段原子范围（分号分隔多个，如 1-12; 13-25）"
+                  className="flex-1 min-w-[200px] bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 font-mono text-slate-100"
+                />
+                <select
+                  value={fragPartition}
+                  onChange={(e) => setFragPartition(e.target.value as 'becke' | 'hirshfeld')}
+                  className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-slate-200"
+                >
+                  <option value="becke">Becke 分区</option>
+                  <option value="hirshfeld">Hirshfeld 分区</option>
+                </select>
+                <select
+                  value={fragOriginMode}
+                  onChange={(e) => setFragOriginMode(e.target.value as 'centroid' | 'origin')}
+                  className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-slate-200"
+                  title="带电片段偶极矩依赖参考原点，推荐使用片段质心"
+                >
+                  <option value="centroid">参考原点: 片段质心</option>
+                  <option value="origin">参考原点: (0,0,0)</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={busy || !inspection}
+                  onClick={runFragmentDipole}
+                  className="px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-200 font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  计算片段偶极矩
+                </button>
+              </div>
+              {fragDipoleRes && fragDipoleRes.fragments.length > 0 && (
+                <div className="space-y-2 pt-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10.5px] text-slate-400">
+                      注：片段净电荷非零时，偶极矩值随参考原点变化（当前：{fragDipoleRes.origin_mode === 'centroid' ? '各片段质心' : '坐标原点 (0,0,0)'} · {fragDipoleRes.partition}）
+                    </span>
+                    <ExportToolbar
+                      title={`${inspection?.file_name || 'mol'}_fragment_dipoles`}
+                      rows={fragDipoleRes.fragments.map((f) => ({
+                        片段: f.label,
+                        原子范围: f.atom_expr,
+                        净电荷: f.net_charge != null ? Number(f.net_charge.toFixed(4)) : '',
+                        总偶极_Debye: f.dipole_debye != null ? Number(f.dipole_debye.toFixed(4)) : '',
+                        Mu_X: f.dipole_xyz_debye?.[0] != null ? Number(f.dipole_xyz_debye[0].toFixed(4)) : '',
+                        Mu_Y: f.dipole_xyz_debye?.[1] != null ? Number(f.dipole_xyz_debye[1].toFixed(4)) : '',
+                        Mu_Z: f.dipole_xyz_debye?.[2] != null ? Number(f.dipole_xyz_debye[2].toFixed(4)) : '',
+                        R2_au: f.spatial_extent_r2 != null ? Number(f.spatial_extent_r2.toFixed(2)) : '',
+                      }))}
+                    />
+                  </div>
+                  <div className="overflow-x-auto rounded-lg border border-slate-800">
+                    <table className="w-full text-[11px] font-mono">
+                      <thead className="bg-slate-900 text-slate-400">
+                        <tr>
+                          <th className="py-1 px-2 text-left">片段</th>
+                          <th className="py-1 px-2 text-left">范围</th>
+                          <th className="py-1 px-2 text-right">净电荷</th>
+                          <th className="py-1 px-2 text-right">|μ| (D)</th>
+                          <th className="py-1 px-2 text-right">μx, μy, μz (D)</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/60">
+                        {fragDipoleRes.fragments.map((f) => (
+                          <tr key={f.label}>
+                            <td className="py-1 px-2 text-cyan-300 font-semibold">{f.label}</td>
+                            <td className="py-1 px-2 text-slate-400">{f.atom_expr}</td>
+                            <td className="py-1 px-2 text-right text-slate-200">
+                              {f.net_charge?.toFixed(4) ?? '—'}
+                            </td>
+                            <td className="py-1 px-2 text-right text-amber-300 font-bold">
+                              {f.dipole_debye?.toFixed(4) ?? '—'}
+                            </td>
+                            <td className="py-1 px-2 text-right text-slate-300">
+                              {f.dipole_xyz_debye
+                                ? f.dipole_xyz_debye.map((v) => v.toFixed(2)).join(', ')
+                                : '—'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  {fragDipoleRes.pairwise_angles.length > 0 && (
+                    <div className="flex flex-wrap gap-2 text-[11px] font-mono">
+                      {fragDipoleRes.pairwise_angles.map((pa) => (
+                        <span
+                          key={pa.pair}
+                          className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-emerald-300"
+                        >
+                          {pa.pair} 夹角: {pa.angle_deg.toFixed(2)}°
+                        </span>
                       ))}
-                    </tbody>
-                  </table>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
-          ) : (
-            <div className="py-8 text-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-xl">
-              点击「计算 LI / DI 矩阵」解析原子电子定域化指数与多原子键共享电子对数
-            </div>
-          )}
-        </div>
 
-        <div className="xl:col-span-6 glass-panel rounded-2xl p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <h3 className="text-sm font-bold text-slate-100">
-              概念 DFT (OW-Fukui) 与电多极矩 (Menu 22 / 300)
-            </h3>
-            <div className="flex items-center gap-2">
-              <ExportToolbar
-                title={`${inspection?.file_name || 'mol'}_cdft_multipole`}
-                rows={
-                  cdftEntries.length > 0
-                    ? cdftEntries
-                    : multipoleRes
-                      ? [
-                          {
-                            Dipole_Debye: multipoleRes.dipole_debye,
-                            Mu_X: multipoleRes.dipole_xyz_debye?.[0],
-                            Mu_Y: multipoleRes.dipole_xyz_debye?.[1],
-                            Mu_Z: multipoleRes.dipole_xyz_debye?.[2],
-                            R2_au: multipoleRes.spatial_extent_r2,
-                          },
-                        ]
-                      : undefined
-                }
-              />
-              <button
-                disabled={busy || !inspection}
-                onClick={runCdftAndMultipole}
-                className="px-3.5 py-1.5 rounded-xl bg-violet-500/20 hover:bg-violet-500/30 text-violet-200 border border-violet-400/35 text-xs font-semibold cursor-pointer disabled:opacity-50"
-              >
-                计算反应性与偶极矩
-              </button>
-            </div>
-          </div>
-
-          {multipoleRes && (
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs font-mono">
-              <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
-                总偶极矩:{' '}
-                <b className="text-sky-300">
-                  {multipoleRes.dipole_debye !== undefined && multipoleRes.dipole_debye !== null
-                    ? `${multipoleRes.dipole_debye.toFixed(4)} Debye`
-                    : '—'}
-                </b>
-              </div>
-              <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
-                分量 (X, Y, Z):{' '}
-                <b className="text-amber-300">
-                  {multipoleRes.dipole_xyz_debye
-                    ? multipoleRes.dipole_xyz_debye.map((v) => v.toFixed(2)).join(', ')
-                    : '—'}
-                </b>
-              </div>
-              <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
-                电子空间范围 &lt;R²&gt;:{' '}
-                <b className="text-violet-300">
-                  {multipoleRes.spatial_extent_r2 !== undefined &&
-                  multipoleRes.spatial_extent_r2 !== null
-                    ? `${multipoleRes.spatial_extent_r2.toFixed(2)} a.u.`
-                    : '—'}
-                </b>
-              </div>
-            </div>
-          )}
-
-          {cdftEntries.length > 0 ? (
-            <div className="max-h-44 overflow-y-auto rounded-xl border border-slate-800">
-              <table className="w-full text-xs font-mono">
-                <thead className="bg-slate-900 text-slate-400 sticky top-0">
-                  <tr>
-                    <th className="py-1.5 px-2 text-left">原子</th>
-                    <th className="py-1.5 px-2 text-right">f⁻ (亲电)</th>
-                    <th className="py-1.5 px-2 text-right">f⁺ (亲核)</th>
-                    <th className="py-1.5 px-2 text-right">Δf (双描述符)</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/60">
-                  {cdftEntries.map((c) => (
-                    <tr key={c.index}>
-                      <td className="py-1 px-2 text-slate-200">
-                        {c.index}({c.element})
-                      </td>
-                      <td className="py-1 px-2 text-right text-sky-300">
-                        {c.f_minus?.toFixed(4) ?? '—'}
-                      </td>
-                      <td className="py-1 px-2 text-right text-emerald-300">
-                        {c.f_plus?.toFixed(4) ?? '—'}
-                      </td>
-                      <td className="py-1 px-2 text-right text-violet-300">
-                        {c.dual_descriptor?.toFixed(4) ?? '—'}
-                      </td>
+            {cdftEntries.length > 0 ? (
+              <div className="overflow-y-auto rounded-xl border border-slate-800">
+                <table className="w-full text-xs font-mono">
+                  <thead className="bg-slate-900 text-slate-400 sticky top-0">
+                    <tr>
+                      <th className="py-1.5 px-2 text-left">原子</th>
+                      <th className="py-1.5 px-2 text-right">f⁻ (亲电)</th>
+                      <th className="py-1.5 px-2 text-right">f⁺ (亲核)</th>
+                      <th className="py-1.5 px-2 text-right">Δf (双描述符)</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <div className="py-8 text-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-xl">
-              点击「计算反应性与偶极矩」一键获取轨道权重 Fukui 指标及偶极矩/空间范围
-            </div>
-          )}
-        </div>
-      </div>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/60">
+                    {cdftEntries.map((c) => (
+                      <tr key={c.index}>
+                        <td className="py-1 px-2 text-slate-200">
+                          {c.index}({c.element})
+                        </td>
+                        <td className="py-1 px-2 text-right text-sky-300">
+                          {c.f_minus?.toFixed(4) ?? '—'}
+                        </td>
+                        <td className="py-1 px-2 text-right text-emerald-300">
+                          {c.f_plus?.toFixed(4) ?? '—'}
+                        </td>
+                        <td className="py-1 px-2 text-right text-violet-300">
+                          {c.dual_descriptor?.toFixed(4) ?? '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="py-6 text-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-xl">
+                点击「计算反应性与总偶极矩」一键获取轨道权重 Fukui 指标及偶极矩/空间范围
+              </div>
+            )}
+          </ResizablePanel>
+        }
+      />
 
       {/* MPP/SDP 平面性 (Menu 26-3) & ESP 表面定量描述符 (Menu 12) */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-        <div className="xl:col-span-6 glass-panel rounded-2xl p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-bold text-slate-100">
-              分子平面性 MPP / SDP (Menu 26-3)
-            </h3>
-            <div className="flex items-center gap-2">
-              <label className="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={heavyOnly}
-                  onChange={(e) => setHeavyOnly(e.target.checked)}
-                />
-                <span>仅重原子</span>
-              </label>
-              <ExportToolbar
-                title={`${inspection?.file_name || 'mol'}_mpp_planarity`}
-                rows={planarityRes?.atom_deviations}
-              />
-              <button
-                disabled={busy || !inspection}
-                onClick={runPlanarity}
-                className="px-3.5 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-400/35 text-xs font-semibold cursor-pointer disabled:opacity-50"
-              >
-                计算 MPP / SDP
-              </button>
-            </div>
-          </div>
-
-          {planarityRes ? (
-            <div className="space-y-3">
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono">
-                <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
-                  MPP: <b className="text-amber-300">{planarityRes.mpp_angstrom?.toFixed(4) ?? '—'} Å</b>
-                </div>
-                <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
-                  SDP: <b className="text-sky-300">{planarityRes.sdp_angstrom?.toFixed(4) ?? '—'} Å</b>
-                </div>
-                <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
-                  Max+: <b className="text-rose-300">{planarityRes.max_positive_angstrom?.toFixed(3) ?? '—'} Å</b>
-                </div>
-                <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
-                  Max-: <b className="text-cyan-300">{planarityRes.max_negative_angstrom?.toFixed(3) ?? '—'} Å</b>
+      <ResizableSplitPane
+        storageKey="adv_mpp_esp"
+        defaultSplit={50}
+        left={
+          <ResizablePanel
+            storageKey="adv_mpp_panel"
+            defaultHeight={340}
+            minHeight={200}
+            header={
+              <div className="flex flex-wrap items-center justify-between gap-2 w-full">
+                <h3 className="text-sm font-bold text-slate-100">
+                  分子平面性 MPP / SDP (Menu 26-3)
+                </h3>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <label className="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={heavyOnly}
+                      onChange={(e) => setHeavyOnly(e.target.checked)}
+                    />
+                    <span>仅重原子</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleExportPlanarityVmdScript}
+                    className="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/35 text-[11px] text-cyan-200 cursor-pointer"
+                    title="导出 CPK + BWR d_s 着色与轮廓描边的 VMD 脚本（无硬编码路径）"
+                  >
+                    导出 VMD 脚本
+                  </button>
+                  <ExportToolbar
+                    title={`${inspection?.file_name || 'mol'}_mpp_planarity`}
+                    rows={planarityRes?.atom_deviations}
+                  />
+                  <button
+                    disabled={busy || !inspection}
+                    onClick={runPlanarity}
+                    className="px-3.5 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-400/35 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    计算 MPP / SDP
+                  </button>
                 </div>
               </div>
-              {planarityRes.atom_deviations.length > 0 && (
-                <div className="max-h-40 overflow-y-auto rounded-xl border border-slate-800">
-                  <table className="w-full text-xs font-mono">
-                    <thead className="bg-slate-900 text-slate-400 sticky top-0">
-                      <tr>
-                        <th className="py-1.5 px-2 text-left">原子</th>
-                        <th className="py-1.5 px-2 text-right">平面偏离 d_s (Å)</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800/60">
-                      {planarityRes.atom_deviations.slice(0, 40).map((a) => (
-                        <tr key={a.atom_index}>
-                          <td className="py-1 px-2 text-slate-200">{a.atom_index}({a.element})</td>
-                          <td className={`py-1 px-2 text-right ${a.deviation_angstrom >= 0 ? 'text-rose-300' : 'text-sky-300'}`}>
-                            {a.deviation_angstrom.toFixed(5)}
-                          </td>
+            }
+            bodyClassName="p-4 space-y-3"
+          >
+            {planarityRes ? (
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono">
+                  <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                    MPP: <b className="text-amber-300">{planarityRes.mpp_angstrom?.toFixed(4) ?? '—'} Å</b>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                    SDP: <b className="text-sky-300">{planarityRes.sdp_angstrom?.toFixed(4) ?? '—'} Å</b>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                    Max+: <b className="text-rose-300">{planarityRes.max_positive_angstrom?.toFixed(3) ?? '—'} Å</b>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                    Max-: <b className="text-cyan-300">{planarityRes.max_negative_angstrom?.toFixed(3) ?? '—'} Å</b>
+                  </div>
+                </div>
+                {planarityRes.plane_equation && (
+                  <div className="flex items-center justify-between flex-wrap gap-2 text-[11px] font-mono text-slate-400 px-2 py-1 rounded-lg bg-slate-900/60 border border-slate-800">
+                    <span>
+                      拟合平面: {planarityRes.plane_equation[0].toFixed(4)}x + {planarityRes.plane_equation[1].toFixed(4)}y + {planarityRes.plane_equation[2].toFixed(4)}z + {planarityRes.plane_equation[3].toFixed(4)} = 0
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShow3dPlanarity(true);
+                        setPlanarityStyleOpen(true);
+                      }}
+                      className="text-cyan-300 hover:underline cursor-pointer"
+                    >
+                      调色与平面样式
+                    </button>
+                  </div>
+                )}
+                {planarityRes.atom_deviations.length > 0 && (
+                  <div className="overflow-y-auto rounded-xl border border-slate-800">
+                    <table className="w-full text-xs font-mono">
+                      <thead className="bg-slate-900 text-slate-400 sticky top-0">
+                        <tr>
+                          <th className="py-1.5 px-2 text-left">原子</th>
+                          <th className="py-1.5 px-2 text-right">平面偏离 d_s (Å)</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/60">
+                        {planarityRes.atom_deviations.map((a) => (
+                          <tr key={a.atom_index}>
+                            <td className="py-1 px-2 text-slate-200">{a.atom_index}({a.element})</td>
+                            <td className={`py-1 px-2 text-right ${a.deviation_angstrom >= 0 ? 'text-rose-300' : 'text-sky-300'}`}>
+                              {a.deviation_angstrom.toFixed(5)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="py-8 text-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-xl">
+                点击「计算 MPP / SDP」获取分子最小二乘拟合平面偏离指标与原子偏离明细
+              </div>
+            )}
+          </ResizablePanel>
+        }
+        right={
+          <ResizablePanel
+            storageKey="adv_esp_surface_panel"
+            defaultHeight={340}
+            minHeight={200}
+            header={
+              <div className="flex flex-wrap items-center justify-between gap-2 w-full">
+                <h3 className="text-sm font-bold text-slate-100">
+                  ESP 分子表面定量分析 (Menu 12)
+                </h3>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs text-slate-400">步长:</span>
+                  <input
+                    type="number"
+                    step={0.05}
+                    min={0.15}
+                    max={0.5}
+                    value={espSpacing}
+                    onChange={(e) => setEspSpacing(Number(e.target.value) || 0.25)}
+                    className="w-16 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-xs font-mono text-slate-200"
+                  />
+                  <ExportToolbar
+                    title={`${inspection?.file_name || 'mol'}_esp_surface_stats`}
+                    rows={espRes ? [espRes as Record<string, any>] : undefined}
+                  />
+                  <button
+                    disabled={busy || !inspection}
+                    onClick={runEspSurface}
+                    className="px-3.5 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-400/35 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    计算 ESP 表面描述符
+                  </button>
                 </div>
-              )}
-            </div>
-          ) : (
-            <div className="py-8 text-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-xl">
-              点击「计算 MPP / SDP」获取分子最小二乘拟合平面偏离指标与原子偏离明细
-            </div>
-          )}
-        </div>
-
-        <div className="xl:col-span-6 glass-panel rounded-2xl p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-bold text-slate-100">
-              ESP 分子表面定量分析 (Menu 12)
-            </h3>
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-slate-400">步长:</span>
-              <input
-                type="number"
-                step={0.05}
-                min={0.15}
-                max={0.5}
-                value={espSpacing}
-                onChange={(e) => setEspSpacing(Number(e.target.value) || 0.25)}
-                className="w-16 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-xs font-mono text-slate-200"
-              />
-              <ExportToolbar
-                title={`${inspection?.file_name || 'mol'}_esp_surface_stats`}
-                rows={espRes ? [espRes as Record<string, any>] : undefined}
-              />
-              <button
-                disabled={busy || !inspection}
-                onClick={runEspSurface}
-                className="px-3.5 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-400/35 text-xs font-semibold cursor-pointer disabled:opacity-50"
-              >
-                计算 ESP 表面描述符
-              </button>
-            </div>
-          </div>
-
-          {espRes ? (
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs font-mono">
-              <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
-                Vs,min: <b className="text-sky-300">{espRes.vs_min_kcal?.toFixed(2) ?? '—'} kcal/mol</b>
               </div>
-              <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
-                Vs,max: <b className="text-rose-300">{espRes.vs_max_kcal?.toFixed(2) ?? '—'} kcal/mol</b>
+            }
+            bodyClassName="p-4 space-y-3"
+          >
+            {espRes ? (
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs font-mono">
+                <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                  Vs,min: <b className="text-sky-300">{espRes.vs_min_kcal?.toFixed(2) ?? '—'} kcal/mol</b>
+                </div>
+                <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                  Vs,max: <b className="text-rose-300">{espRes.vs_max_kcal?.toFixed(2) ?? '—'} kcal/mol</b>
+                </div>
+                <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                  MPI: <b className="text-amber-300">{espRes.mpi_kcal?.toFixed(3) ?? '—'} kcal/mol</b>
+                </div>
+                <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                  总表面积: <b className="text-slate-200">{espRes.overall_area_angstrom2?.toFixed(2) ?? '—'} Å²</b>
+                </div>
+                <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                  σ²_tot: <b className="text-violet-300">{espRes.sigma2_tot_kcal2?.toFixed(2) ?? '—'}</b>
+                </div>
+                <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                  ν / Π: <b className="text-emerald-300">{espRes.balance_nu?.toFixed(4) ?? '—'} / {espRes.internal_charge_sep_pi_kcal?.toFixed(2) ?? '—'}</b>
+                </div>
+                <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                  极性面积比: <b className="text-cyan-300">{espRes.polar_area_pct?.toFixed(1) ?? '—'}%</b>
+                </div>
+                <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                  体积: <b className="text-slate-200">{espRes.volume_angstrom3?.toFixed(2) ?? '—'} Å³</b>
+                </div>
+                <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                  密度: <b className="text-slate-200">{espRes.density_g_cm3?.toFixed(3) ?? '—'} g/cm³</b>
+                </div>
               </div>
-              <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
-                MPI: <b className="text-amber-300">{espRes.mpi_kcal?.toFixed(3) ?? '—'} kcal/mol</b>
+            ) : (
+              <div className="py-8 text-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-xl">
+                点击「计算 ESP 表面描述符」提取 0.001 a.u. 电子密度面上的 Vs,min / Vs,max / MPI / σ² / ν / Π
               </div>
-              <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
-                总表面积: <b className="text-slate-200">{espRes.overall_area_angstrom2?.toFixed(2) ?? '—'} Å²</b>
-              </div>
-              <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
-                σ²_tot: <b className="text-violet-300">{espRes.sigma2_tot_kcal2?.toFixed(2) ?? '—'}</b>
-              </div>
-              <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
-                ν / Π: <b className="text-emerald-300">{espRes.balance_nu?.toFixed(4) ?? '—'} / {espRes.internal_charge_sep_pi_kcal?.toFixed(2) ?? '—'}</b>
-              </div>
-              <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
-                极性面积比: <b className="text-cyan-300">{espRes.polar_area_pct?.toFixed(1) ?? '—'}%</b>
-              </div>
-              <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
-                体积: <b className="text-slate-200">{espRes.volume_angstrom3?.toFixed(2) ?? '—'} Å³</b>
-              </div>
-              <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
-                密度: <b className="text-slate-200">{espRes.density_g_cm3?.toFixed(3) ?? '—'} g/cm³</b>
-              </div>
-            </div>
-          ) : (
-            <div className="py-8 text-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-xl">
-              点击「计算 ESP 表面描述符」提取 0.001 a.u. 电子密度面上的 Vs,min / Vs,max / MPI / σ² / ν / Π
-            </div>
-          )}
-        </div>
-      </div>
+            )}
+          </ResizablePanel>
+        }
+      />
 
       {/* 异步多分子批量处理队列引擎（最多 500 分子 · 并发控制 · 取消/断点续跑） */}
-      <div className="glass-panel rounded-2xl p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-bold text-slate-100">
-              异步多分子批量分析队列（支持 500 分子 · 并发控制 · 目录扫描 · 断点续跑）
-            </h3>
-            <p className="text-xs text-slate-400">
-              后台非阻塞队列执行（永不因大批量超时断连），单分子错误独立隔离并显示原因，支持一键三线表导出
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 text-xs">
+      <ResizablePanel
+        storageKey="adv_batch_queue_panel"
+        defaultHeight={420}
+        minHeight={240}
+        header={
+          <div className="flex flex-wrap items-center justify-between gap-2 w-full">
+            <div>
+              <h3 className="text-sm font-bold text-slate-100">
+                异步多分子批量分析队列（支持 500 分子 · 并发控制 · 目录扫描 · 断点续跑）
+              </h3>
+              <p className="text-xs text-slate-400">
+                后台非阻塞队列执行（永不因大批量超时断连），单分子错误独立隔离并显示原因，支持一键三线表导出
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-xs">
             <label className="flex items-center gap-1 text-slate-300 cursor-pointer">
               <input type="checkbox" checked={batchIncludeDipole} onChange={(e) => setBatchIncludeDipole(e.target.checked)} />
               <span>偶极矩</span>
@@ -1138,15 +1716,27 @@ echo "All molecules completed."
             <ExportToolbar title="wavecraft_batch_summary" rows={batchRows} />
           </div>
         </div>
+        }
+        bodyClassName="p-4 space-y-3 flex flex-col"
+      >
 
         {/* Folder scanner */}
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <input
             value={batchScanDir}
             onChange={(e) => setBatchScanDir(e.target.value)}
-            placeholder="输入包含波函数文件的文件夹路径，点击右侧「扫描目录」自动导入全部文件..."
+            placeholder="输入包含波函数文件的文件夹路径，或点击右侧「浏览目录」/「扫描目录」..."
             className="flex-1 min-w-[240px] bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs font-mono text-slate-200"
           />
+          <button
+            type="button"
+            disabled={browsingBatchDir}
+            onClick={handleBrowseBatchDir}
+            className="px-3 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-xs text-sky-200 cursor-pointer flex items-center gap-1.5 font-semibold disabled:opacity-50"
+          >
+            {browsingBatchDir ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FolderOpen className="w-3.5 h-3.5" />}
+            <span>浏览目录</span>
+          </button>
           <label className="flex items-center gap-1 text-xs text-slate-400 cursor-pointer">
             <input type="checkbox" checked={batchRecursive} onChange={(e) => setBatchRecursive(e.target.checked)} />
             <span>递归子目录</span>
@@ -1282,7 +1872,7 @@ echo "All molecules completed."
         />
 
         {batchRows.length > 0 && (
-          <div className="overflow-x-auto rounded-xl border border-slate-800 max-h-[340px] overflow-y-auto">
+          <div className="flex-1 min-h-[140px] overflow-auto rounded-xl border border-slate-800">
             <table className="w-full text-xs font-mono">
               <thead className="bg-slate-900 text-slate-400 sticky top-0">
                 <tr>
@@ -1341,7 +1931,7 @@ echo "All molecules completed."
             </table>
           </div>
         )}
-      </div>
+      </ResizablePanel>
     </div>
   );
 };

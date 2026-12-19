@@ -44,7 +44,7 @@ export const NAV_ITEMS: NavItem[] = [
   { id: 'linux-server', label: 'Linux 智算中心', sublabel: '远程超算 · SSH · 文件同步', icon: Server, badge: 'SSH' },
   { id: 'export-hub', label: '导出与归档', sublabel: '同目录导出 · OBJ · 报告', icon: DownloadCloud },
   { id: 'advanced', label: '高级量子工具', sublabel: 'AIM · 芳香性 · 格式导出', icon: GitMerge },
-  { id: 'menu-explorer', label: '全功能菜单', sublabel: 'Multiwfn 指令控制台', icon: Terminal },
+  { id: 'menu-explorer', label: '全功能菜单', sublabel: 'Multiwfn 交互终端 · 120+ 指令', icon: Terminal, badge: 'CLI' },
 ];
 
 interface SidebarProps {
@@ -140,41 +140,54 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           const isActive = active === item.id;
+          const isMenuHighlight = item.id === 'menu-explorer';
           return (
             <button
               key={item.id}
               onClick={() => onSelect(item.id)}
               className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition cursor-pointer group ${
                 isActive
-                  ? 'bg-gradient-to-r from-sky-500/20 to-cyan-500/10 border border-sky-400/35 text-slate-100 shadow-[0_0_20px_rgba(14,165,233,0.12)]'
-                  : 'border border-transparent text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'
+                  ? isMenuHighlight
+                    ? 'bg-gradient-to-r from-emerald-500/25 via-cyan-500/20 to-sky-500/15 border border-emerald-400/60 text-emerald-50 shadow-[0_0_24px_rgba(16,185,129,0.22)]'
+                    : 'bg-gradient-to-r from-sky-500/20 to-cyan-500/10 border border-sky-400/35 text-slate-100 shadow-[0_0_20px_rgba(14,165,233,0.12)]'
+                  : isMenuHighlight
+                    ? 'mt-1.5 bg-gradient-to-r from-emerald-950/60 to-cyan-950/45 border border-emerald-500/40 text-emerald-100 hover:border-emerald-400/70 hover:from-emerald-500/20 hover:to-cyan-500/15 shadow-[0_0_16px_rgba(16,185,129,0.12)]'
+                    : 'border border-transparent text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'
               }`}
             >
               <div
                 className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition ${
                   isActive
-                    ? 'bg-sky-500/20 text-sky-300'
-                    : 'bg-slate-900/90 text-slate-500 group-hover:text-sky-400'
+                    ? isMenuHighlight
+                      ? 'bg-emerald-500/30 text-emerald-200'
+                      : 'bg-sky-500/20 text-sky-300'
+                    : isMenuHighlight
+                      ? 'bg-emerald-500/20 text-emerald-300 group-hover:bg-emerald-500/30'
+                      : 'bg-slate-900/90 text-slate-500 group-hover:text-sky-400'
                 }`}
               >
                 <Icon className="w-4 h-4" />
               </div>
               <div className="min-w-0 flex-1">
                 <div className="flex items-center justify-between gap-1">
-                  <span className="text-xs font-semibold truncate">{item.label}</span>
+                  <span className={`text-xs font-semibold truncate ${isMenuHighlight ? 'text-emerald-100 font-bold' : ''}`}>
+                    {item.label}
+                  </span>
                   {item.badge && (
                     <span
                       className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono ${
-                        isActive
-                          ? 'bg-sky-400/20 text-sky-200'
-                          : 'bg-slate-800 text-slate-400'
+                        isMenuHighlight
+                          ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/40 font-bold'
+                          : isActive
+                            ? 'bg-sky-400/20 text-sky-200'
+                            : 'bg-slate-800 text-slate-400'
                       }`}
                     >
                       {item.badge}
                     </span>
                   )}
                 </div>
-                <div className="text-[10.5px] text-slate-500 truncate mt-0.5">
+                <div className={`text-[10.5px] truncate mt-0.5 ${isMenuHighlight ? 'text-emerald-200/80' : 'text-slate-500'}`}>
                   {item.sublabel}
                 </div>
               </div>

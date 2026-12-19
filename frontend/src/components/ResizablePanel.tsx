@@ -23,8 +23,8 @@ export const ResizablePanel: React.FC<ResizablePanelProps> = ({
   header,
   storageKey,
   defaultHeight = 360,
-  minHeight = 160,
-  maxHeight = 1100,
+  minHeight = 140,
+  maxHeight = 4000,
   className = '',
   bodyClassName = '',
   allowMaximize = true,
@@ -112,7 +112,18 @@ export const ResizablePanel: React.FC<ResizablePanelProps> = ({
       {!isMaximized && (
         <div
           onMouseDown={onDragStart}
-          title="上下拖拽自由调节面板高度"
+          onDoubleClick={() => {
+            const resetH = Math.max(minHeight, Math.min(defaultHeight, maxHeight));
+            setHeight(resetH);
+            if (storageKey) {
+              try {
+                localStorage.setItem(`wavecraft_panel_h_${storageKey}`, String(resetH));
+              } catch {
+                // ignore
+              }
+            }
+          }}
+          title="上下拖拽自由调节面板高度（双击恢复默认高度）"
           className={`shrink-0 h-3.5 w-full bg-slate-950/90 hover:bg-sky-500/20 border-t border-slate-800/80 cursor-ns-resize flex items-center justify-center transition-colors group select-none ${
             isDragging ? 'bg-sky-500/30 border-sky-400/50' : ''
           }`}
@@ -120,7 +131,7 @@ export const ResizablePanel: React.FC<ResizablePanelProps> = ({
           <div className="flex items-center gap-1.5 text-slate-500 group-hover:text-sky-300 transition-colors">
             <GripHorizontal className="w-3.5 h-3.5" />
             <span className="text-[10px] font-mono opacity-0 group-hover:opacity-100 transition-opacity">
-              {height}px (上下拖拽调节高度)
+              {height}px (上下拖拽调高 · 双击还原)
             </span>
           </div>
         </div>

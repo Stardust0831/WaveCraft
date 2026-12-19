@@ -21,6 +21,7 @@ export interface SpectrumPlotSettings {
   yTicks: number;
   yPrecision: number; // -1 = auto
   yLabel: string; // '' = default label
+  reverseY: boolean; // true = top-to-bottom (e.g. IR transmittance %)
   // Right Y axis (UV-Vis oscillator strength f)
   showRightAxis: boolean;
   rightAuto: boolean;
@@ -67,6 +68,7 @@ export const DEFAULT_SPECTRUM_PLOT_SETTINGS: SpectrumPlotSettings = {
   yTicks: 5,
   yPrecision: -1,
   yLabel: '',
+  reverseY: false,
   showRightAxis: true,
   rightAuto: true,
   rightMin: null,
@@ -76,10 +78,10 @@ export const DEFAULT_SPECTRUM_PLOT_SETTINGS: SpectrumPlotSettings = {
   rightLabel: '',
   showCurve: true,
   showFill: true,
-  showSticks: true,
+  showSticks: false,
   showAnnotations: true,
-  showLegend: true,
-  showGrid: true,
+  showLegend: false,
+  showGrid: false,
   curveColor: '',
   curveWidth: 2.3,
   curveOpacity: 1,

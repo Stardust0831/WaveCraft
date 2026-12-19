@@ -25,7 +25,7 @@ export const FloatingPlotCard: React.FC<FloatingPlotCardProps> = ({
   subtitle,
   storageKey,
   initialPosition,
-  widthClass = 'w-[min(780px,92vw)]',
+  widthClass = 'w-[min(880px,94vw)]',
   onReset,
   children,
 }) => {

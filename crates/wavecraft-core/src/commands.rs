@@ -710,6 +710,42 @@ impl CommandGenerator {
     pub fn multipole_commands() -> Vec<String> {
         vec!["300".into(), "5".into(), "0".into(), "q".into()]
     }
+
+    /// Generate Multiwfn Menu 15 commands to compute exact fuzzy-atomic-space
+    /// dipole/multipole moments for a user-defined atom fragment.
+    ///
+    /// `partition`: `"becke"` (default, Multiwfn sub-option 1) or `"hirshfeld"` (sub-option 2).
+    /// `ref_point_bohr`: optional gauge origin `(x, y, z)` in Bohr (set via Menu 15 -> -10).
+    pub fn fragment_multipole_commands(
+        atom_expr: &str,
+        partition: &str,
+        ref_point_bohr: Option<[f64; 3]>,
+    ) -> Vec<String> {
+        let mut cmds = vec!["15".into()];
+        let part_code = match partition.trim().to_ascii_lowercase().as_str() {
+            // Option 3 uses built-in radial atomic densities (preferred over 2, which requires atomic .wfn files)
+            "hirshfeld" => Some("3"),
+            "hirshfeld-i" | "hirshfeldi" => Some("4"),
+            "mbis" => Some("5"),
+            _ => None, // Becke is Multiwfn Menu 15 default
+        };
+        if let Some(code) = part_code {
+            cmds.push("-1".into());
+            cmds.push(code.into());
+        }
+        if let Some([rx, ry, rz]) = ref_point_bohr {
+            cmds.push("-10".into());
+            cmds.push(format!("{rx:.6},{ry:.6},{rz:.6}"));
+            cmds.push("1".into()); // Unit: 1 = Bohr
+        }
+        cmds.push("-5".into());
+        cmds.push(atom_expr.trim().to_string());
+        cmds.push("2".into());
+        cmds.push("1".into());
+        cmds.push("0".into());
+        cmds.push("q".into());
+        cmds
+    }
 }
 
 #[cfg(test)]

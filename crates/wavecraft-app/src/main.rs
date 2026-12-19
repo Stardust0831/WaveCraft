@@ -29,8 +29,8 @@ use wavecraft_core::menu_catalog::build_full_menu_catalog;
 use wavecraft_core::parser::{
     build_dos_curve, build_spectrum_curve, enrich_homo_lumo, parse_aromaticity, parse_bond_orders,
     parse_cdft_fukui, parse_charges, parse_chg_file, parse_critical_points, parse_esp_surface,
-    parse_fuzzy_lidi, parse_line_txt, parse_mpp_planarity, parse_multipole, parse_nci_points,
-    parse_nci_points_packed, parse_nci_points_raw_xy,
+    parse_fuzzy_fragment_multipole, parse_fuzzy_lidi, parse_line_txt, parse_mpp_planarity,
+    parse_multipole, parse_nci_points, parse_nci_points_packed, parse_nci_points_raw_xy,
     parse_orbital_composition, parse_orbitals, parse_spectrum_peaks, parse_thermochemistry,
     quick_inspect_file, WavefunctionSummary,
 };
@@ -961,6 +961,173 @@ async fn dialog_open_file_handler() -> Result<impl IntoResponse, (StatusCode, Js
     })
     .await
     .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("调用文件对话框失败: {e}")))?
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn open_native_folder_dialog_win32() -> Option<String> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+
+    #[repr(C)]
+    #[allow(non_snake_case)]
+    struct BrowseInfoW {
+        hwndOwner: isize,
+        pidlRoot: *const core::ffi::c_void,
+        pszDisplayName: *mut u16,
+        lpszTitle: *const u16,
+        ulFlags: u32,
+        lpfn: *const core::ffi::c_void,
+        lParam: isize,
+        iImage: i32,
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetForegroundWindow() -> isize;
+    }
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn CoInitializeEx(pv_reserved: *mut core::ffi::c_void, dw_co_init: u32) -> i32;
+        fn CoTaskMemFree(pv: *mut core::ffi::c_void);
+    }
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn SHBrowseForFolderW(lpbi: *mut BrowseInfoW) -> *mut core::ffi::c_void;
+        fn SHGetPathFromIDListW(pidl: *const core::ffi::c_void, psz_path: *mut u16) -> i32;
+    }
+
+    const COINIT_APARTMENTTHREADED: u32 = 0x2;
+    const BIF_RETURNONLYFSDIRS: u32 = 0x0001;
+    const BIF_EDITBOX: u32 = 0x0010;
+    const BIF_NEWDIALOGSTYLE: u32 = 0x0040;
+
+    unsafe {
+        let _ = CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED);
+    }
+
+    let mut display_buf = vec![0u16; 512];
+    let title_w: Vec<u16> = "WaveCraft - 选择目标文件夹\0".encode_utf16().collect();
+    let hwnd = unsafe { GetForegroundWindow() };
+
+    let mut bi = BrowseInfoW {
+        hwndOwner: hwnd,
+        pidlRoot: std::ptr::null(),
+        pszDisplayName: display_buf.as_mut_ptr(),
+        lpszTitle: title_w.as_ptr(),
+        ulFlags: BIF_RETURNONLYFSDIRS | BIF_EDITBOX | BIF_NEWDIALOGSTYLE,
+        lpfn: std::ptr::null(),
+        lParam: 0,
+        iImage: 0,
+    };
+
+    let pidl = unsafe { SHBrowseForFolderW(&mut bi) };
+    if pidl.is_null() {
+        return None;
+    }
+
+    let mut path_buf = vec![0u16; 1024];
+    let ok = unsafe { SHGetPathFromIDListW(pidl, path_buf.as_mut_ptr()) };
+    unsafe { CoTaskMemFree(pidl) };
+    if ok != 0 {
+        let len = path_buf.iter().position(|&c| c == 0).unwrap_or(path_buf.len());
+        let path = OsString::from_wide(&path_buf[..len])
+            .to_string_lossy()
+            .into_owned();
+        if !path.is_empty() {
+            return Some(path);
+        }
+    }
+    None
+}
+
+async fn dialog_open_folder_handler() -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
+    if DIALOG_OPEN_LOCK
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err(err_resp(
+            StatusCode::CONFLICT,
+            "已有系统选择窗口打开中，请先完成选择或关闭窗口",
+        ));
+    }
+    struct DialogLockGuard;
+    impl Drop for DialogLockGuard {
+        fn drop(&mut self) {
+            DIALOG_OPEN_LOCK.store(false, Ordering::SeqCst);
+        }
+    }
+
+    tokio::task::spawn_blocking(move || {
+        let _guard = DialogLockGuard;
+        #[cfg(windows)]
+        {
+            if let Some(selected) = open_native_folder_dialog_win32() {
+                let clean = strip_matching_outer_quotes(&selected);
+                let clean = clean.strip_prefix(r"\\?\").unwrap_or(clean);
+                if !clean.is_empty() && Path::new(clean).is_dir() {
+                    return Ok(Json(serde_json::json!({
+                        "dir_path": clean,
+                        "cancelled": false,
+                    })));
+                }
+            }
+            Ok(Json(serde_json::json!({
+                "dir_path": null,
+                "cancelled": true,
+            })))
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let script = r#"POSIX path of (choose folder with prompt "WaveCraft - Select folder")"#;
+            if let Ok(out) = std::process::Command::new("osascript")
+                .args(["-e", script])
+                .output()
+            {
+                let clean = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !clean.is_empty() && Path::new(&clean).is_dir() {
+                    return Ok(Json(serde_json::json!({
+                        "dir_path": clean,
+                        "cancelled": false,
+                    })));
+                }
+            }
+            Ok(Json(serde_json::json!({
+                "dir_path": null,
+                "cancelled": true,
+            })))
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let output = std::process::Command::new("zenity")
+                .args([
+                    "--file-selection",
+                    "--directory",
+                    "--title=WaveCraft - Select folder",
+                ])
+                .output()
+                .or_else(|_| {
+                    std::process::Command::new("kdialog")
+                        .args(["--getexistingdirectory", "."])
+                        .output()
+                });
+            if let Ok(out) = output {
+                let clean = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !clean.is_empty() && Path::new(&clean).is_dir() {
+                    return Ok(Json(serde_json::json!({
+                        "dir_path": clean,
+                        "cancelled": false,
+                    })));
+                }
+            }
+            Ok(Json(serde_json::json!({
+                "dir_path": null,
+                "cancelled": true,
+            })))
+        }
+    })
+    .await
+    .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("调用文件夹对话框失败: {e}")))?
 }
 
 async fn inspect_handler(
@@ -2233,10 +2400,65 @@ async fn cdft_handler(
     })))
 }
 
+#[derive(Deserialize)]
+struct FragmentMultipoleReq {
+    file_path: String,
+    fragments: Vec<String>,
+    partition: Option<String>,
+    origin_mode: Option<String>,
+    timeout_secs: Option<u64>,
+}
+
+fn parse_atom_indices_expr(expr: &str, max_atoms: usize) -> Result<Vec<usize>, String> {
+    let mut indices = Vec::new();
+    for raw in expr.split([',', '，', ' ']) {
+        let tok = raw.trim();
+        if tok.is_empty() {
+            continue;
+        }
+        if let Some((a_s, b_s)) = tok.split_once('-') {
+            let a: usize = a_s
+                .trim()
+                .parse()
+                .map_err(|_| format!("片段原子范围格式无效: {tok}"))?;
+            let b: usize = b_s
+                .trim()
+                .parse()
+                .map_err(|_| format!("片段原子范围格式无效: {tok}"))?;
+            if a == 0 || b == 0 || a > b {
+                return Err(format!("片段原子范围非法 (需 1 ≤ 起始 ≤ 结束): {tok}"));
+            }
+            if b > max_atoms {
+                return Err(format!("片段原子序号 {b} 超出分子总原子数 {max_atoms}"));
+            }
+            for i in a..=b {
+                if !indices.contains(&i) {
+                    indices.push(i);
+                }
+            }
+        } else {
+            let i: usize = tok
+                .parse()
+                .map_err(|_| format!("片段原子序号无效: {tok}"))?;
+            if i == 0 || i > max_atoms {
+                return Err(format!("片段原子序号 {i} 超出有效范围 1..={max_atoms}"));
+            }
+            if !indices.contains(&i) {
+                indices.push(i);
+            }
+        }
+    }
+    if indices.is_empty() {
+        return Err("片段原子列表不能为空（示例: 1-12 或 1,3,5-8）".to_string());
+    }
+    Ok(indices)
+}
+
 async fn multipole_handler(
     State(state): State<AppState>,
     Json(req): Json<SimpleFileReq>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
+    require_wavefunction_file(&req.file_path, "电偶极/多极矩分析")?;
     let cmds = CommandGenerator::multipole_commands();
     let timeout_secs = resolve_multiwfn_timeout(&state, req.timeout_secs).await;
     let res = state
@@ -2275,6 +2497,210 @@ async fn multipole_handler(
         "multipole": multipole,
         "duration_ms": res.duration_ms,
         "stdout": res.stdout,
+    })))
+}
+
+async fn fragment_multipole_handler(
+    State(state): State<AppState>,
+    Json(req): Json<FragmentMultipoleReq>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
+    require_wavefunction_file(&req.file_path, "片段偶极矩分析")?;
+    let fragments: Vec<String> = req
+        .fragments
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if fragments.is_empty() {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "请至少提供一个片段原子范围（如 1-12; 13-25）",
+        ));
+    }
+    if fragments.len() > 8 {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "单次最多支持同时计算 8 个片段的偶极矩",
+        ));
+    }
+
+    let inspect = state
+        .engine
+        .inspect_molecule(&req.file_path)
+        .await
+        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
+    let max_atoms = inspect.atoms.len();
+    let partition = req.partition.as_deref().unwrap_or("becke").to_string();
+    let origin_mode = req.origin_mode.as_deref().unwrap_or("centroid").to_string();
+    let timeout_secs = resolve_multiwfn_timeout(&state, req.timeout_secs).await;
+    const ANG_TO_BOHR: f64 = 1.889_726_124_625_77;
+
+    let mut validated: Vec<(String, Vec<usize>, [f64; 3])> = Vec::new();
+    for expr in &fragments {
+        let idxs = parse_atom_indices_expr(expr, max_atoms)
+            .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
+        let mut cx = 0.0f64;
+        let mut cy = 0.0f64;
+        let mut cz = 0.0f64;
+        let mut count = 0usize;
+        for &ai in &idxs {
+            if let Some(a) = inspect.atoms.iter().find(|a| a.index == ai) {
+                cx += a.x;
+                cy += a.y;
+                cz += a.z;
+                count += 1;
+            }
+        }
+        let centroid = if count > 0 {
+            [cx / count as f64, cy / count as f64, cz / count as f64]
+        } else {
+            [0.0, 0.0, 0.0]
+        };
+        validated.push((expr.clone(), idxs, centroid));
+    }
+
+    let mut frag_results = Vec::new();
+    let mut combined_stdout = String::new();
+    let mut total_dur = 0u128;
+    let mut last_task_id = String::new();
+    let mut last_run_dir = String::new();
+
+    for (fi, (expr, idxs, centroid_ang)) in validated.iter().enumerate() {
+        let ref_bohr = if origin_mode == "centroid" {
+            Some([
+                centroid_ang[0] * ANG_TO_BOHR,
+                centroid_ang[1] * ANG_TO_BOHR,
+                centroid_ang[2] * ANG_TO_BOHR,
+            ])
+        } else {
+            None
+        };
+        let origin_ang = if origin_mode == "centroid" {
+            *centroid_ang
+        } else {
+            [0.0, 0.0, 0.0]
+        };
+        let cmds = CommandGenerator::fragment_multipole_commands(expr, &partition, ref_bohr);
+        let label = format!("片段 {}", fi + 1);
+        let res = state
+            .engine
+            .run_multiwfn(
+                &req.file_path,
+                &cmds,
+                &format!("片段偶极矩 ({label}: {expr})"),
+                timeout_secs,
+            )
+            .await
+            .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        total_dur += res.duration_ms;
+        last_task_id = res.task_id.clone();
+        last_run_dir = res.run_dir.clone();
+        combined_stdout.push_str(&format!("\n=== {label} ({expr}) ===\n"));
+        combined_stdout.push_str(&res.stdout);
+
+        let parsed = parse_fuzzy_fragment_multipole(&res.stdout);
+        frag_results.push(serde_json::json!({
+            "label": label,
+            "atom_expr": expr,
+            "atom_count": idxs.len(),
+            "partition": partition,
+            "origin_mode": origin_mode,
+            "origin_angstrom": origin_ang,
+            "num_electrons": parsed.num_electrons,
+            "net_charge": parsed.net_charge,
+            "dipole_debye": parsed.dipole_debye,
+            "dipole_xyz_debye": parsed.dipole_xyz_debye,
+            "dipole_xyz_au": parsed.dipole_xyz_au,
+            "spatial_extent_r2": parsed.spatial_extent_r2,
+        }));
+    }
+
+    // Compute pairwise dipole angles (degrees) between fragments
+    let mut pairwise_angles = Vec::new();
+    for i in 0..frag_results.len() {
+        for j in (i + 1)..frag_results.len() {
+            let vi = frag_results[i]["dipole_xyz_debye"]
+                .as_array()
+                .filter(|a| a.len() == 3)
+                .map(|a| {
+                    [
+                        a[0].as_f64().unwrap_or(0.0),
+                        a[1].as_f64().unwrap_or(0.0),
+                        a[2].as_f64().unwrap_or(0.0),
+                    ]
+                });
+            let vj = frag_results[j]["dipole_xyz_debye"]
+                .as_array()
+                .filter(|a| a.len() == 3)
+                .map(|a| {
+                    [
+                        a[0].as_f64().unwrap_or(0.0),
+                        a[1].as_f64().unwrap_or(0.0),
+                        a[2].as_f64().unwrap_or(0.0),
+                    ]
+                });
+            if let (Some(a), Some(b)) = (vi, vj) {
+                let na = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+                let nb = (b[0] * b[0] + b[1] * b[1] + b[2] * b[2]).sqrt();
+                if na > 1e-6 && nb > 1e-6 {
+                    let cos_t = ((a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (na * nb))
+                        .clamp(-1.0, 1.0);
+                    pairwise_angles.push(serde_json::json!({
+                        "pair": format!("片段 {} - 片段 {}", i + 1, j + 1),
+                        "angle_deg": cos_t.acos().to_degrees(),
+                    }));
+                }
+            }
+        }
+    }
+
+    let mut csv = String::from(
+        "label,atom_expr,atom_count,partition,origin_mode,net_charge,dipole_total_debye,mu_x_debye,mu_y_debye,mu_z_debye,r2_au\n",
+    );
+    for fr in &frag_results {
+        let xyz = fr["dipole_xyz_debye"].as_array();
+        csv.push_str(&format!(
+            "{},{},{},{},{},{},{},{},{},{},{}\n",
+            fr["label"].as_str().unwrap_or(""),
+            fr["atom_expr"].as_str().unwrap_or("").replace(',', ";"),
+            fr["atom_count"].as_u64().unwrap_or(0),
+            partition,
+            origin_mode,
+            fr["net_charge"].as_f64().map(|v| format!("{v:.6}")).unwrap_or_default(),
+            fr["dipole_debye"].as_f64().map(|v| format!("{v:.6}")).unwrap_or_default(),
+            xyz.and_then(|a| a.first()).and_then(|v| v.as_f64()).map(|v| format!("{v:.6}")).unwrap_or_default(),
+            xyz.and_then(|a| a.get(1)).and_then(|v| v.as_f64()).map(|v| format!("{v:.6}")).unwrap_or_default(),
+            xyz.and_then(|a| a.get(2)).and_then(|v| v.as_f64()).map(|v| format!("{v:.6}")).unwrap_or_default(),
+            fr["spatial_extent_r2"].as_f64().map(|v| format!("{v:.4}")).unwrap_or_default(),
+        ));
+    }
+    let json_payload = serde_json::json!({
+        "partition": partition,
+        "origin_mode": origin_mode,
+        "fragments": frag_results,
+        "pairwise_angles": pairwise_angles,
+    });
+    if !last_task_id.is_empty() {
+        persist_task_structured_artifacts(
+            &state.engine,
+            &last_task_id,
+            &last_run_dir,
+            &req.file_path,
+            "fragment_dipole",
+            Some(&csv),
+            Some(&json_payload),
+        )
+        .await;
+    }
+
+    Ok(Json(serde_json::json!({
+        "task_id": last_task_id,
+        "partition": partition,
+        "origin_mode": origin_mode,
+        "fragments": frag_results,
+        "pairwise_angles": pairwise_angles,
+        "duration_ms": total_dur,
+        "stdout": combined_stdout,
     })))
 }
 
@@ -3610,6 +4036,114 @@ async fn archive_rollback_handler(
         "restored_count": restored_count,
         "removed_count": removed_count,
         "message": message,
+    })))
+}
+
+#[derive(Deserialize)]
+struct ArchiveScanReq {
+    dir_path: String,
+}
+
+fn scan_existing_analysis_files(dir: &Path) -> Vec<serde_json::Value> {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut items = Vec::new();
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string();
+        let lower = name.to_ascii_lowercase();
+        let kind = if lower.contains("mpp_planarity") && lower.ends_with(".json") {
+            "planarity_json"
+        } else if lower.contains("fragment_dipole") && lower.ends_with(".json") {
+            "fragment_dipole_json"
+        } else if lower.contains("multipole") && lower.ends_with(".json") {
+            "multipole_json"
+        } else if lower.contains("esp_surface") && lower.ends_with(".json") {
+            "esp_surface_json"
+        } else if lower.contains("aim") && lower.ends_with(".json") {
+            "aim_json"
+        } else if lower.ends_with(".cub") || lower.ends_with(".cube") {
+            "cube"
+        } else if lower.ends_with("_report.md") || lower.ends_with(".report.md") {
+            "report_md"
+        } else if lower.ends_with(".csv")
+            && (lower.contains("mpp")
+                || lower.contains("multipole")
+                || lower.contains("dipole")
+                || lower.contains("charge")
+                || lower.contains("bond")
+                || lower.contains("esp")
+                || lower.contains("aim")
+                || lower.contains("igmh")
+                || lower.contains("nci"))
+        {
+            "table_csv"
+        } else if lower.ends_with(".xyz") || lower.ends_with(".pqr") {
+            "structure"
+        } else {
+            continue;
+        };
+
+        let meta = match entry.metadata() {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        let size_bytes = meta.len();
+        let modified_at = meta
+            .modified()
+            .ok()
+            .map(|t| chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339());
+        let reusable_json = if kind.ends_with("_json") && size_bytes <= 2 * 1024 * 1024 {
+            fs::read_to_string(&path)
+                .ok()
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        } else {
+            None
+        };
+        items.push(serde_json::json!({
+            "name": name,
+            "path": path.to_string_lossy(),
+            "kind": kind,
+            "size_bytes": size_bytes,
+            "modified_at": modified_at,
+            "reusable_json": reusable_json,
+        }));
+    }
+    items.sort_by(|a, b| {
+        b["modified_at"]
+            .as_str()
+            .unwrap_or("")
+            .cmp(a["modified_at"].as_str().unwrap_or(""))
+    });
+    items.truncate(200);
+    items
+}
+
+async fn archive_scan_existing_handler(
+    Json(req): Json<ArchiveScanReq>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
+    let clean = strip_matching_outer_quotes(&req.dir_path);
+    let clean = clean.strip_prefix(r"\\?\").unwrap_or(clean);
+    let dir = Path::new(clean);
+    if !dir.exists() || !dir.is_dir() {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            format!("目录不存在或无法访问: {clean}"),
+        ));
+    }
+    let items = scan_existing_analysis_files(dir);
+    Ok(Json(serde_json::json!({
+        "dir_path": clean,
+        "count": items.len(),
+        "items": items,
     })))
 }
 
@@ -6006,6 +6540,7 @@ async fn main() {
             post(upload_handler).layer(DefaultBodyLimit::max(1024 * 1024 * 1024)),
         )
         .route("/dialog/open-file", post(dialog_open_file_handler))
+        .route("/dialog/folder", post(dialog_open_folder_handler))
         .route("/inspect", post(inspect_handler))
         .route("/charges", post(charges_handler))
         .route("/charges/compare", post(charges_compare_handler))
@@ -6029,6 +6564,7 @@ async fn main() {
         .route("/fuzzy", post(fuzzy_handler))
         .route("/cdft", post(cdft_handler))
         .route("/multipole", post(multipole_handler))
+        .route("/multipole/fragments", post(fragment_multipole_handler))
         .route("/planarity", post(planarity_handler))
         .route("/esp-surface", post(esp_surface_handler))
         .route("/workflow/osc-batch", post(batch_workflow_handler))
@@ -6040,6 +6576,7 @@ async fn main() {
         .route("/export", post(export_handler))
         .route("/export-save", post(export_save_handler))
         .route("/archive/history", get(archive_history_handler))
+        .route("/archive/scan-existing", post(archive_scan_existing_handler))
         .route("/archive/rollback/{snapshot_id}", post(archive_rollback_handler))
         .route("/sobko/search", post(sobko_search_handler))
         .route("/manual/info", get(manual_info_handler))
@@ -6378,6 +6915,61 @@ mod tests {
                 "{name} must be accepted"
             );
         }
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_parse_atom_indices_and_fragment_dipole_parser() {
+        assert_eq!(parse_atom_indices_expr("1-3, 5, 7-8", 10).unwrap(), vec![1, 2, 3, 5, 7, 8]);
+        assert!(parse_atom_indices_expr("0-2", 10).is_err());
+        assert!(parse_atom_indices_expr("1-15", 10).is_err());
+        assert!(parse_atom_indices_expr("5-2", 10).is_err());
+        assert!(parse_atom_indices_expr("", 10).is_err());
+
+        let sample_frag = r#"
+              *****  Molecular dipole and multipole moments  *****
+ Total number of electrons:     50.033972   Net charge:   -0.033972
+ Molecular dipole moment (a.u.):       0.076119     -2.155341      0.356749
+ Molecular dipole moment (Debye):      0.193474     -5.478329      0.906766
+ Magnitude of molecular dipole moment (a.u.&Debye):      2.185991      5.556235
+ Molecular electronic spatial extent <r^2>:     1826.310529
+"#;
+        let parsed = parse_fuzzy_fragment_multipole(sample_frag);
+        assert!((parsed.net_charge.unwrap() + 0.033972).abs() < 1e-6);
+        assert!((parsed.dipole_debye.unwrap() - 5.556235).abs() < 1e-5);
+        assert!((parsed.dipole_xyz_debye.unwrap()[1] + 5.478329).abs() < 1e-5);
+        assert!((parsed.spatial_extent_r2.unwrap() - 1826.310529).abs() < 1e-4);
+
+        let sample_plane = " Plane equation: A=   0.00019  B=   0.00184  C=   1.00000  D=   0.00136\n Molecular planarity parameter (MPP) is    0.217020 Angstrom\n";
+        let pl = parse_mpp_planarity(sample_plane);
+        let eq = pl.plane_equation.expect("plane equation must be parsed");
+        assert!((eq[2] - 1.0).abs() < 1e-5);
+        assert!((eq[3] - 0.00136).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_scan_existing_analysis_files_reuses_json() {
+        let tmp = std::env::temp_dir().join(format!("wc_scan_reuse_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        fs::write(
+            tmp.join("mol_mpp_planarity.json"),
+            r#"{"heavy_only":true,"planarity":{"mpp_angstrom":0.217,"sdp_angstrom":0.79,"atom_deviations":[]}}"#,
+        )
+        .unwrap();
+        fs::write(tmp.join("mol_report.md"), "# Report").unwrap();
+        fs::write(tmp.join("unrelated.txt"), "skip me").unwrap();
+
+        let found = scan_existing_analysis_files(&tmp);
+        assert_eq!(found.len(), 2);
+        let plan_item = found
+            .iter()
+            .find(|v| v["kind"] == "planarity_json")
+            .expect("should find planarity json");
+        assert_eq!(
+            plan_item["reusable_json"]["planarity"]["mpp_angstrom"].as_f64(),
+            Some(0.217)
+        );
         let _ = fs::remove_dir_all(&tmp);
     }
 }
