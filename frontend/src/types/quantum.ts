@@ -52,6 +52,9 @@ export interface HealthInfo {
   engine: string;
   multiwfn_found: boolean;
   multiwfn_path: string | null;
+  multiwfn_version?: string | null;
+  multiwfn_release_date?: string | null;
+  multiwfn_banner?: string | null;
   examples_dir: string | null;
   threads: number;
 }
@@ -133,6 +136,24 @@ export interface OrbitalInfo {
   label?: string | null;
 }
 
+export interface FormatCapabilities {
+  source_extension: string;
+  format_family: string;
+  converted_from?: string | null;
+  has_geometry: boolean;
+  has_energy: boolean;
+  has_wavefunction: boolean;
+  has_orbital_energies: boolean;
+  has_homo_lumo: boolean;
+  has_vibrational_frequencies: boolean;
+  has_excited_states: boolean;
+  has_thermochemistry: boolean;
+  wavefunction_note: string;
+  supported_analyses: string[];
+  limitations: string[];
+  remediation: string[];
+}
+
 export interface MoleculeInspection {
   file_path: string;
   file_name: string;
@@ -143,6 +164,36 @@ export interface MoleculeInspection {
   summary: WavefunctionSummary;
   orbitals: OrbitalInfo[];
   raw_output: string;
+  capabilities?: FormatCapabilities;
+}
+
+export interface MultiwfnAutodetectResult {
+  found: boolean;
+  multiwfn_path: string | null;
+  previous_path: string | null;
+  changed: boolean;
+  applied: boolean;
+  source: string;
+  searched_roots: string[];
+  env_vars_checked: string[];
+  env_vars_set: string[];
+  message: string;
+  hints: string[];
+}
+
+export interface CliBridgeTestResult {
+  ok: boolean;
+  provider: string;
+  bin_path: string | null;
+  command_preview: string;
+  exit_code: number | null;
+  timed_out: boolean;
+  duration_ms: number;
+  output: string;
+  error: string;
+  diagnosis: string;
+  stderr_tail: string;
+  stdout_tail: string;
 }
 
 export interface ChargeEntry {

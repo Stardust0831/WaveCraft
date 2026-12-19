@@ -593,6 +593,111 @@ async fn update_config_handler(
         .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))
 }
 
+#[derive(Deserialize, Default)]
+struct MultiwfnAutodetectReq {
+    apply: Option<bool>,
+    dir: Option<String>,
+}
+
+async fn multiwfn_autodetect_handler(
+    State(state): State<AppState>,
+    body: Option<Json<MultiwfnAutodetectReq>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
+    let req = body.map(|Json(r)| r).unwrap_or_default();
+    let apply = req.apply.unwrap_or(true);
+    let previous_path = state.engine.get_config().await.multiwfn_path;
+    let custom_dir = req
+        .dir
+        .as_deref()
+        .map(strip_matching_outer_quotes)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let detection = if let Some(dir) = custom_dir {
+        let p = Path::new(dir);
+        if !p.is_dir() {
+            return Err(err_resp(
+                StatusCode::BAD_REQUEST,
+                format!("指定目录不存在或不是文件夹: {dir}"),
+            ));
+        }
+        match WaveCraftConfig::detect_multiwfn_in_dir(p) {
+            Some(found) => {
+                let resolved = fs::canonicalize(&found).unwrap_or(found);
+                let s = resolved.to_string_lossy().to_string();
+                let clean = s.strip_prefix(r"\\?\").unwrap_or(&s).to_string();
+                wavecraft_core::MultiwfnDetection {
+                    found: true,
+                    path: Some(clean),
+                    source: "手动指定目录".to_string(),
+                    searched_roots: vec![p.to_string_lossy().to_string()],
+                    env_vars_checked: Vec::new(),
+                    env_vars_set: Vec::new(),
+                }
+            }
+            None => wavecraft_core::MultiwfnDetection {
+                found: false,
+                path: None,
+                source: String::new(),
+                searched_roots: vec![p.to_string_lossy().to_string()],
+                env_vars_checked: Vec::new(),
+                env_vars_set: Vec::new(),
+            },
+        }
+    } else {
+        WaveCraftConfig::detect_multiwfn_detailed()
+    };
+
+    let mut applied = false;
+    let mut hints: Vec<String> = Vec::new();
+    let message = if let Some(path) = detection.path.clone() {
+        if apply {
+            if let Err(e) = validate_multiwfn_executable(&path) {
+                return Err(err_resp(StatusCode::BAD_REQUEST, e));
+            }
+            let mut cfg = state.engine.get_config().await;
+            cfg.multiwfn_path = Some(path.clone());
+            state
+                .engine
+                .update_config(cfg)
+                .await
+                .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
+            applied = true;
+            format!(
+                "已自动发现并连接 Multiwfn：{}（来源：{}）。",
+                path, detection.source
+            )
+        } else {
+            format!("已发现 Multiwfn：{}（来源：{}）。", path, detection.source)
+        }
+    } else {
+        hints.push("从官方下载页获取 Multiwfn：http://sobereva.com/multiwfn/download.html ，解压到不含中文/空格的目录（例如 X:\\Multiwfn\\Multiwfn_3.8_bin_Win64\\）。".to_string());
+        hints.push("可执行文件名需为 Multiwfn.exe / Multiwfn_noGUI.exe（Windows）或 Multiwfn_noGUI（Linux/macOS）。".to_string());
+        hints.push("也可设置环境变量 WAVECRAFT_MULTIWFN_PATH 指向可执行文件完整路径，然后重启 WaveCraft；或在下方「可执行文件路径」直接粘贴完整路径并点击保存。".to_string());
+        if !detection.env_vars_set.is_empty() {
+            hints.push(format!(
+                "检测到以下相关环境变量，但未指向有效可执行文件：{}",
+                detection.env_vars_set.join("；")
+            ));
+        }
+        "未在本机常见位置自动发现 Multiwfn 可执行文件。请按下方指引手动指定路径或配置环境变量。".to_string()
+    };
+
+    Ok(Json(serde_json::json!({
+        "found": detection.found,
+        "multiwfn_path": detection.path,
+        "previous_path": previous_path,
+        "changed": detection.path.is_some() && detection.path != previous_path,
+        "applied": applied,
+        "source": detection.source,
+        "searched_roots": detection.searched_roots,
+        "env_vars_checked": detection.env_vars_checked,
+        "env_vars_set": detection.env_vars_set,
+        "message": message,
+        "hints": hints,
+    })))
+}
+
 async fn examples_handler(State(state): State<AppState>) -> impl IntoResponse {
     let cfg = state.engine.get_config().await;
     Json(cfg.list_example_files())
@@ -3668,7 +3773,7 @@ const MULTIWFN_MANUAL_ENTRIES: &[MultiwfnManualEntry] = &[
         keywords: &["igmh", "igm", "弱相互作用", "氢键", "pi-pi", "π-π", "范德华", "sign", "lambda2", "vmd", "色阶", "dg_inter"],
         summary: "IGMH 基于 Hirshfeld 原子密度划分定义 δg_inter 与 δg_intra。物理量 sign(λ2)ρ (a.u.) 用于定性/半定量可视化：负值端（蓝色）偏吸引（氢键/卤键等），零值附近（绿色）为范德华/π-π 弱接触，正值端（红色）对应电子耗散/排斥或芳环/稠环中心拓扑特征（RCP，非必为位阻冲突）。官方 IGM_inter.vmd 默认色标为 [-0.05, +0.05] a.u.，实际可按体系调整（如 ±0.03、±0.02 a.u.）；定量强弱需结合 ΔE (BSSE)、sobEDA/SAPT 或 AIM BCP。",
         menu_path: "Main 20 -> 11 (IGMH)",
-        url: "http://sobereva.com/multiwfn/misc/Multiwfn_3.8_dev.pdf",
+        url: "http://sobereva.com/multiwfn/misc/Multiwfn_manual_2026.12.11.pdf",
     },
     MultiwfnManualEntry {
         section: "Manual §3.23.1 / §4.20.1",
@@ -3676,7 +3781,7 @@ const MULTIWFN_MANUAL_ENTRIES: &[MultiwfnManualEntry] = &[
         keywords: &["nci", "rdg", "约化密度梯度", "弱相互作用", "散点图", "等值面"],
         summary: "RDG = |∇ρ| / [2(3π²)^(1/3) ρ^(4/3)]。在低电子密度与低 RDG 区域结合 sign(λ2)ρ 区分吸引与排斥作用。常用等值面 RDG = 0.5 a.u.，颜色映射 sign(λ2)ρ 范围 [-0.05, +0.05] 或 [-0.04, +0.02] a.u.。",
         menu_path: "Main 20 -> 1 (NCI/RDG)",
-        url: "http://sobereva.com/multiwfn/misc/Multiwfn_3.8_dev.pdf",
+        url: "http://sobereva.com/multiwfn/misc/Multiwfn_manual_2026.12.11.pdf",
     },
     MultiwfnManualEntry {
         section: "Manual §3.15 / §4.12",
@@ -3684,7 +3789,7 @@ const MULTIWFN_MANUAL_ENTRIES: &[MultiwfnManualEntry] = &[
         keywords: &["esp", "静电势", "分子表面", "vdw", "mpi", "极性", "0.001", "cubegen", "esprhoiso"],
         summary: "默认在 ρ = 0.001 a.u. 电子密度等值面（范德华表面）上定量分析 ESP，输出表面积、体积、最小/最大 ESP、正负表面积、平均偏差 Π、总方差 σ²_tot、电荷平衡参数 ν 与分子极性指数 MPI。WaveCraft 对默认 ρ=0.001 映射表面启用 Multiwfn 原生 ESPrhoiso=0.001 壳层加速。",
         menu_path: "Main 12 -> 0 (定量分子表面分析) / Main 5 -> 12 (ESP 网格)",
-        url: "http://sobereva.com/multiwfn/misc/Multiwfn_3.8_dev.pdf",
+        url: "http://sobereva.com/multiwfn/misc/Multiwfn_manual_2026.12.11.pdf",
     },
     MultiwfnManualEntry {
         section: "Manual §3.9.18 / §4.7.7",
@@ -3692,7 +3797,7 @@ const MULTIWFN_MANUAL_ENTRIES: &[MultiwfnManualEntry] = &[
         keywords: &["resp", "电荷", "charge", "力场", "amber", "gaff", "mk", "chelpg", "adch", "hirshfeld", "cm5"],
         summary: "RESP 通过两步双曲约束拟合分子表面格点上的静电势，是 AMBER/GAFF/GAFF2 分子动力学力场标准电荷。常规有机体系推荐 B3LYP/def2-TZVP 或 HF/6-31G* 波函数；大体系调用外部 cubegen 时建议控制线程数（<=4）防止内存溢出。",
         menu_path: "Main 7 -> 18 -> 1 (标准两步 RESP)",
-        url: "http://sobereva.com/multiwfn/misc/Multiwfn_3.8_dev.pdf",
+        url: "http://sobereva.com/multiwfn/misc/Multiwfn_manual_2026.12.11.pdf",
     },
     MultiwfnManualEntry {
         section: "Manual §3.11 / §4.9",
@@ -3700,7 +3805,7 @@ const MULTIWFN_MANUAL_ENTRIES: &[MultiwfnManualEntry] = &[
         keywords: &["键级", "bond", "mayer", "wiberg", "laplacian", "lbo", "ibsi", "fuzzy", "双键", "三键"],
         summary: "Mayer 键级在中小基组（如 def2-SVP/6-31G*）下与经典单/双/三键高度一致；含弥散函数大基组推荐改用 Fuzzy 键级 (FBO) 或 Laplacian 键级 (LBO)；IBSI (Intrinsic Bond Strength Index) 适合衡量共价键与弱相互作用相对强弱。",
         menu_path: "Main 9 -> 1 (Mayer) / 3 (Wiberg) / 7 (Fuzzy) / 8 (LBO) / 10 (IBSI)",
-        url: "http://sobereva.com/multiwfn/misc/Multiwfn_3.8_dev.pdf",
+        url: "http://sobereva.com/multiwfn/misc/Multiwfn_manual_2026.12.11.pdf",
     },
     MultiwfnManualEntry {
         section: "Manual §3.21 / §4.18",
@@ -3708,7 +3813,7 @@ const MULTIWFN_MANUAL_ENTRIES: &[MultiwfnManualEntry] = &[
         keywords: &["激发态", "td-dft", "tddft", "空穴", "电子", "hole", "electron", "nto", "sr", "d指数", "ct", "le", "uv"],
         summary: "主功能 18 结合 .fchk 与 TD-DFT 输出文件（.log/.out）定量刻画激发态特征：D 指数（质心距离）、Sr 指数（空穴-电子重叠）、H 指数与 t 指数，用于区分局域激发 (LE) 与电荷转移激发 (CT)。",
         menu_path: "Main 18 -> 1 (Hole-Electron) / 6 (NTO) / 4 (Δr) / 14 (Λ)",
-        url: "http://sobereva.com/multiwfn/misc/Multiwfn_3.8_dev.pdf",
+        url: "http://sobereva.com/multiwfn/misc/Multiwfn_manual_2026.12.11.pdf",
     },
     MultiwfnManualEntry {
         section: "Manual §3.14 / §4.2",
@@ -3716,7 +3821,7 @@ const MULTIWFN_MANUAL_ENTRIES: &[MultiwfnManualEntry] = &[
         keywords: &["aim", "qtaim", "拓扑", "临界点", "bcp", "rcp", "ccp", "拉普拉斯", "laplacian", "elf", "lol"],
         summary: "主功能 2 搜索电子密度临界点：(3,-3) 核临界点 NCP、(3,-1) 键临界点 BCP、(3,+1) 环临界点 RCP、(3,+3) 笼临界点 CCP。BCP 处 ρ(r)、∇²ρ(r)、能量密度 H(r) 与 ELF/LOL 可用于判别共价键、闭壳层相互作用与氢键强弱。",
         menu_path: "Main 2 -> 2/3/4 (搜索临界点) -> 7 (查看性质)",
-        url: "http://sobereva.com/multiwfn/misc/Multiwfn_3.8_dev.pdf",
+        url: "http://sobereva.com/multiwfn/misc/Multiwfn_manual_2026.12.11.pdf",
     },
     MultiwfnManualEntry {
         section: "Manual §3.29.3 / §4.26.3",
@@ -3724,7 +3829,7 @@ const MULTIWFN_MANUAL_ENTRIES: &[MultiwfnManualEntry] = &[
         keywords: &["平面性", "mpp", "sdp", "二面角", "键长", "键角", "芳香性", "homa", "av1245", "flu"],
         summary: "MPP (Molecular Planarity Parameter) 衡量整体偏离拟合平面的均方根距离，SDP (Span of Deviation from Plane) 衡量最大正负偏离跨度；有机光电共轭骨架常联合 MPP、HOMA、FLU 评估分子共面性与离域程度。",
         menu_path: "Main 26 -> 3 (MPP/SDP) / Main 25 (芳香性)",
-        url: "http://sobereva.com/multiwfn/misc/Multiwfn_3.8_dev.pdf",
+        url: "http://sobereva.com/multiwfn/misc/Multiwfn_manual_2026.12.11.pdf",
     },
     MultiwfnManualEntry {
         section: "Manual §3.12 / §4.10 & §4.11",
@@ -3732,7 +3837,7 @@ const MULTIWFN_MANUAL_ENTRIES: &[MultiwfnManualEntry] = &[
         keywords: &["dos", "tdos", "pdos", "opdos", "光谱", "ir", "红外", "raman", "拉曼", "uv", "ecd", "nmr", "homo", "lumo"],
         summary: "主功能 10 绘制全电子/分波/重叠态密度（TDOS/PDOS/OPDOS）；主功能 11 支持 Gaussian/ORCA 输出文件的 IR、Raman、UV-Vis、ECD、VCD、ROA 与 NMR 展宽光谱模拟，默认 Gaussian/Lorentzian 展宽。",
         menu_path: "Main 10 (DOS) / Main 11 (光谱模拟)",
-        url: "http://sobereva.com/multiwfn/misc/Multiwfn_3.8_dev.pdf",
+        url: "http://sobereva.com/multiwfn/misc/Multiwfn_manual_2026.12.11.pdf",
     },
     MultiwfnManualEntry {
         section: "Manual §3.19 / §3.26 / §4.16 / §4.23",
@@ -3740,7 +3845,7 @@ const MULTIWFN_MANUAL_ENTRIES: &[MultiwfnManualEntry] = &[
         keywords: &["cda", "ets", "nocv", "eda", "片段", "电荷分解", "能量分解", "轨道相互作用"],
         summary: "CDA (主功能 16) 分析给体-受体片段间电子给予 (d)、反馈 (b) 与极化 (r)；ETS-NOCV (主功能 23) 将轨道相互作用能分解为自然化学价轨道对贡献；EDA-FF (主功能 21->1) 基于分子力场快速分解静电与范德华相互作用能。",
         menu_path: "Main 16 (CDA) / Main 23 (ETS-NOCV) / Main 21 (EDA)",
-        url: "http://sobereva.com/multiwfn/misc/Multiwfn_3.8_dev.pdf",
+        url: "http://sobereva.com/multiwfn/misc/Multiwfn_manual_2026.12.11.pdf",
     },
 ];
 
@@ -3784,18 +3889,42 @@ fn search_builtin_manual_snippets(query: &str, top_k: usize) -> Vec<SobkoSnippet
         .collect()
 }
 
+const MULTIWFN_MANUAL_PDF_URL: &str = "http://sobereva.com/multiwfn/misc/Multiwfn_manual_2026.12.11.pdf";
+const MULTIWFN_MANUAL_PAGE_URL: &str = "http://sobereva.com/multiwfn/manual/";
+const MULTIWFN_DOWNLOAD_URL: &str = "http://sobereva.com/multiwfn/download.html";
+const MULTIWFN_OVERVIEW_URL: &str = "http://sobereva.com/multiwfn/overview.html";
+const WAVECRAFT_ONLINE_MANUAL_URL: &str = "https://yangdw2024.github.io/WaveCraft/manual.html";
+
 fn discover_local_manual_pdf(mwfn_path: &str) -> Option<PathBuf> {
     let dir = Path::new(mwfn_path).parent()?;
-    let entries = fs::read_dir(dir).ok()?;
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if p.is_file() {
-            if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
-                let lower = name.to_ascii_lowercase();
-                if lower.starts_with("multiwfn") && lower.ends_with(".pdf") {
-                    return Some(p);
-                }
-            }
+    let mut search_dirs = vec![dir.to_path_buf()];
+    for sub in ["manual", "doc", "docs"] {
+        let p = dir.join(sub);
+        if p.is_dir() {
+            search_dirs.push(p);
+        }
+    }
+    for search_dir in search_dirs {
+        let Ok(entries) = fs::read_dir(&search_dir) else {
+            continue;
+        };
+        let mut candidates: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_file()
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| {
+                            let lower = n.to_ascii_lowercase();
+                            lower.ends_with(".pdf")
+                                && (lower.starts_with("multiwfn") || lower.contains("manual"))
+                        })
+            })
+            .collect();
+        candidates.sort();
+        if let Some(p) = candidates.into_iter().next() {
+            return Some(p);
         }
     }
     None
@@ -3821,13 +3950,16 @@ async fn manual_info_handler(
         .collect();
     Json(serde_json::json!({
         "official_links": {
-            "manual_pdf": "http://sobereva.com/multiwfn/misc/Multiwfn_3.8_dev.pdf",
-            "manual_page": "http://sobereva.com/multiwfn/manual.html",
+            "manual_pdf": MULTIWFN_MANUAL_PDF_URL,
+            "manual_page": MULTIWFN_MANUAL_PAGE_URL,
+            "download": MULTIWFN_DOWNLOAD_URL,
+            "overview": MULTIWFN_OVERVIEW_URL,
             "homepage": "http://sobereva.com/multiwfn/",
             "forum_zh": "http://bbs.keinsci.com/wfn",
             "forum_en": "http://sobereva.com/wfnbbs",
             "sobereva_blog": "http://sobereva.com/",
         },
+        "wavecraft_manual_online": WAVECRAFT_ONLINE_MANUAL_URL,
         "local_manual_detected": local_pdf.is_some(),
         "local_manual_path": local_pdf.map(|p| p.to_string_lossy().to_string()),
         "sobko_kb_detected": sobko_path.is_some(),
@@ -3912,8 +4044,8 @@ async fn sobko_search_handler(
         results.push(SobkoSnippet {
             chunk_id: "multiwfn-manual:overview".into(),
             title: "[Multiwfn 3.8 官方手册] 综合波函数分析指南".into(),
-            text: "Multiwfn 3.8 官方手册覆盖全部主功能 0~300：包括 3D 轨道可视化 (0/5)、拓扑分析 (2)、电荷与 RESP (7)、键级 (9)、DOS/光谱 (10/11)、分子表面 ESP (12)、弱相互作用 NCI/IGMH (20)、激发态空穴-电子 (18) 与芳香性/平面性 (25/26)。在线手册：http://sobereva.com/multiwfn/misc/Multiwfn_3.8_dev.pdf".into(),
-            canonical_url: Some("http://sobereva.com/multiwfn/misc/Multiwfn_3.8_dev.pdf".into()),
+            text: "Multiwfn 3.8 官方手册覆盖全部主功能 0~300：包括 3D 轨道可视化 (0/5)、拓扑分析 (2)、电荷与 RESP (7)、键级 (9)、DOS/光谱 (10/11)、分子表面 ESP (12)、弱相互作用 NCI/IGMH (20)、激发态空穴-电子 (18) 与芳香性/平面性 (25/26)。在线手册：http://sobereva.com/multiwfn/misc/Multiwfn_manual_2026.12.11.pdf".into(),
+            canonical_url: Some("http://sobereva.com/multiwfn/misc/Multiwfn_manual_2026.12.11.pdf".into()),
         });
         results.push(SobkoSnippet {
             chunk_id: "sobko:multiwfn:criteria".into(),
@@ -4568,13 +4700,15 @@ async fn agent_bridges_handler() -> Json<serde_json::Value> {
             "base_url": server_base_url,
             "model": server_model,
         },
-        "recommended_zero_key": if gemini_bin.is_some() {
-            "cli_bridge:gemini"
-        } else if ollama_running && !ollama_models.is_empty() {
+        "recommended_zero_key": if ollama_running && !ollama_models.is_empty() {
             "ollama_local"
         } else if codex_bin.is_some() {
             "cli_bridge:codex"
+        } else if claude_bin.is_some() {
+            "cli_bridge:claude"
         } else {
+            // Gemini CLI personal-account OAuth is deprecated upstream, so it is never
+            // auto-recommended over Codex/Claude/Ollama/Prompt handoff.
             "prompt_handoff"
         },
         "providers": [
@@ -4594,8 +4728,8 @@ async fn agent_bridges_handler() -> Json<serde_json::Value> {
                 "available": gemini_bin.is_some(),
                 "bin_path": gemini_bin.as_ref().map(|p| p.to_string_lossy().to_string()),
                 "risk_level": "low_risk",
-                "description": "复用 Google 官方开源 @google/gemini-cli 的 OAuth 登录态，无网页逆向风险。",
-                "setup_hint": "npm install -g @google/gemini-cli && gemini"
+                "description": "Google 已停止个人 Google 账号的 Gemini CLI 免 Key OAuth 通道；仅企业版 Gemini Code Assist 账号（需配置 GOOGLE_CLOUD_PROJECT）可用，建议优先选择 Codex / Claude / Ollama / Prompt 接力。",
+                "setup_hint": "npm install -g @google/gemini-cli（个人账号已停服；企业版需设置 GOOGLE_CLOUD_PROJECT）"
             },
             {
                 "id": "codex",
@@ -4684,11 +4818,106 @@ fn resolve_windows_npm_cmd_shim(cmd_path: &Path) -> Option<(PathBuf, PathBuf)> {
     None
 }
 
-async fn run_official_cli_bridge(
-    provider: &str,
-    prompt: &str,
-    timeout_secs: u64,
-) -> Result<String, String> {
+#[derive(Debug, Clone, Serialize)]
+struct CliBridgeResult {
+    ok: bool,
+    provider: String,
+    bin_path: Option<String>,
+    command_preview: String,
+    exit_code: Option<i32>,
+    timed_out: bool,
+    duration_ms: u128,
+    output: String,
+    error: String,
+    diagnosis: String,
+    stderr_tail: String,
+    stdout_tail: String,
+}
+
+fn tail_chars(s: &str, max_chars: usize) -> String {
+    let total = s.chars().count();
+    if total <= max_chars {
+        return s.to_string();
+    }
+    s.chars().skip(total - max_chars).collect()
+}
+
+fn diagnose_cli_failure(provider: &str, timed_out: bool, exit_code: Option<i32>, stdout: &str, stderr: &str) -> String {
+    if timed_out {
+        return format!(
+            "官方 CLI ({provider}) 在限定时间内未返回结果，已强制终止其进程树。常见原因：CLI 首次启动需要登录/交互确认、网络超时，或所启动的 MCP 子进程占用了输出管道。可在设置面板调大「CLI 桥接超时」，先在终端手动运行一次确认 CLI 可用，或改用 Prompt 接力 / Ollama / OpenAI 兼容 API。"
+        );
+    }
+    let combined = format!("{stderr}\n{stdout}").to_lowercase();
+    if combined.contains("not running in a trusted directory") {
+        return "Gemini CLI 因当前工作目录未被信任而拒绝运行。WaveCraft 已自动注入 GEMINI_CLI_TRUST_WORKSPACE=true；若仍出现，请先在终端手动运行一次 `gemini` 并在交互界面信任该目录，或切换为 Codex / Claude / Ollama / Prompt 接力模式。".to_string();
+    }
+    if combined.contains("no longer supported for gemini code assist for individuals")
+        || combined.contains("migrate to the antigravity")
+    {
+        return "Google 已停止 Gemini CLI 个人 Google 账号的免 Key OAuth 通道（Gemini Code Assist for individuals），CLI 会直接退出。建议切换为「OpenAI 官方 Codex CLI」「Anthropic Claude Code CLI」「本地 Ollama」「OpenAI 兼容 API」或「Prompt 接力」模式；若使用企业版 Gemini Code Assist，请先配置 GOOGLE_CLOUD_PROJECT 或 GOOGLE_CLOUD_PROJECT_ID 并完成企业账号登录后再试。".to_string();
+    }
+    if combined.contains("go to the following link in your browser")
+        || combined.contains("not logged in")
+        || combined.contains("please log in")
+        || combined.contains("authentication")
+        || combined.contains("unauthorized")
+        || combined.contains("invalid api key")
+        || combined.contains("api key not valid")
+    {
+        return match provider {
+            "codex" => "Codex CLI 尚未登录或登录态失效。请先在终端执行 `codex login`，确认 `codex exec \"ping\"` 能正常返回后再回到 WaveCraft 测试；也可以改用 Prompt 接力或本地 Ollama。".to_string(),
+            "claude" => "Claude Code CLI 尚未登录或登录态失效。请先在终端运行 `claude` 完成官方登录（或配置 ANTHROPIC_API_KEY），确认 `claude -p \"ping\"` 可用后重试。".to_string(),
+            _ => "Gemini CLI 尚未登录或凭据失效。请先在终端运行 `gemini` 完成官方登录（企业账号需设置 GOOGLE_CLOUD_PROJECT 或 GOOGLE_CLOUD_PROJECT_ID），确认 `gemini -p \"ping\"` 可用后再试；个人账号若提示不再支持，请改用 Codex / Claude / Ollama / Prompt 接力。".to_string(),
+        };
+    }
+    if combined.contains("enoent")
+        || combined.contains("not recognized")
+        || combined.contains("cannot find module")
+    {
+        return format!("CLI ({provider}) 可执行包装器存在，但无法启动其 Node.js 入口或被系统拦截。请重新安装该 CLI（npm install -g ...），确认终端可直接运行，或在 WaveCraft 中改用其他引擎。");
+    }
+    if exit_code.is_some() {
+        return format!(
+            "官方 CLI ({provider}) 以非零状态退出。请先在终端直接运行一次确认登录与网络正常；若日志显示缺少命令/权限/配额，请按 stderr 提示处理后重试。"
+        );
+    }
+    String::new()
+}
+
+async fn kill_child_tree(child: &mut tokio::process::Child) {
+    #[cfg(windows)]
+    if let Some(pid) = child.id() {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut tk = tokio::process::Command::new("taskkill");
+        tk.args(["/F", "/T", "/PID", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW);
+        let _ = tk.status().await;
+    }
+    let _ = child.kill().await;
+}
+
+async fn execute_cli_bridge(provider: &str, prompt: &str, timeout_secs: u64) -> CliBridgeResult {
+    let started = std::time::Instant::now();
+    let cli_timeout = timeout_secs.clamp(15, 600);
+    let mut result = CliBridgeResult {
+        ok: false,
+        provider: provider.to_string(),
+        bin_path: None,
+        command_preview: String::new(),
+        exit_code: None,
+        timed_out: false,
+        duration_ms: 0,
+        output: String::new(),
+        error: String::new(),
+        diagnosis: String::new(),
+        stderr_tail: String::new(),
+        stdout_tail: String::new(),
+    };
+
     let (bin_names, args, stdin_fallback_args): (&[&str], Vec<String>, Option<Vec<String>>) =
         match provider {
             "gemini" => (
@@ -4736,15 +4965,31 @@ async fn run_official_cli_bridge(
                 None,
             ),
             other => {
-                return Err(format!(
+                result.error = format!(
                     "不支持的 CLI 桥接器 '{other}'（仅允许白名单: gemini / codex / claude / local_browser_gemini）"
-                ));
+                );
+                result.duration_ms = started.elapsed().as_millis();
+                return result;
             }
         };
 
-    let bin_path = find_cli_in_path(bin_names).ok_or_else(|| {
-        format!("本机未检测到官方 CLI ({provider})，请先安装并完成官方登录，或切换为「Prompt 接力」模式。")
-    })?;
+    result.command_preview = match provider {
+        "gemini" => "gemini -p <prompt>".to_string(),
+        "codex" => "codex exec --skip-git-repo-check <prompt>".to_string(),
+        "claude" => "claude -p <prompt>".to_string(),
+        "local_browser_gemini" => "local-browser-mcp ask <prompt>".to_string(),
+        _ => String::new(),
+    };
+
+    let Some(bin_path) = find_cli_in_path(bin_names) else {
+        result.error = format!(
+            "本机未检测到官方 CLI ({provider})，请先安装并完成官方登录，或切换为「Prompt 接力」模式。"
+        );
+        result.diagnosis = "请确认已通过 npm/官方安装包安装该 CLI 并将其目录加入 PATH（安装后重新启动 WaveCraft 以刷新环境变量）。".to_string();
+        result.duration_ms = started.elapsed().as_millis();
+        return result;
+    };
+    result.bin_path = Some(bin_path.to_string_lossy().to_string());
 
     let is_win_batch = cfg!(windows)
         && bin_path
@@ -4766,9 +5011,11 @@ async fn run_official_cli_bridge(
             c.arg("/C").arg(&bin_path).args(&safe_args);
             c
         } else {
-            return Err(format!(
+            result.error = format!(
                 "安全拦截: 无法解析 {provider} 的 Windows 批处理包装器为直接 Node.js 入口，已拒绝通过 cmd.exe /C 传递提示词以防止命令注入。"
-            ));
+            );
+            result.duration_ms = started.elapsed().as_millis();
+            return result;
         }
     } else {
         let mut c = tokio::process::Command::new(&bin_path);
@@ -4782,7 +5029,18 @@ async fn run_official_cli_bridge(
         Stdio::null()
     })
     .stdout(Stdio::piped())
-    .stderr(Stdio::piped());
+    .stderr(Stdio::piped())
+    .kill_on_drop(true);
+
+    // Make official CLIs behave deterministically when launched without a TTY:
+    // - Gemini CLI trusts the workspace via env var (avoids exit 55 in non-interactive runs)
+    // - Disable ANSI color/terminal noise so stdout/stderr can be parsed reliably.
+    cmd.env("NO_COLOR", "1")
+        .env("FORCE_COLOR", "0")
+        .env("TERM", "xterm-256color");
+    if provider == "gemini" {
+        cmd.env("GEMINI_CLI_TRUST_WORKSPACE", "true");
+    }
 
     #[cfg(windows)]
     {
@@ -4790,9 +5048,15 @@ async fn run_official_cli_bridge(
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("启动官方 CLI ({provider}) 失败: {e}"))?;
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            result.error = format!("启动官方 CLI ({provider}) 失败: {e}");
+            result.diagnosis = diagnose_cli_failure(provider, false, None, "", &e.to_string());
+            result.duration_ms = started.elapsed().as_millis();
+            return result;
+        }
+    };
 
     if pipe_prompt_stdin {
         if let Some(mut stdin) = child.stdin.take() {
@@ -4802,29 +5066,186 @@ async fn run_official_cli_bridge(
         }
     }
 
-    let cli_timeout = timeout_secs.clamp(15, 600);
-    let output = tokio::time::timeout(
+    let stdout_buf = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let stderr_buf = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+
+    async fn drain_pipe<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
+        mut reader: R,
+        buf: Arc<std::sync::Mutex<Vec<u8>>>,
+    ) {
+        use tokio::io::AsyncReadExt;
+        let mut chunk = [0u8; 8192];
+        const MAX_CAPTURE: usize = 8 * 1024 * 1024;
+        loop {
+            match reader.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if let Ok(mut guard) = buf.lock() {
+                        if guard.len() < MAX_CAPTURE {
+                            let room = MAX_CAPTURE - guard.len();
+                            let take = n.min(room);
+                            guard.extend_from_slice(&chunk[..take]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut stdout_task = child
+        .stdout
+        .take()
+        .map(|r| tokio::spawn(drain_pipe(r, stdout_buf.clone())));
+    let mut stderr_task = child
+        .stderr
+        .take()
+        .map(|r| tokio::spawn(drain_pipe(r, stderr_buf.clone())));
+
+    let wait_res = tokio::time::timeout(
         std::time::Duration::from_secs(cli_timeout),
-        child.wait_with_output(),
+        child.wait(),
     )
-    .await
-    .map_err(|_| format!("官方 CLI ({provider}) 响应超时（{cli_timeout}s）"))?
-    .map_err(|e| format!("等待官方 CLI ({provider}) 输出失败: {e}"))?;
+    .await;
 
-    let stdout_text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let stderr_text = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let exit_status = match wait_res {
+        Ok(Ok(status)) => Some(status),
+        Ok(Err(e)) => {
+            result.error = format!("等待官方 CLI ({provider}) 退出失败: {e}");
+            result.diagnosis = diagnose_cli_failure(provider, false, None, "", &e.to_string());
+            result.duration_ms = started.elapsed().as_millis();
+            let _ = kill_child_tree(&mut child).await;
+            if let Some(h) = stdout_task.take() {
+                h.abort();
+            }
+            if let Some(h) = stderr_task.take() {
+                h.abort();
+            }
+            return result;
+        }
+        Err(_) => {
+            result.timed_out = true;
+            kill_child_tree(&mut child).await;
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                child.wait(),
+            )
+            .await;
+            None
+        }
+    };
 
-    if !output.status.success() && stdout_text.is_empty() {
-        return Err(format!(
-            "官方 CLI ({provider}) 执行失败 (exit={:?}): {}",
-            output.status.code(),
-            if stderr_text.is_empty() { "无错误详情，请确认已完成官方登录" } else { &stderr_text }
-        ));
+    // Child may exit while an inherited pipe handle (e.g. a lingering MCP helper) stays open.
+    // Wait only a short grace period for readers, then abort them and use whatever arrived.
+    let grace = if result.timed_out {
+        std::time::Duration::from_millis(400)
+    } else {
+        std::time::Duration::from_millis(1500)
+    };
+    let both = async {
+        if let Some(h) = stdout_task.as_mut() {
+            let _ = h.await;
+        }
+        if let Some(h) = stderr_task.as_mut() {
+            let _ = h.await;
+        }
+    };
+    if tokio::time::timeout(grace, both).await.is_err() {
+        if let Some(h) = stdout_task.take() {
+            h.abort();
+        }
+        if let Some(h) = stderr_task.take() {
+            h.abort();
+        }
+    }
+
+    let stdout_text = String::from_utf8_lossy(&stdout_buf.lock().map(|g| g.clone()).unwrap_or_default())
+        .trim()
+        .to_string();
+    let stderr_text = String::from_utf8_lossy(&stderr_buf.lock().map(|g| g.clone()).unwrap_or_default())
+        .trim()
+        .to_string();
+    result.duration_ms = started.elapsed().as_millis();
+    result.exit_code = exit_status.and_then(|s| s.code());
+    result.stdout_tail = tail_chars(&stdout_text, 1200);
+    result.stderr_tail = tail_chars(&stderr_text, 2000);
+
+    if result.timed_out {
+        result.error = format!("官方 CLI ({provider}) 响应超时（{cli_timeout}s），已终止进程树");
+        result.diagnosis = diagnose_cli_failure(provider, true, None, &stdout_text, &stderr_text);
+        return result;
+    }
+
+    let success = exit_status.is_some_and(|s| s.success());
+    if !success {
+        let code = exit_status.and_then(|s| s.code());
+        let detail = if stderr_text.is_empty() {
+            if stdout_text.is_empty() {
+                "无错误详情，请确认已完成官方登录".to_string()
+            } else {
+                tail_chars(&stdout_text, 600)
+            }
+        } else {
+            tail_chars(&stderr_text, 800)
+        };
+        result.error = format!("官方 CLI ({provider}) 执行失败 (exit={code:?}): {detail}");
+        result.diagnosis = diagnose_cli_failure(provider, false, code, &stdout_text, &stderr_text);
+        return result;
     }
     if stdout_text.is_empty() {
-        return Err(format!("官方 CLI ({provider}) 未返回有效文本内容"));
+        result.error = format!("官方 CLI ({provider}) 未返回有效文本内容");
+        if !stderr_text.is_empty() {
+            result.diagnosis = diagnose_cli_failure(provider, false, result.exit_code, &stdout_text, &stderr_text);
+        }
+        return result;
     }
-    Ok(stdout_text)
+    result.ok = true;
+    result.output = stdout_text;
+    result
+}
+
+async fn run_official_cli_bridge(
+    provider: &str,
+    prompt: &str,
+    timeout_secs: u64,
+) -> Result<String, String> {
+    let res = execute_cli_bridge(provider, prompt, timeout_secs).await;
+    if res.ok {
+        return Ok(res.output);
+    }
+    let mut msg = if res.error.is_empty() {
+        format!("官方 CLI ({provider}) 调用失败")
+    } else {
+        res.error.clone()
+    };
+    if !res.diagnosis.is_empty() {
+        msg.push_str(&format!("\n\n【诊断与解决建议】{}", res.diagnosis));
+    }
+    if !res.stderr_tail.is_empty() {
+        msg.push_str(&format!("\n\n【stderr 末尾】\n{}", res.stderr_tail));
+    }
+    Err(msg)
+}
+
+#[derive(Deserialize)]
+struct AgentBridgeTestReq {
+    provider: String,
+    timeout_secs: Option<u64>,
+    prompt: Option<String>,
+}
+
+async fn agent_bridge_test_handler(
+    Json(req): Json<AgentBridgeTestReq>,
+) -> Json<CliBridgeResult> {
+    let provider = req.provider.trim().to_ascii_lowercase();
+    let prompt = req
+        .prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(4000).collect::<String>())
+        .unwrap_or_else(|| "请只回复 OK，不要调用任何工具，也不要读写任何文件。".to_string());
+    let result = execute_cli_bridge(&provider, &prompt, req.timeout_secs.unwrap_or(45)).await;
+    Json(result)
 }
 
 #[derive(Deserialize)]
@@ -5520,6 +5941,7 @@ async fn main() {
         .route("/multiwfn/self-test", post(multiwfn_self_test_handler))
         .route("/session", get(session_handler))
         .route("/config", get(get_config_handler).post(update_config_handler))
+        .route("/multiwfn/autodetect", post(multiwfn_autodetect_handler))
         .route("/examples", get(examples_handler))
         .route("/menu-catalog", get(menu_catalog_handler))
         .route("/tasks", get(list_tasks_handler).delete(clear_tasks_handler))
@@ -5576,6 +5998,7 @@ async fn main() {
         .route("/agent/chat", post(agent_chat_handler))
         .route("/agent/models", post(agent_models_handler))
         .route("/agent/bridges", get(agent_bridges_handler))
+        .route("/agent/bridges/test", post(agent_bridge_test_handler))
         .route("/remote/test", post(remote_test_handler))
         .route("/remote/files", post(remote_files_handler))
         .route("/remote/fetch", post(remote_fetch_handler))

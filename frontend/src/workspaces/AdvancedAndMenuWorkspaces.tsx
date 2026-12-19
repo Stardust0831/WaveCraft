@@ -48,6 +48,7 @@ import { ExportToolbar } from '../components/ExportToolbar';
 import { ExpandableConsole } from '../components/ExpandableConsole';
 import { Tooltip } from '../components/Tooltip';
 import { ResizableSplitPane } from '../components/ResizableSplitPane';
+import { CapabilityNotice } from '../components/CapabilityNotice';
 
 export const AdvancedToolsWorkspace: React.FC<{
   inspection: MoleculeInspection | null;
@@ -467,6 +468,11 @@ echo "All molecules completed."
 
   return (
     <div className="space-y-4">
+      <CapabilityNotice
+        inspection={inspection}
+        needs={['advanced']}
+        title="当前文件不含完整波函数：AIM 拓扑、芳香性、CDFT 等高级波函数分析不可用"
+      />
       {error && (
         <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
           {error}
@@ -1702,6 +1708,13 @@ export const FunctionMenuWorkspace: React.FC<{
 
   return (
     <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+      <div className="xl:col-span-12">
+        <CapabilityNotice
+          inspection={inspection}
+          needs={['advanced']}
+          title="当前文件不含完整波函数：Multiwfn 多数高级菜单功能需要 .fchk/.wfn/.molden 等波函数文件"
+        />
+      </div>
       {/* Left: Menu Tree */}
       <div className="xl:col-span-4 glass-panel rounded-2xl p-4 space-y-3">
         <div className="relative">

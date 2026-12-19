@@ -1,0 +1,516 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>WaveCraft 中文使用手册</title>
+  <meta name="description" content="WaveCraft 中文完整使用手册：安装启动、Multiwfn 自动探测与配置、波函数格式能力矩阵、三维与轨道/ESP、电荷键级、光谱绘图控制、IGMH/RDG 弱相互作用、AI 智能体与官方 CLI 桥接排障、Linux 远程服务器与常见问题。" />
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --surface-muted: #f1f5f9;
+      --ink: #0f172a;
+      --ink-muted: #475569;
+      --ink-subtle: #64748b;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --primary-soft: rgba(37, 99, 235, 0.08);
+      --green: #059669;
+      --green-soft: #ecfdf5;
+      --amber: #b45309;
+      --amber-soft: #fffbeb;
+      --red: #b91c1c;
+      --red-soft: #fef2f2;
+      --term-bg: #0b1120;
+      --term-text: #e2e8f0;
+      --radius: 14px;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      color: var(--ink);
+      background: var(--bg);
+      line-height: 1.72;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--primary); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    code { font-family: var(--font-mono); font-size: 0.9em; background: var(--surface-muted); padding: 1px 5px; border-radius: 5px; }
+    pre { margin: 0; font-family: var(--font-mono); font-size: 12.5px; line-height: 1.65; white-space: pre-wrap; word-break: break-word; }
+    .topbar {
+      position: sticky; top: 0; z-index: 40;
+      background: rgba(255,255,255,0.9);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      max-width: 1180px; margin: 0 auto; padding: 0 20px; height: 60px;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; color: var(--ink); text-decoration: none; }
+    .badge { font-family: var(--font-mono); font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--primary-soft); color: var(--primary); border: 1px solid rgba(37,99,235,0.2); }
+    .top-links { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; border-radius: 9px;
+      border: 1px solid var(--border-strong); background: var(--surface); color: var(--ink);
+      font-size: 12.5px; font-weight: 600; text-decoration: none; cursor: pointer;
+    }
+    .btn:hover { background: var(--surface-muted); text-decoration: none; }
+    .btn-primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .layout { max-width: 1180px; margin: 0 auto; padding: 26px 20px 80px; display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 30px; }
+    aside { position: sticky; top: 80px; align-self: start; max-height: calc(100vh - 100px); overflow-y: auto; }
+    .search-box { width: 100%; padding: 9px 12px; border: 1px solid var(--border-strong); border-radius: 10px; font-size: 13px; margin-bottom: 12px; background: #fff; }
+    .search-box:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px rgba(37,99,235,0.12); }
+    .toc { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+    .toc a {
+      display: block; padding: 6px 10px; border-radius: 8px; font-size: 12.5px; color: var(--ink-muted); text-decoration: none;
+      border-left: 2px solid transparent;
+    }
+    .toc a:hover { background: var(--surface-muted); color: var(--ink); }
+    .toc a.active { background: var(--primary-soft); color: var(--primary); border-left-color: var(--primary); font-weight: 600; }
+    .toc .sub { padding-left: 20px; font-size: 12px; color: var(--ink-subtle); }
+    article { background: var(--surface); border: 1px solid var(--border); border-radius: 18px; padding: 30px 34px; box-shadow: var(--shadow-sm); min-width: 0; }
+    .hero h1 { margin: 0 0 8px; font-size: 30px; letter-spacing: -0.02em; }
+    .hero p { margin: 0; color: var(--ink-muted); font-size: 14.5px; }
+    .meta-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+    .chip { font-family: var(--font-mono); font-size: 11px; padding: 3px 9px; border-radius: 999px; background: var(--surface-muted); border: 1px solid var(--border); color: var(--ink-muted); }
+    section.doc-section { border-top: 1px solid var(--border); margin-top: 30px; padding-top: 24px; }
+    section.doc-section h2 { margin: 0 0 6px; font-size: 21px; letter-spacing: -0.015em; display: flex; align-items: center; gap: 8px; }
+    .tag { font-family: var(--font-mono); font-size: 11px; padding: 2px 8px; border-radius: 6px; background: var(--primary-soft); color: var(--primary); border: 1px solid rgba(37,99,235,0.2); white-space: nowrap; }
+    .summary { color: var(--ink-muted); font-size: 14px; margin: 0 0 14px; }
+    ol.steps { margin: 0 0 14px; padding-left: 20px; }
+    ol.steps li { margin-bottom: 8px; font-size: 14px; }
+    .codeblock { position: relative; background: var(--term-bg); color: var(--term-text); border-radius: 11px; padding: 14px 16px; margin: 12px 0; overflow-x: auto; }
+    .codeblock pre { color: #a7f3d0; }
+    .tip { background: var(--amber-soft); border: 1px solid #fde68a; color: #78350f; border-radius: 11px; padding: 10px 14px; font-size: 13px; margin: 12px 0; }
+    .tip strong { color: #92400e; }
+    .note { background: var(--primary-soft); border: 1px solid rgba(37,99,235,0.2); color: #1e3a8a; border-radius: 11px; padding: 10px 14px; font-size: 13px; margin: 12px 0; }
+    .warn { background: var(--red-soft); border: 1px solid #fecaca; color: #7f1d1d; border-radius: 11px; padding: 10px 14px; font-size: 13px; margin: 12px 0; }
+    .link-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+    .link-row a { font-size: 12.5px; font-weight: 600; padding: 6px 11px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--surface); text-decoration: none; }
+    .link-row a:hover { background: var(--surface-muted); }
+    .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 12px; margin: 14px 0; }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; min-width: 720px; }
+    th, td { padding: 9px 11px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+    th { background: var(--surface-muted); font-weight: 700; }
+    tr:last-child td { border-bottom: none; }
+    td.ok { color: var(--green); font-weight: 600; white-space: nowrap; }
+    td.no { color: var(--red); white-space: nowrap; }
+    .grid-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; margin: 12px 0; }
+    .mini-card { border: 1px solid var(--border); border-radius: 12px; padding: 13px 15px; background: #fff; }
+    .mini-card h3 { margin: 0 0 4px; font-size: 14px; }
+    .mini-card p { margin: 0; font-size: 12.5px; color: var(--ink-muted); }
+    details.faq { border: 1px solid var(--border); border-radius: 11px; padding: 10px 14px; margin-bottom: 8px; background: #fff; }
+    details.faq summary { cursor: pointer; font-size: 13.5px; font-weight: 600; }
+    details.faq p { margin: 8px 0 0; font-size: 13px; color: var(--ink-muted); }
+    .hidden-by-search { display: none !important; }
+    footer.site-foot { max-width: 1180px; margin: 0 auto; padding: 0 20px 40px; color: var(--ink-subtle); font-size: 12.5px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+    @media (max-width: 900px) {
+      .layout { grid-template-columns: 1fr; }
+      aside { position: static; max-height: none; }
+      .toc { flex-direction: row; flex-wrap: wrap; }
+      .toc a { border-left: none; border-bottom: 2px solid transparent; }
+      .toc a.active { border-bottom-color: var(--primary); }
+      article { padding: 22px 18px; }
+      .top-links { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="./index.html">
+        <svg width="26" height="26" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+          <rect width="28" height="28" rx="8" fill="#0F172A"/>
+          <path d="M9 14L13 10L19 16L15 20L9 14Z" fill="#38BDF8"/>
+          <circle cx="19" cy="9" r="2.2" fill="#2563EB"/>
+        </svg>
+        <span>WaveCraft</span>
+        <span class="badge">中文使用手册</span>
+      </a>
+      <div class="top-links">
+        <a class="btn" href="./index.html">← 项目首页</a>
+        <a class="btn" href="./TUTORIAL.md" target="_blank" rel="noopener">TUTORIAL</a>
+        <a class="btn" href="./VALIDATION.md" target="_blank" rel="noopener">VALIDATION</a>
+        <a class="btn" href="http://sobereva.com/multiwfn/manual/" target="_blank" rel="noopener">Multiwfn 官方手册 ↗</a>
+        <a class="btn btn-primary" href="http://sobereva.com/multiwfn/download.html" target="_blank" rel="noopener">下载 Multiwfn ↗</a>
+      </div>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside>
+      <input id="manual-search" class="search-box" type="search" placeholder="搜索手册内容（如 formchk / CLI / IGMH）..." autocomplete="off" />
+      <ul class="toc" id="toc">
+        <li><a href="#quickstart">01 安装、启动与数据目录</a></li>
+        <li><a href="#multiwfn">02 Multiwfn 探测与连接</a></li>
+        <li><a href="#formats">03 格式与能力矩阵</a></li>
+        <li><a href="#filehub">04 文件中心与能力面板</a></li>
+        <li><a href="#structure">05 三维结构、轨道与 ESP</a></li>
+        <li><a href="#charges">06 电荷、键级与拓扑</a></li>
+        <li><a href="#spectrum">07 DOS 与光谱绘图控制</a></li>
+        <li><a href="#weak">08 IGMH / RDG / NCI</a></li>
+        <li><a href="#ai">09 AI 智能体与 CLI 桥接</a></li>
+        <li><a href="#remote">10 Linux 服务器与调度器</a></li>
+        <li><a href="#export">11 导出、样式与界面</a></li>
+        <li><a href="#faq">12 常见问题 FAQ</a></li>
+      </ul>
+    </aside>
+
+    <article>
+      <div class="hero">
+        <h1>WaveCraft 中文使用手册</h1>
+        <p>面向 Multiwfn 3.8 的 Rust + React / Three.js 波函数分析工作台。适用于 Windows / macOS / Linux，覆盖安装、引擎配置、格式能力、三维与电子结构分析、论文级光谱绘图、弱相互作用、AI 智能体/CLI 桥接、远程服务器与排障。</p>
+        <div class="meta-row">
+          <span class="chip">v4.0.29</span>
+          <span class="chip">中文手册</span>
+          <span class="chip">应用内同步：右上角「手册」按钮</span>
+          <span class="chip">在线地址：yangdw2024.github.io/WaveCraft/manual.html</span>
+        </div>
+      </div>
+
+      <section class="doc-section" id="quickstart">
+        <h2><span class="tag">01 · 入门</span> 安装、启动与数据目录</h2>
+        <p class="summary">WaveCraft 通过 PyPI 的 <code>wavecraft-gui</code> 或 npm 的 <code>@yangdw2024/wavecraft</code> 启动：Rust 后端在本机提供 API 与计算任务，浏览器加载 React/Three.js 前端界面。</p>
+        <ol class="steps">
+          <li>安装并启动（任选其一）。启动后终端会打印 <code>http://127.0.0.1:&lt;端口&gt;</code> 地址，在浏览器打开即可；默认只绑定回环地址，并用会话令牌保护本地 API。</li>
+          <li>首次启动自动生成配置文件 <code>config/wavecraft_config.json</code>：Windows 位于 <code>%LOCALAPPDATA%\WaveCraft</code>，Linux/macOS 位于 <code>$XDG_DATA_HOME/wavecraft</code> 或 <code>~/.wavecraft</code>；在源码仓库内运行时使用仓库目录，也可用 <code>WAVECRAFT_DATA_DIR</code> 显式指定。</li>
+          <li>每次计算的工作文件保存在数据目录下的 <code>workspace_runs</code>，包含输入指令、stdout/stderr 与生成文件，便于追溯和归档。</li>
+          <li>升级版本后建议刷新页面（Ctrl+F5）加载最新前端资源；若端口被占用，请以终端日志打印的实际地址为准。</li>
+        </ol>
+        <div class="codeblock"><pre>pip install -U wavecraft-gui
+wavecraft-gui
+
+# 或（Node 环境）
+npx @yangdw2024/wavecraft</pre></div>
+        <div class="tip"><strong>提示：</strong>不要把监听端口直接暴露到公网；从源码构建请遵循仓库 README 的 <code>cargo build --release --locked</code> 与 <code>pnpm --dir frontend run build</code> 流程。</div>
+      </section>
+
+      <section class="doc-section" id="multiwfn">
+        <h2><span class="tag">02 · 引擎</span> Multiwfn 自动探测与连接</h2>
+        <p class="summary">WaveCraft 通过本机 Multiwfn 可执行文件完成波函数分析。文件中心的「Multiwfn 核心配置」内置「自动扫描并连接」按钮，依次检查环境变量、系统 PATH、程序目录、用户目录与 Windows 常见盘符安装目录。</p>
+        <ol class="steps">
+          <li>从 <a href="http://sobereva.com/multiwfn/download.html" target="_blank" rel="noopener">官方下载页</a> 获取 Multiwfn 3.8，解压到不含中文和空格的目录（例如 <code>X:\Multiwfn\Multiwfn_3.8_bin_Win64\</code>，X 为实际盘符），确认目录内有 <code>Multiwfn.exe</code>。</li>
+          <li>在「文件中心」配置区点击「自动扫描并连接」。扫描范围：环境变量 <code>WAVECRAFT_MULTIWFN_PATH</code> / <code>MULTIWFN_EXE</code> / <code>Multiwfnpath</code> / <code>MULTIWFN_PATH</code> → 系统 PATH → 程序所在目录及上级 → 用户目录（Downloads / Desktop / Documents / software / apps）→ C~H 盘根目录及其常见子目录（software / apps / tools / chem / Program Files / Program Files (x86)），支持 <code>Multiwfn</code> 目录下一层嵌套（如 <code>X:\Multiwfn\Multiwfn_3.8_bin_Win64</code>）。</li>
+          <li>成功后配置区显示绿色「可执行文件已连接」并回显探测到的 Multiwfn 版本与发布日期；未找到时界面会给出分步指引与环境变量示例，可在路径输入框手动粘贴 <code>Multiwfn.exe</code> 完整路径并保存。</li>
+          <li>路径安全校验：仅接受文件名为 <code>Multiwfn / Multiwfn.exe / Multiwfn_noGUI / Multiwfn_noGUI.exe</code> 的普通文件，拒绝其他可执行文件以防误配置。</li>
+          <li>如需载入 Gaussian <code>.chk</code> 或 ORCA <code>.gbw/.json</code>，请确保 <code>formchk</code> / <code>orca_2mkl</code>（及 <code>orca_2json</code>）位于 PATH，或在 Multiwfn 安装目录的 <code>settings.ini</code> 中设置 <code>formchkpath=</code> 等路径；WaveCraft 会自动转换后再解析。</li>
+          <li>「默认线程数」建议不超过物理核心数；「Multiwfn 超时(秒)」填 <code>0</code> 表示不限制（大体系推荐），正数则到时终止整个进程树（包含 cubegen 子进程）。</li>
+        </ol>
+        <div class="codeblock"><pre># Windows PowerShell：设置用户级环境变量（按实际路径修改）
+[Environment]::SetEnvironmentVariable("WAVECRAFT_MULTIWFN_PATH", "X:\Multiwfn\Multiwfn_3.8_bin_Win64\Multiwfn.exe", "User")
+
+# Linux / macOS
+export WAVECRAFT_MULTIWFN_PATH=/opt/Multiwfn/Multiwfn_noGUI</pre></div>
+        <div class="tip"><strong>提示：</strong>设置环境变量后需要重启 WaveCraft 才能使后端读取到新值；若自动扫描失败但路径确实存在，请检查当前用户是否有读取/执行权限，以及文件名是否被改写。</div>
+        <div class="link-row">
+          <a href="http://sobereva.com/multiwfn/" target="_blank" rel="noopener">Multiwfn 官网 ↗</a>
+          <a href="http://sobereva.com/multiwfn/overview.html" target="_blank" rel="noopener">功能介绍 ↗</a>
+          <a href="http://sobereva.com/multiwfn/manual/" target="_blank" rel="noopener">官方 HTML 手册 ↗</a>
+          <a href="http://sobereva.com/multiwfn/misc/Multiwfn_manual_2026.12.11.pdf" target="_blank" rel="noopener">官方手册 PDF ↗</a>
+          <a href="http://bbs.keinsci.com/wfn" target="_blank" rel="noopener">思想家公社论坛 ↗</a>
+        </div>
+      </section>
+
+      <section class="doc-section" id="formats">
+        <h2><span class="tag">03 · 格式</span> 波函数格式与能力矩阵</h2>
+        <p class="summary">加载文件后，文件中心会显示「当前格式能力」面板，逐项说明哪些分析可用、哪些不可用、为什么不可用以及如何补救。面板判断基于本次文件真实解析结果（几何、能量、轨道本征值、频率、激发态、热化学等标记），不做猜测。</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>格式</th><th>几何</th><th>波函数分析*</th><th>轨道能级</th><th>振动光谱</th><th>电子光谱</th><th>热化学</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td><code>.fchk / .fch</code>（Gaussian）</td><td class="ok">✓</td><td class="ok">✓ 完整</td><td class="ok">✓</td><td>取决于内容</td><td>取决于内容</td><td>取决于内容</td></tr>
+              <tr><td><code>.wfn / .wfx / .mwfn / .molden(.input)</code></td><td class="ok">✓</td><td class="ok">✓ 完整</td><td class="ok">✓</td><td>—</td><td>—</td><td>—</td></tr>
+              <tr><td><code>.gbw / .json</code>（ORCA）</td><td>✓（自动转换）</td><td>✓（自动转换）</td><td>✓（转换后）</td><td>—</td><td>—</td><td>—</td></tr>
+              <tr><td><code>.chk</code>（Gaussian）</td><td>✓（需 formchk）</td><td>✓（转换后）</td><td>✓（转换后）</td><td>—</td><td>—</td><td>—</td></tr>
+              <tr><td><code>.log / .out</code>（Gaussian / ORCA）</td><td class="ok">✓</td><td class="no">✗ 不含 MO 系数</td><td>✓ 若日志打印本征值</td><td>✓ 若含 freq</td><td>✓ 若含 TD-DFT</td><td>✓ 若含热化学</td></tr>
+              <tr><td><code>.xyz / .pdb / .mol / .cml</code></td><td class="ok">✓</td><td class="no">✗</td><td class="no">✗</td><td>—</td><td>—</td><td>—</td></tr>
+              <tr><td><code>.gjf / .com</code>（Gaussian 输入）</td><td class="ok">✓</td><td class="no">✗</td><td class="no">✗</td><td>—</td><td>—</td><td>—</td></tr>
+              <tr><td><code>.cub / .cube</code></td><td>—</td><td class="no">✗</td><td class="no">✗</td><td>—</td><td>—</td><td>—</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="summary">* 波函数分析包括：HOMO/LUMO 轨道等值面、原子电荷（Hirshfeld / ADCH / CM5 / RESP）、键级（Mayer / Wiberg / Fuzzy / IBSI）、ESP 表面、AIM 拓扑、IGMH / RDG / NCI、NTO 等需要基函数与 MO 系数的功能。</p>
+        <div class="grid-cards">
+          <div class="mini-card">
+            <h3>Gaussian 日志（.log/.out）</h3>
+            <p>可解析几何、SCF 能量、打印的轨道本征值、振动频率与 TD-DFT 激发态标记，因此支持结构预览、能隙/能级阶梯/DOS、IR/Raman/UV-Vis/ECD 光谱。若日志中没有打印轨道本征值，HOMO/LUMO 会如实显示「—」。轨道等值面、电荷、键级、ESP、AIM、IGMH 必须提供波函数文件。</p>
+          </div>
+          <div class="mini-card">
+            <h3>补齐波函数文件</h3>
+            <p>Gaussian：任务结束后运行 <code>formchk job.chk job.fchk</code>，载入生成的 .fchk 即可解锁全部功能。ORCA：运行 <code>orca_2mkl job -molden</code> 生成 <code>job.molden.input</code>。</p>
+          </div>
+          <div class="mini-card">
+            <h3>.chk / .gbw 自动转换</h3>
+            <p>WaveCraft 自动调用 formchk / orca_2mkl（.json 额外调用 orca_2json）。请把对应程序加入 PATH，或在 Multiwfn <code>settings.ini</code> 配置 <code>formchkpath=</code>、<code>orca_2mklpath=</code>。</p>
+          </div>
+          <div class="mini-card">
+            <h3>仅几何 / 输入 / cube</h3>
+            <p>只含坐标或格点，无法直接做电子结构分析。请先做单点计算（Gaussian 建议 <code>#p B3LYP/def2SVP pop=full</code> 或按研究需要选择泛函/基组）并导出波函数文件。</p>
+          </div>
+        </div>
+        <div class="codeblock"><pre># Gaussian：从 chk 生成 fchk
+formchk job.chk job.fchk
+
+# ORCA：从 gbw 生成 Molden 文件
+orca_2mkl job -molden</pre></div>
+      </section>
+
+      <section class="doc-section" id="filehub">
+        <h2><span class="tag">04 · 文件中心</span> 文件中心与能力面板</h2>
+        <p class="summary">文件中心是统一入口：打开本地文件/示例文件或拖拽上传，查看分子几何与关键指标（电子能量、电子数、HOMO-LUMO、原子数与键数），并即时看到当前文件的能力矩阵与补救建议。</p>
+        <ol class="steps">
+          <li>通过文件路径输入、系统文件选择框或拖拽上传打开 <code>.fchk/.fch/.wfn/.wfx/.mwfn/.molden/.log/.out/.xyz/.pdb/.gjf</code> 等文件；也可从示例列表快速载入演示体系。</li>
+          <li>解析完成后，常规指标卡片显示文件名、扩展名、原子/键数量、能量等；「当前格式能力」面板用状态标签展示可用分析（三维结构预览、电子能量、轨道能级/DOS、HOMO-LUMO 能隙、HOMO/LUMO 轨道与等值面、电荷、键级、ESP/AIM、弱相互作用、IR/Raman、UV-Vis/ECD、热化学等）。</li>
+          <li>不可用项会显示具体原因（例如「文本日志不含基组与 MO 系数」）和针对该格式的补救命令；进入相关分析工作区时也会展示相同上下文提示，避免误解为程序故障。</li>
+          <li>最近打开的文件自动记录（最多 16 条），示例目录可用 <code>WAVECRAFT_EXAMPLES_DIR</code> 指定。</li>
+        </ol>
+        <div class="note"><strong>说明：</strong>HOMO-LUMO 显示「—」不一定是错误：对文本日志而言，若日志未打印或未匹配到轨道本征值就无从给出能级；对波函数文件，则请确认 Multiwfn 已正确连接并能被后端调用。</div>
+      </section>
+
+      <section class="doc-section" id="structure">
+        <h2><span class="tag">05 · 三维与轨道</span> 三维结构、分子轨道与 ESP 等值面</h2>
+        <p class="summary">结构与轨道工作区提供 Three.js WebGL 三维结构预览、键级渲染、表格到 3D 高亮联动、任意分子轨道等值面；实空间工作区支持自定义网格、ESP 映射与二维切片。</p>
+        <ol class="steps">
+          <li>旋转 / 缩放 / 平移分子检查几何与键长；元素配色、共价半径自动成键，表格行与 3D 原子之间可双向高亮。</li>
+          <li>选择 HOMO / LUMO / 任意轨道与等值面数值生成正负相位等值面；网格质量与格点可调，质量越高越平滑但耗时和内存越大。</li>
+          <li>ESP 表面映射采用 BGR 色阶：当等值面数值为 <code>0.001</code> a.u. 时优先复用壳层优化结果，改为其他数值会重算完整网格；界面另提供「重算全网格 ESP」单飞按钮，避免重复并发。</li>
+          <li>cubegen 并发线程限制在 4 以内；出现内存不足会自动下调线程（先降到 2，仍失败则禁用）并给出提示；取消或超时会终止整个进程树，防止遗留孤儿进程。</li>
+          <li>「复制脚本」按钮可把当前 Multiwfn 指令序列复制到剪贴板，用于终端复现或写入论文补充材料。</li>
+        </ol>
+        <div class="tip"><strong>提示：</strong>ESP 色标与等值面范围属于可视化参数，默认值仅作为常用起点，不代表普适的定量判据；论文中请记录所用等值面与色标范围。</div>
+      </section>
+
+      <section class="doc-section" id="charges">
+        <h2><span class="tag">06 · 电子结构</span> 原子电荷、键级、拓扑与激发态分析</h2>
+        <p class="summary">电荷工作区支持 Hirshfeld / ADCH / CM5 / RESP 等方案；键级工作区支持 Mayer / Wiberg / Fuzzy / IBSI 等；Advanced 工作区覆盖 AIM 拓扑、芳香性、平面性（MPP/SDP）、CDFT 等。</p>
+        <ol class="steps">
+          <li>原子电荷：选择方案后运行 Multiwfn，表格显示原子序号、元素与电荷，可导出 CSV 与复制脚本。不同电荷方案的定义和数值尺度不同，请勿混用阈值或直接比较绝对值。</li>
+          <li>键级：结果按原子对列出并可排序；点击表格行/原子会在 3D 视图高亮对应原子或键，便于核对连接关系。</li>
+          <li>平面性：MPP/SDP 基于原子坐标给出整体与逐原子偏离平面的距离，适合讨论共轭骨架扭曲；输入文件仅需几何坐标。</li>
+          <li>AIM 拓扑：展示临界点与路径；芳香性模块输出 NICS、HOMA、BIRD、MCI、PDI、Shannon 指数等。</li>
+          <li>除平面性等纯几何分析外，其余电子结构分析均要求完整波函数文件；若在文本日志下进入这些工作区，界面会直接说明原因并提示生成 .fchk/.molden。</li>
+        </ol>
+      </section>
+
+      <section class="doc-section" id="spectrum">
+        <h2><span class="tag">07 · 光谱</span> DOS 与 IR / Raman / UV-Vis / ECD / VCD 光谱绘图控制</h2>
+        <p class="summary">光谱工作区读取 Gaussian / ORCA 输出中的谐振频率或 TD-DFT 激发态数据，按可调 FWHM 的高斯/洛伦兹展宽生成连续谱与峰位表，并提供论文投稿级的完整绘图控制、坐标轴控制与高分辨率导出。</p>
+        <ol class="steps">
+          <li>选择谱类型（UV-Vis / IR / Raman / ECD / VCD）、展宽函数（Gaussian / Lorentzian）和 FWHM（1~200）后运行；示例 .log/.out 可从示例列表直接载入。</li>
+          <li>「自定义样式」：选择预设、背景（纯白/浅灰/深色/透明无底）、字体族与字号、线宽缩放、字重、配色调色板、坐标轴框（完整边框 / L 型坐标轴）、网格、主色/次色/强调色；支持「应用到全部图表」与导出 PNG（600 DPI）/ SVG / TIFF / PDF / JPEG / WebP。</li>
+          <li>「光谱绘图控制」面板（各谱类型独立记忆在本地）支持：X/Y 轴范围与自动缩放、刻度数量/小数位、自定义轴标题、反向 X 轴（IR 默认按 cm⁻¹ 由高到低）、包络曲线 / 面积填充 / 棒状峰 / 峰位标注的独立显示开关，以及各自颜色、线宽、透明度。</li>
+          <li>峰位标注可设置 Top-N 数量与相对强度阈值（0~100%，相对当前最强峰），避免弱峰标签互相遮挡；可完全关闭标注或棒状峰得到干净的曲线图。</li>
+          <li>UV-Vis 双 Y 轴可显示右侧振子强度 f 轴，并单独设置范围或自动适配。所有开关与数值实时作用于屏幕显示与 SVG/PNG 导出结果。</li>
+          <li>下方峰位表列出位置、强度、波长/能量与标签，可导出 CSV / JSON / Word / LaTeX 供论文与补充材料使用。</li>
+        </ol>
+        <div class="tip"><strong>作图约定建议：</strong>IR 通常以 cm⁻¹ 从高到低（4000 → 400）显示，Raman/UV-Vis 常从低到高；可使用反向 X 轴按需要调整。FWHM 与展宽函数属于可视化参数，论文中应明确写出以便复现；软件不会把任何默认阈值当作科学结论。</div>
+        <div class="warn"><strong>不可用时：</strong>请确认日志/输出确实包含谐振频率或 TD-DFT 激发态信息；仅优化/单点日志不会自动生成光谱。</div>
+      </section>
+
+      <section class="doc-section" id="weak">
+        <h2><span class="tag">08 · 弱相互作用</span> IGMH / RDG / NCI 与自由散点图</h2>
+        <p class="summary">弱相互作用工作区支持 IGMH、RDG、NCI 等分析与 sign(λ₂)ρ 散点图。横轴严格标注为 <code>sign(λ₂)ρ (a.u.)</code>，纵轴为 δg / RDG；未指定片段时界面会持续提醒，避免把分子内作用误当分子间相互作用。</p>
+        <ol class="steps">
+          <li>加载二聚体/多片段波函数后选择 IGMH 或 RDG/NCI；若未填写片段原子（如 <code>1-30</code>）且未明确选择整体体系，界面会显示无片段提醒。</li>
+          <li>IGMH 生成 δg_inter 与 sign(λ₂)ρ 数据（并写出 output.txt），可切换 3D 等值面与自由散点图；散点图支持自由 X/Y 轴范围与图层开关。</li>
+          <li>色标默认与 Multiwfn 官方 <code>IGM_inter.vmd</code> 一致：BGR 色阶，sign(λ₂)ρ 范围 <code>[-0.05, +0.05] a.u.</code>；该范围只是常用默认可视化窗口，可按体系修改为 ±0.03、±0.02 等，并在图注中如实说明。</li>
+          <li>颜色定性含义：蓝端（负值）偏吸引作用（氢键/卤键等），绿区（约 0）对应范德华 / π-π 弱接触，红端（正值）对应电子耗散/排斥或芳环/稠环中心 (RCP) 等拓扑特征，并不必然等于位阻冲突。</li>
+          <li>支持复制 VMD/Tachyon 渲染脚本、表格行与 3D 高亮联动；脚本可在 VMD 中复现论文级球棍 + 等值面出图。</li>
+        </ol>
+        <div class="tip"><strong>严谨性提醒：</strong>定量稳定性结论请结合结合能 ΔE（含 BSSE 校正）、sobEDA / SAPT 或 AIM BCP 等证据；单张 IGMH/RDG 色图适合定性/半定量讨论。等值面数值、透明度与色标范围均为用户可调参数。</div>
+      </section>
+
+      <section class="doc-section" id="ai">
+        <h2><span class="tag">09 · AI 与 CLI</span> AI 智能体与官方 CLI 桥接排障</h2>
+        <p class="summary">AI 工作区支持四种模式：OpenAI 兼容 API、Prompt 接力（免 Key）、本机官方 CLI 桥接（Gemini / Codex / Claude / local-browser-mcp）与本地 Ollama。CLI 桥接直接以参数数组启动官方 CLI，不经过 <code>cmd.exe /C</code>，并带并发管道排空与进程树终止。</p>
+        <div class="grid-cards">
+          <div class="mini-card">
+            <h3>Prompt 接力（推荐零风险）</h3>
+            <p>先在本机运行 Multiwfn 实测计算，生成包含真实数据的科研提示词包，一键复制到任意网页 AI，再把回答粘贴回 WaveCraft 渲染 KaTeX 报告。零 API Key、零封控风险。</p>
+          </div>
+          <div class="mini-card">
+            <h3>本机官方 CLI 桥接</h3>
+            <p>复用已登录的官方 CLI：<code>gemini</code>、<code>codex</code>、<code>claude</code>、<code>local-browser-mcp</code>。先在系统终端完成登录并确认 CLI 可用，再在 WaveCraft 选择并点击「测试桥接」。</p>
+          </div>
+          <div class="mini-card">
+            <h3>本地 Ollama</h3>
+            <p>纯本地推理、零外泄、零费用。先启动 <code>ollama serve</code> 并 <code>ollama pull</code> 一个模型，模型列表会自动同步。</p>
+          </div>
+          <div class="mini-card">
+            <h3>OpenAI 兼容 API</h3>
+            <p>填写接口地址、API Key 与模型 ID；支持拉取模型列表、推理强度、视觉多模态、最大输出与温度设置。密钥只保存在本机配置/浏览器偏好中，请勿提交到 Git。</p>
+          </div>
+        </div>
+        <ol class="steps">
+          <li>界面显示当前提供方的可执行文件路径、将要执行的命令预览与安装/登录步骤；点击「测试桥接」会用固定短提示词实际调用一次（默认 45s），返回耗时、退出码、中文诊断、stderr/stdout 末尾，快速区分未安装、未登录、网络失败或服务端策略限制。</li>
+          <li><strong>Gemini 个人账号重要变化：</strong>Google 已停止 Gemini CLI 对个人 Google 账号（Gemini Code Assist for individuals）的免 Key OAuth 通道，CLI 会退出并提示 “This client is no longer supported for Gemini Code Assist for individuals… migrate to the Antigravity”。遇到该错误请改用 Codex CLI / Claude Code CLI / Ollama / OpenAI 兼容 API / Prompt 接力；Google Cloud / Enterprise 账号需设置 <code>GOOGLE_CLOUD_PROJECT</code> 或 <code>GOOGLE_CLOUD_PROJECT_ID</code> 并完成企业登录。</li>
+          <li>WaveCraft 为 Gemini CLI 注入 <code>GEMINI_CLI_TRUST_WORKSPACE=true</code>（避免非交互模式下因目录未信任而 exit 55）、<code>NO_COLOR=1</code>、<code>FORCE_COLOR=0</code>、<code>TERM=xterm-256color</code>；为其他 CLI 也关闭颜色噪声以便稳定解析输出。</li>
+          <li>超时与取消：CLI 桥接超时默认 120s（可在 15~600s 调整）；超时或取消会通过 <code>taskkill /F /T</code>（Windows）终止整个进程树，包括可能 lingering 的 MCP 子进程，避免界面一直停在「思考中」。等待时界面显示已等待秒数与超时上限提示。</li>
+          <li>llmTimeoutSecs（默认 120s，10~600s）、Multiwfn 超时（0 = 不限制）、max_tokens 与 temperature 均在配置面板可调；弱相互作用问题会按需调用 Multiwfn IGMH 并注入实测散点统计，不会擅自执行未请求的重计算。</li>
+        </ol>
+        <div class="codeblock"><pre># 自行在终端逐项验证（登录后确认能正常回答）
+codex login
+codex exec --skip-git-repo-check "Reply OK only"
+claude -p "Reply OK only"
+gemini -p "Reply OK only"
+
+# local-browser-mcp 需要本机 Chrome/Edge 已登录并允许 CDP 调试
+# 本地 Ollama
+ollama serve
+ollama pull qwen2.5:7b</pre></div>
+        <div class="tip"><strong>提示：</strong>AI 输出仅作辅助分析，任何数值请以 Multiwfn 原始输出与人工核对为准。若 CLI 安装/升级后新开终端可用但 WaveCraft 仍找不到，请重启 WaveCraft 以刷新环境变量。</div>
+      </section>
+
+      <section class="doc-section" id="remote">
+        <h2><span class="tag">10 · 远程</span> Linux 服务器、SSH 与调度器</h2>
+        <p class="summary">「Linux 服务器」工作区通过标准 SSH（密码、私钥或本地 WSL）连接远程节点，探测并切换远端 Multiwfn 路径，支持 SFTP 上传/下载、远程目录浏览、调度器（SGE / Slurm / PBS）感知的作业提交与日志读取。</p>
+        <ol class="steps">
+          <li>新建配置：主机、端口（默认 22）、用户名、密码或私钥路径；WSL 模式可选择发行版。推荐 SSH 私钥并妥善保护私钥文件权限。</li>
+          <li>点击「测试连接」：后端返回远程主目录、uname、CPU 型号/核心数、探测到的调度器与候选 Multiwfn 路径，可一键切换到远端 Multiwfn。</li>
+          <li>文件面板浏览远端目录（自动识别量子化学扩展名），支持上传本地波函数/输入文件与下载远端结果（.log/.out/.fchk 等）。</li>
+          <li>终端面板感知当前 shell 与调度器环境，支持查看作业输出与读取日志；可将远端生成的波函数文件下载到本地后按第 03 节能力矩阵继续分析。</li>
+          <li>禁止直连 22 端口的 Web 超算/受限网关，可参考 HPC Web Copilot 的浏览器终端协同方案；WaveCraft 本机仅负责标准 SSH 连接与文件传输。</li>
+        </ol>
+        <div class="warn"><strong>安全：</strong>不要把服务器密码或私钥写入仓库、截图或共享配置；服务器配置保存在本机用户数据目录。</div>
+      </section>
+
+      <section class="doc-section" id="export">
+        <h2><span class="tag">11 · 导出与界面</span> 导出中心、图表样式与自适应界面</h2>
+        <p class="summary">图表与 3D 视图支持论文级导出；界面面板可拖拽/自适应调整，不预设固定面板尺寸，并提供外观主题系统。</p>
+        <ol class="steps">
+          <li>图表导出：PNG（最高 600 DPI）、SVG（矢量，可继续用 Illustrator / Inkscape 编辑）、TIFF、PDF、JPEG、WebP；透明背景与当前图层可见性会同步反映到导出文件。</li>
+          <li>样式工具栏统一管理预设、背景/透明底、字体族与字号、线宽缩放、字重、调色板、坐标轴框、网格、主/次/强调色，并可「应用到全部图表」确保多图风格一致。</li>
+          <li>3D 视图可导出当前相机画面或复制 Multiwfn / VMD 脚本；AI 报告支持 Markdown + KaTeX 公式渲染与导出。</li>
+          <li>工作区拆分面板可拖动分隔条调整比例；手册抽屉左边缘可拖拽自由调整宽度并本地记忆；最大化按钮可在专注与标准布局间切换。</li>
+          <li>外观设置支持主题/配色/界面密度，可跟随系统或手动切换；偏好保存在浏览器本地或配置文件，升级版本不丢失。</li>
+        </ol>
+      </section>
+
+      <section class="doc-section" id="faq">
+        <h2><span class="tag">12 · FAQ</span> 常见问题与故障排查</h2>
+        <details class="faq" open>
+          <summary>页面提示无法连接 WaveCraft 本地引擎</summary>
+          <p>确认启动 <code>wavecraft-gui</code> 的终端仍在运行，并核对终端打印的实际监听端口；刷新浏览器；如果刚重启服务，请刷新页面重新获取会话令牌。</p>
+        </details>
+        <details class="faq">
+          <summary>访问 API 返回 401 未授权</summary>
+          <p>本地 API 受会话令牌保护，页面会自动获取并刷新令牌；若持续出现，请刷新页面，或确认没有多个不同源的标签页/代理覆盖会话。</p>
+        </details>
+        <details class="faq">
+          <summary>文件中心显示「未检测到 Multiwfn」</summary>
+          <p>先点击「自动扫描并连接」；若仍失败，手动粘贴 <code>Multiwfn.exe</code> 完整路径并保存，或设置 <code>WAVECRAFT_MULTIWFN_PATH</code> 后重启 WaveCraft。确认文件名与路径权限正确，且路径不含多余引号。</p>
+        </details>
+        <details class="faq">
+          <summary>HOMO/LUMO 或能隙显示「—」</summary>
+          <p>文本日志需要日志里实际打印了 orbital eigenvalues；更推荐载入 <code>.fchk/.wfn/.molden</code>。对波函数文件仍为空时，检查 Multiwfn 是否已连接并能被后端调用，以及文件是否完整。</p>
+        </details>
+        <details class="faq">
+          <summary>轨道 / ESP / 电荷 / 键级 / IGMH 提示不可用</summary>
+          <p>当前文件很可能是 <code>.log/.out/.xyz/.gjf</code> 等不含基函数与 MO 系数的格式。按文件中心「当前格式能力」面板的补救命令运行 <code>formchk</code> 或 <code>orca_2mkl</code>，生成波函数文件后重新载入。</p>
+        </details>
+        <details class="faq">
+          <summary>载入 .chk 或 ORCA .gbw 失败</summary>
+          <p>WaveCraft 需要调用 <code>formchk</code> / <code>orca_2mkl</code> / <code>orca_2json</code>。请把这些程序加入 PATH，或在 Multiwfn 的 <code>settings.ini</code> 中配置 <code>formchkpath=</code>、<code>orca_2mklpath=</code>、<code>orca_2jsonpath=</code>。</p>
+        </details>
+        <details class="faq">
+          <summary>CLI 桥接测试失败或 Gemini CLI 报不再支持个人账号</summary>
+          <p>查看测试结果中的中文诊断与 stderr 末尾：未安装→检查 PATH 后重启；未登录→在终端执行对应登录命令；目录未信任→WaveCraft 已注入 <code>GEMINI_CLI_TRUST_WORKSPACE=true</code>，仍失败可手动运行一次 CLI；若提示 “no longer supported for Gemini Code Assist for individuals”，说明个人账号免 Key 通道已停服，请改用 Codex / Claude / Ollama / OpenAI 兼容 API / Prompt 接力。</p>
+        </details>
+        <details class="faq">
+          <summary>AI 一直显示「思考中」</summary>
+          <p>查看等待计时与超时上限；CLI 超时会自动终止整个进程树并返回诊断。可适当增大 cliTimeoutSecs（15~600）或改用更稳定的模式（Prompt 接力 / Ollama / 兼容 API）。</p>
+        </details>
+        <details class="faq">
+          <summary>Multiwfn 计算卡住或需要中止</summary>
+          <p>在任务面板点击取消，后端会终止 Multiwfn 及其 cubegen 等子进程；当 Multiwfn 超时设为 0 时不会自动终止，需要手动取消。</p>
+        </details>
+        <details class="faq">
+          <summary>中文路径、空格或导出图片模糊</summary>
+          <p>建议 Multiwfn 与工作目录使用纯英文无空格路径。导出图片优先用 SVG/PDF 矢量格式；位图请选择 PNG 600 DPI 并在导出前最大化图表。</p>
+        </details>
+        <details class="faq">
+          <summary>如何重置配置？</summary>
+          <p>备份并删除用户数据目录下的 <code>config/wavecraft_config.json</code>，重启 WaveCraft 即可重新自动探测 Multiwfn 与示例目录。</p>
+        </details>
+        <div class="tip"><strong>提交反馈前：</strong>建议先用示例文件运行一次并记录 WaveCraft 版本（终端/关于）、Multiwfn 版本与完整报错文本，便于快速定位。</div>
+      </section>
+
+      <div class="link-row" style="margin-top:22px;">
+        <a class="btn btn-primary" href="./index.html">← 返回 WaveCraft 首页</a>
+        <a class="btn" href="https://github.com/yangdw2024/WaveCraft" target="_blank" rel="noopener">GitHub 仓库 ↗</a>
+        <a class="btn" href="https://yangdw2024.github.io/agy-marketplace/" target="_blank" rel="noopener">项目总站 ↗</a>
+        <a class="btn" href="http://sobereva.com/multiwfn/manual/" target="_blank" rel="noopener">Multiwfn 官方手册 ↗</a>
+      </div>
+    </article>
+  </div>
+
+  <footer class="site-foot">
+    <span>© 2026 yangdw2024 · WaveCraft 中文使用手册</span>
+    <span><a href="./index.html">项目首页</a> · <a href="./TUTORIAL.md">TUTORIAL</a> · <a href="./VALIDATION.md">VALIDATION</a></span>
+  </footer>
+
+  <script>
+    (function () {
+      const input = document.getElementById('manual-search');
+      const sections = Array.from(document.querySelectorAll('section.doc-section'));
+      const faqs = Array.from(document.querySelectorAll('details.faq'));
+      const tocLinks = Array.from(document.querySelectorAll('#toc a'));
+
+      function applySearch() {
+        const q = (input.value || '').trim().toLowerCase();
+        sections.forEach((sec) => {
+          if (!q) {
+            sec.classList.remove('hidden-by-search');
+            faqs.forEach((f) => { if (sec.contains(f)) f.style.display = ''; });
+            return;
+          }
+          const text = sec.textContent.toLowerCase();
+          const direct = text.includes(q);
+          let anyFaq = false;
+          if (!direct) {
+            faqs.forEach((f) => {
+              if (sec.contains(f)) {
+                const hit = f.textContent.toLowerCase().includes(q);
+                f.style.display = hit ? '' : 'none';
+                if (hit) { f.open = true; anyFaq = true; }
+              }
+            });
+          } else {
+            faqs.forEach((f) => { if (sec.contains(f)) f.style.display = ''; });
+          }
+          sec.classList.toggle('hidden-by-search', !direct && !anyFaq);
+        });
+        tocLinks.forEach((a) => {
+          const id = a.getAttribute('href').slice(1);
+          const sec = document.getElementById(id);
+          a.style.opacity = sec && sec.classList.contains('hidden-by-search') ? '0.35' : '1';
+        });
+      }
+      input.addEventListener('input', applySearch);
+
+      const observer = new IntersectionObserver((entries) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) {
+            tocLinks.forEach((a) => a.classList.toggle('active', a.getAttribute('href') === '#' + entry.target.id));
+          }
+        });
+      }, { rootMargin: '-20% 0px -70% 0px' });
+      sections.forEach((s) => observer.observe(s));
+    })();
+  </script>
+</body>
+</html>

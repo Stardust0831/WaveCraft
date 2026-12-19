@@ -125,6 +125,36 @@ pub struct WavefunctionSummary {
     pub beta_gap_ev: Option<f64>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct FormatCapabilities {
+    pub source_extension: String,
+    pub format_family: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub converted_from: Option<String>,
+    pub has_geometry: bool,
+    pub has_energy: bool,
+    pub has_wavefunction: bool,
+    pub has_orbital_energies: bool,
+    pub has_homo_lumo: bool,
+    pub has_vibrational_frequencies: bool,
+    pub has_excited_states: bool,
+    pub has_thermochemistry: bool,
+    pub wavefunction_note: String,
+    pub supported_analyses: Vec<String>,
+    pub limitations: Vec<String>,
+    pub remediation: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FormatMarkers {
+    pub geometry: bool,
+    pub energy: bool,
+    pub vibrational: bool,
+    pub excited: bool,
+    pub thermochemistry: bool,
+    pub orbital_table: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrbitalInfo {
     pub index: usize,
@@ -632,6 +662,74 @@ pub fn parse_xyz_text(text: &str) -> Vec<Atom3D> {
         }
     }
     atoms
+}
+
+/// Lightweight marker scan over text-based quantum chemistry logs (.out/.log). It lets the
+/// inspection result honestly report which analyses are possible (frequencies, TD-DFT excited
+/// states, thermochemistry, printed orbital eigenvalues) without requiring a Multiwfn run.
+pub fn scan_format_markers(path: &Path) -> FormatMarkers {
+    let mut markers = FormatMarkers::default();
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    if !matches!(ext.as_str(), "out" | "log") {
+        return markers;
+    }
+    let Ok(file) = fs::File::open(path) else {
+        return markers;
+    };
+    let reader = std::io::BufReader::with_capacity(128 * 1024, file);
+    for line in LossyLines::new(reader) {
+        if line.contains("Standard orientation:")
+            || line.contains("Input orientation:")
+            || line.contains("CARTESIAN COORDINATES (ANGSTROEM)")
+            || line.contains("CARTESIAN COORDINATES (A.U.)")
+        {
+            markers.geometry = true;
+        }
+        if line.contains("SCF Done:")
+            || line.contains("FINAL SINGLE POINT ENERGY")
+            || line.contains("Total Energy")
+            || line.contains("E(B3LYP)")
+            || line.contains("E(UHF)")
+            || line.contains("E(RHF)")
+        {
+            markers.energy = true;
+        }
+        if line.contains("Frequencies --")
+            || line.contains("VIBRATIONAL FREQUENCIES")
+            || line.contains("NORMAL MODES")
+            || line.contains("IR SPECTRUM")
+            || line.contains("RAMAN SPECTRUM")
+        {
+            markers.vibrational = true;
+        }
+        if (line.contains("Excited State") && (line.contains("f=") || line.contains("eV")))
+            || line.contains("ABSORPTION SPECTRUM VIA TRANSITION ELECTRIC DIPOLE MOMENTS")
+            || line.contains("TD-DFT/TDA EXCITED STATES")
+            || line.contains("ORCA EXCITED STATES")
+            || line.contains("CIS/TD")
+        {
+            markers.excited = true;
+        }
+        if line.contains("Zero-point correction=")
+            || line.contains("Thermal correction to Gibbs Free Energy=")
+            || line.contains("Sum of electronic and thermal Free Energies=")
+            || line.contains("GIBBS FREE ENERGY")
+            || line.contains("Final Gibbs free energy")
+        {
+            markers.thermochemistry = true;
+        }
+        if line.contains("eigenvalues --")
+            || line.contains("ORBITAL ENERGIES")
+            || (line.contains("Alpha") && line.contains("virt."))
+        {
+            markers.orbital_table = true;
+        }
+    }
+    markers
 }
 
 /// Fast direct parser for quantum chemistry formats. Uses BufReader streaming with early exit
@@ -1362,8 +1460,69 @@ fn parse_gaussian_log_stream<R: BufRead>(reader: R) -> (Vec<Atom3D>, Wavefunctio
     let mut current_frame: Vec<Atom3D> = Vec::new();
     let mut in_orientation = false;
     let mut dash_count = 0;
+    let mut alpha_occ: Vec<f64> = Vec::new();
+    let mut alpha_virt: Vec<f64> = Vec::new();
+    let mut beta_occ: Vec<f64> = Vec::new();
+    let mut beta_virt: Vec<f64> = Vec::new();
 
     for line in LossyLines::new(reader) {
+        // Gaussian prints orbital eigenvalues as "Alpha  occ. eigenvalues -- ..." /
+        // "Alpha virt. eigenvalues -- ..." (and Beta equivalents for unrestricted jobs).
+        // Extract them so text-only frequency/optimization logs can still show HOMO-LUMO
+        // and DOS/PDOS levels even without a separate .fchk wavefunction file.
+        if let Some(after) = line
+            .split_once("Alpha  occ. eigenvalues --")
+            .or_else(|| line.split_once("Alpha occ. eigenvalues --"))
+            .map(|(_, r)| r)
+        {
+            if !alpha_virt.is_empty() || !beta_occ.is_empty() || !beta_virt.is_empty() {
+                alpha_occ.clear();
+                alpha_virt.clear();
+                beta_occ.clear();
+                beta_virt.clear();
+            }
+            for tok in after.split_whitespace() {
+                if let Ok(v) = tok.parse::<f64>() {
+                    if v.is_finite() {
+                        alpha_occ.push(v);
+                    }
+                }
+            }
+        } else if let Some(after) = line
+            .split_once("Alpha virt. eigenvalues --")
+            .map(|(_, r)| r)
+        {
+            for tok in after.split_whitespace() {
+                if let Ok(v) = tok.parse::<f64>() {
+                    if v.is_finite() {
+                        alpha_virt.push(v);
+                    }
+                }
+            }
+        } else if let Some(after) = line
+            .split_once("Beta  occ. eigenvalues --")
+            .or_else(|| line.split_once("Beta occ. eigenvalues --"))
+            .map(|(_, r)| r)
+        {
+            for tok in after.split_whitespace() {
+                if let Ok(v) = tok.parse::<f64>() {
+                    if v.is_finite() {
+                        beta_occ.push(v);
+                    }
+                }
+            }
+        } else if let Some(after) = line
+            .split_once("Beta virt. eigenvalues --")
+            .map(|(_, r)| r)
+        {
+            for tok in after.split_whitespace() {
+                if let Ok(v) = tok.parse::<f64>() {
+                    if v.is_finite() {
+                        beta_virt.push(v);
+                    }
+                }
+            }
+        }
         if line.contains("Standard orientation:") || line.contains("Input orientation:") {
             in_orientation = true;
             dash_count = 0;
@@ -1421,7 +1580,65 @@ fn parse_gaussian_log_stream<R: BufRead>(reader: R) -> (Vec<Atom3D>, Wavefunctio
 
     summary.num_atoms = Some(current_frame.len());
     summary.formula = Some(compute_formula(&current_frame));
-    (current_frame, summary, Vec::new())
+
+    let mut orbitals: Vec<OrbitalInfo> = Vec::new();
+    let has_beta_table = !beta_occ.is_empty() || !beta_virt.is_empty();
+    if !alpha_occ.is_empty() || !alpha_virt.is_empty() || has_beta_table {
+        if has_beta_table {
+            let push_spin = |orbitals: &mut Vec<OrbitalInfo>,
+                             occ_list: &[f64],
+                             virt_list: &[f64],
+                             spin: &str,
+                             offset: usize,
+                             tag: &str| {
+                let n_occ = occ_list.len();
+                for (i, &eh) in occ_list.iter().chain(virt_list.iter()).enumerate() {
+                    let local_idx = i + 1;
+                    orbitals.push(OrbitalInfo {
+                        index: offset + local_idx,
+                        energy_hartree: eh,
+                        energy_ev: eh * HARTREE_TO_EV,
+                        occupancy: if i < n_occ { 1.0 } else { 0.0 },
+                        spin_type: spin.to_string(),
+                        label: tag_spin_orbital_label(local_idx, n_occ, tag),
+                    });
+                }
+            };
+            push_spin(&mut orbitals, &alpha_occ, &alpha_virt, "Alpha", 0, "α");
+            let offset = alpha_occ.len() + alpha_virt.len();
+            let beta_occ_use = if beta_occ.is_empty() {
+                &alpha_occ
+            } else {
+                &beta_occ
+            };
+            let beta_virt_use = if beta_virt.is_empty() {
+                &alpha_virt
+            } else {
+                &beta_virt
+            };
+            push_spin(&mut orbitals, beta_occ_use, beta_virt_use, "Beta", offset, "β");
+            summary.is_unrestricted = Some(true);
+        } else {
+            let n_occ = alpha_occ.len();
+            for (i, &eh) in alpha_occ.iter().chain(alpha_virt.iter()).enumerate() {
+                let idx = i + 1;
+                orbitals.push(OrbitalInfo {
+                    index: idx,
+                    energy_hartree: eh,
+                    energy_ev: eh * HARTREE_TO_EV,
+                    occupancy: if i < n_occ { 2.0 } else { 0.0 },
+                    spin_type: "A+B".to_string(),
+                    label: tag_orbital_label(idx, n_occ),
+                });
+            }
+            summary.is_unrestricted = Some(false);
+        }
+        if summary.wavefunction_type.is_none() {
+            summary.wavefunction_type = Some("Gaussian 日志轨道能级（非波函数文件）".to_string());
+        }
+        enrich_homo_lumo(&mut summary, &orbitals);
+    }
+    (current_frame, summary, orbitals)
 }
 
 fn parse_molden_stream<R: BufRead>(reader: R) -> (Vec<Atom3D>, WavefunctionSummary, Vec<OrbitalInfo>) {

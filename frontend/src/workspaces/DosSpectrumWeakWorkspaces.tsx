@@ -20,6 +20,7 @@ import { ExportToolbar } from '../components/ExportToolbar';
 import { Tooltip } from '../components/Tooltip';
 import { ResizableSplitPane } from '../components/ResizableSplitPane';
 import { ExpandableConsole } from '../components/ExpandableConsole';
+import { CapabilityNotice } from '../components/CapabilityNotice';
 
 export const DosWorkspace: React.FC<{
   inspection: MoleculeInspection | null;
@@ -52,6 +53,11 @@ export const DosWorkspace: React.FC<{
 
   return (
     <div className="space-y-4">
+      <CapabilityNotice
+        inspection={inspection}
+        needs={['orbital_levels']}
+        title="当前文件未解析到轨道能级：无法绘制总态密度 TDOS / PDOS"
+      />
       <div className="glass-panel rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
           <Activity className="w-4 h-4 text-sky-400" />
@@ -248,8 +254,22 @@ export const SpectrumWorkspace: React.FC<{
     }
   };
 
+  const spectrumNeeds =
+    specType === 'IR' || specType === 'Raman' || specType === 'VCD'
+      ? ['spectrum_ir']
+      : ['spectrum_electronic'];
+
   return (
     <div className="space-y-4">
+      <CapabilityNotice
+        inspection={inspection}
+        needs={spectrumNeeds}
+        title={
+          specType === 'IR' || specType === 'Raman' || specType === 'VCD'
+            ? '当前文件未检测到振动频率数据：IR / Raman / VCD 振动光谱不可用'
+            : '当前文件未检测到 TD-DFT 激发态数据：UV-Vis / ECD 电子光谱不可用'
+        }
+      />
       <div className="glass-panel rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
           <Waves className="w-4 h-4 text-violet-400" />
@@ -626,6 +646,11 @@ export const WeakInteractionWorkspace: React.FC<{
 
   return (
     <div className="space-y-4">
+      <CapabilityNotice
+        inspection={inspection}
+        needs={['weak']}
+        title="当前文件不含完整波函数：IGMH / RDG / NCI 弱相互作用分析不可用"
+      />
       {/* Top Configuration & Execution Bar */}
       <div className="glass-panel rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5">

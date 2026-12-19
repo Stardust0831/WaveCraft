@@ -137,6 +137,12 @@ export function App() {
     setHealth(h);
   }, []);
 
+  const refreshEngineState = useCallback(async () => {
+    const [h, cfg] = await Promise.all([api.health(), api.getConfig()]);
+    setHealth(h);
+    setConfig(cfg);
+  }, []);
+
   useEffect(() => {
     (async () => {
       try {
@@ -305,6 +311,7 @@ export function App() {
                 onSelectFile={loadFile}
                 onUploadFile={handleUploadFile}
                 onSaveConfig={handleSaveConfig}
+                onRefreshEngineState={refreshEngineState}
               />
             </div>
           )}

@@ -24,6 +24,8 @@ import type {
   TaskRecord,
   WaveCraftConfig,
   BatchWorkflowRow,
+  MultiwfnAutodetectResult,
+  CliBridgeTestResult,
 } from '../types/quantum';
 
 const BASE = '/api';
@@ -102,6 +104,11 @@ export const api = {
   getConfig: () => reqJson<WaveCraftConfig>('/config'),
   updateConfig: (cfg: WaveCraftConfig) =>
     reqJson<WaveCraftConfig>('/config', { method: 'POST', body: JSON.stringify(cfg) }),
+  autodetectMultiwfn: (params?: { apply?: boolean; dir?: string }) =>
+    reqJson<MultiwfnAutodetectResult>('/multiwfn/autodetect', {
+      method: 'POST',
+      body: JSON.stringify(params || {}),
+    }),
   listExamples: () => reqJson<ExampleFileInfo[]>('/examples'),
   getMenuCatalog: () =>
     reqJson<{ categories: MenuCategory[]; realspace_functions: RealspaceFunctionDef[] }>(
@@ -305,11 +312,14 @@ export const api = {
       official_links: {
         manual_pdf: string;
         manual_page: string;
+        download?: string;
+        overview?: string;
         homepage: string;
         forum_zh: string;
         forum_en: string;
         sobereva_blog: string;
       };
+      wavecraft_manual_online?: string;
       local_manual_detected: boolean;
       local_manual_path?: string | null;
       sobko_kb_detected: boolean;
@@ -764,6 +774,12 @@ export const api = {
         setup_hint: string;
       }>;
     }>('/agent/bridges'),
+
+  testAgentBridge: (params: { provider: string; timeout_secs?: number; prompt?: string }) =>
+    reqJson<CliBridgeTestResult>('/agent/bridges/test', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }),
 
   agentChat: (params: {
     prompt: string;

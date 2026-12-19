@@ -17,7 +17,8 @@ use crate::config::WaveCraftConfig;
 use crate::cube::CubeData;
 use crate::parser::{
     compute_bonds, compute_formula, enrich_homo_lumo, parse_orbitals, parse_wfn_info,
-    parse_xyz_text, quick_inspect_file, Atom3D, BondLink, OrbitalInfo, WavefunctionSummary,
+    parse_xyz_text, quick_inspect_file, scan_format_markers, Atom3D, BondLink,
+    FormatCapabilities, FormatMarkers, OrbitalInfo, WavefunctionSummary,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -69,6 +70,157 @@ pub struct MoleculeInspection {
     pub summary: WavefunctionSummary,
     pub orbitals: Vec<OrbitalInfo>,
     pub raw_output: String,
+    #[serde(default)]
+    pub capabilities: FormatCapabilities,
+}
+
+fn format_family_for(ext: &str) -> &'static str {
+    match ext {
+        "fch" | "fchk" => "Gaussian 格式化检查点波函数 (.fchk/.fch)",
+        "wfn" => "Gaussian WFN 波函数 (.wfn)",
+        "wfx" => "Extended Wavefunction 波函数 (.wfx)",
+        "mwfn" => "Multiwfn 原生波函数 (.mwfn)",
+        "molden" => "Molden 波函数 (.molden / .molden.input)",
+        "gbw" => "ORCA 波函数 (.gbw)",
+        "chk" => "Gaussian 检查点 (.chk)",
+        "json" => "ORCA JSON 波函数 (.json)",
+        "xyz" => "XYZ 几何坐标 (.xyz)",
+        "pdb" => "PDB 结构文件 (.pdb)",
+        "gjf" | "com" => "Gaussian 输入文件 (.gjf/.com)",
+        "cub" | "cube" => "Gaussian cube 三维格点 (.cube)",
+        "out" | "log" => "Gaussian / ORCA 文本输出日志 (.log/.out)",
+        "mol" => "MDL Mol 结构文件 (.mol)",
+        "cml" => "CML 结构文件 (.cml)",
+        _ => "其他 / 未知格式",
+    }
+}
+
+pub fn build_format_capabilities(
+    source_ext: &str,
+    effective_ext: &str,
+    converted_from: Option<String>,
+    summary: &WavefunctionSummary,
+    orbitals: &[OrbitalInfo],
+    atoms: &[Atom3D],
+    markers: &FormatMarkers,
+) -> FormatCapabilities {
+    let wavefunction_exts = ["fch", "fchk", "wfn", "wfx", "mwfn", "molden"];
+    let has_geometry = !atoms.is_empty() || summary.num_atoms.unwrap_or(0) > 0;
+    let has_energy = summary.total_energy_hartree.is_some();
+    let has_orbital_energies = !orbitals.is_empty();
+    let has_homo_lumo =
+        summary.homo_energy_ev.is_some() && summary.lumo_energy_ev.is_some();
+    let has_wavefunction = wavefunction_exts.contains(&effective_ext)
+        || (source_ext == "json" && converted_from.is_some());
+    let has_vibrational_frequencies = markers.vibrational;
+    let has_excited_states = markers.excited;
+    let has_thermochemistry = markers.thermochemistry;
+
+    let mut supported: Vec<String> = Vec::new();
+    let mut limitations: Vec<String> = Vec::new();
+    let mut remediation: Vec<String> = Vec::new();
+
+    if has_geometry {
+        supported.push("三维分子结构预览".to_string());
+    }
+    if has_energy {
+        supported.push("电子能量".to_string());
+    }
+    if has_orbital_energies {
+        supported.push("轨道能级 / TDOS / PDOS".to_string());
+    }
+    if has_homo_lumo {
+        supported.push("HOMO-LUMO 能隙".to_string());
+    }
+    if has_wavefunction {
+        supported.push("HOMO/LUMO 轨道与 NTO 等值面".to_string());
+        supported.push("原子电荷 (Hirshfeld/ADCH/CM5/RESP)".to_string());
+        supported.push("键级 (Mayer/Wiberg/Fuzzy/IBSI)".to_string());
+        supported.push("ESP 表面 / AIM 拓扑".to_string());
+        supported.push("弱相互作用 (IGMH/RDG/NCI)".to_string());
+    }
+    if has_vibrational_frequencies {
+        supported.push("IR / Raman / VCD 振动光谱".to_string());
+    }
+    if has_excited_states {
+        supported.push("UV-Vis / ECD 电子光谱".to_string());
+    }
+    if has_thermochemistry {
+        supported.push("热化学修正 (ZPE / G / H / S)".to_string());
+    }
+
+    let wavefunction_note = if has_wavefunction {
+        "包含完整波函数（基组与分子轨道系数），可供 Multiwfn 执行轨道等值面、电荷、键级、ESP、AIM、IGMH 等全部基于波函数的分析。".to_string()
+    } else if has_orbital_energies && matches!(source_ext, "log" | "out") {
+        "已从日志中解析出打印的轨道本征值，可用于 HOMO-LUMO 能隙、能级阶梯与 DOS/PDOS 展示；但轨道等值面、ESP、AIM、电荷、键级与 IGMH 等需要波函数系数的分析仍不可用。".to_string()
+    } else {
+        "当前文件不包含可由 Multiwfn 读取的波函数系数，仅能使用上方列出的项目。".to_string()
+    };
+
+    if !has_wavefunction {
+        match source_ext {
+            "log" | "out" => {
+                limitations.push(
+                    "文本日志不含基组与 MO 系数，无法计算轨道等值面、ESP、AIM、原子电荷、键级、IGMH/RESP 等基于波函数的分析。".to_string(),
+                );
+                remediation.push(
+                    "Gaussian：在含 chk 的任务结束后运行 `formchk job.chk job.fchk`（或在 Multiwfn 的 settings.ini 配置 formchkpath=）；ORCA：运行 `orca_2mkl job -molden` 生成 job.molden.input。随后载入生成的 .fchk / .molden.input 即可解锁全部波函数分析。".to_string(),
+                );
+            }
+            "xyz" | "pdb" | "mol" | "cml" => {
+                limitations.push(
+                    "仅含原子坐标，不含电子结构/波函数，无法直接做轨道、电荷、能级、弱相互作用或光谱分析。".to_string(),
+                );
+                remediation.push(
+                    "在 Gaussian（如 `#p B3LYP/def2SVP pop=full`）或 ORCA（`! B3LYP def2-SVP`）中对同一结构做单点计算，并保存 .fchk（formchk）或 .molden.input（orca_2mkl -molden）后载入。".to_string(),
+                );
+            }
+            "gjf" | "com" => {
+                limitations.push(
+                    "仅为 Gaussian 输入文件，尚未运行计算，不含能量、轨道、频率或激发态数据。".to_string(),
+                );
+                remediation.push(
+                    "用 Gaussian 运行该输入（按需加入 `freq` / `td`），保存 .chk 后执行 `formchk job.chk job.fchk` 再载入 WaveCraft。".to_string(),
+                );
+            }
+            "cub" | "cube" => {
+                limitations.push(
+                    "仅含三维空间格点数据，不含分子轨道系数与基函数信息。".to_string(),
+                );
+                remediation.push(
+                    "载入生成该 cube 的原始波函数文件（.fchk / .molden.input / .wfn）以进行轨道、电荷与弱相互作用分析。".to_string(),
+                );
+            }
+            _ => {}
+        }
+    } else if !has_orbital_energies {
+        limitations.push("已识别为波函数文件，但本次未能解析出分子轨道能量（可能尚未配置 Multiwfn 或文件结构异常）。请确认 Multiwfn 路径配置正确后重新加载，或检查文件是否完整。".to_string());
+        remediation.push("在首页「Multiwfn 核心配置」中确认可执行文件路径有效，然后重新载入该波函数文件。".to_string());
+    }
+    if !has_vibrational_frequencies && matches!(source_ext, "log" | "out") {
+        remediation.push("如需 IR/Raman 光谱，请在 Gaussian 输入中加入 `freq`（或 ORCA `! Freq`）并载入对应的 .log/.out 输出文件。".to_string());
+    }
+    if !has_excited_states && matches!(source_ext, "log" | "out") {
+        remediation.push("如需 UV-Vis/ECD 光谱，请运行含 TD-DFT 的任务（Gaussian `# td` 或 ORCA `%tddft`）并载入其 .log/.out。".to_string());
+    }
+
+    FormatCapabilities {
+        source_extension: source_ext.to_string(),
+        format_family: format_family_for(if source_ext == "json" { effective_ext } else { source_ext }).to_string(),
+        converted_from,
+        has_geometry,
+        has_energy,
+        has_wavefunction,
+        has_orbital_energies,
+        has_homo_lumo,
+        has_vibrational_frequencies,
+        has_excited_states,
+        has_thermochemistry,
+        wavefunction_note,
+        supported_analyses: supported,
+        limitations,
+        remediation,
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -703,9 +855,11 @@ impl MultiwfnEngine {
 
         let (mut atoms, mut summary, mut orbitals) = quick_inspect_file(path);
         let mut raw_output = String::new();
+        let format_markers = scan_format_markers(path);
 
         let mut multiwfn_err: Option<String> = None;
         let mut orca_conv_err: Option<String> = None;
+        let mut converted_from: Option<String> = None;
         let mut effective_path_buf = PathBuf::from(clean_path);
         let mut effective_ext = extension.clone();
 
@@ -724,6 +878,7 @@ impl MultiwfnEngine {
                 Ok(molden_path) => {
                     effective_path_buf = molden_path;
                     effective_ext = "molden".to_string();
+                    converted_from = Some("ORCA .gbw → .molden.input（orca_2mkl 自动转换）".to_string());
                 }
                 Err(gbw_e) => {
                     // Fallback: check if a sibling <stem>.json (from orca_2json) sits next to the .gbw
@@ -739,6 +894,7 @@ impl MultiwfnEngine {
                             Ok(molden_path) => {
                                 effective_path_buf = molden_path;
                                 effective_ext = "molden".to_string();
+                                converted_from = Some("ORCA .gbw 同目录 .json → .molden.input（orca_2mkl 自动转换）".to_string());
                             }
                             Err(json_e) => {
                                 orca_conv_err = Some(format!("{gbw_e}; 同目录 .json 中转也失败: {json_e}"));
@@ -761,6 +917,7 @@ impl MultiwfnEngine {
                 Ok(fchk_path) => {
                     effective_path_buf = fchk_path;
                     effective_ext = "fchk".to_string();
+                    converted_from = Some("Gaussian .chk → .fchk（formchk 自动转换）".to_string());
                 }
                 Err(chk_e) => {
                     orca_conv_err = Some(chk_e);
@@ -778,6 +935,7 @@ impl MultiwfnEngine {
                 Ok(molden_path) => {
                     effective_path_buf = molden_path;
                     effective_ext = "molden".to_string();
+                    converted_from = Some("ORCA .json → .molden.input（orca_2mkl 自动转换）".to_string());
                 }
                 Err(json_e) => {
                     return Err(format!(
@@ -916,17 +1074,30 @@ impl MultiwfnEngine {
         }
 
         let bonds = compute_bonds(&atoms);
+        if summary.homo_lumo_gap_ev.is_none() && !orbitals.is_empty() {
+            enrich_homo_lumo(&mut summary, &orbitals);
+        }
+        let capabilities = build_format_capabilities(
+            &extension,
+            &effective_ext,
+            converted_from,
+            &summary,
+            &orbitals,
+            &atoms,
+            &format_markers,
+        );
 
         Ok(MoleculeInspection {
             file_path: effective_path_str,
             file_name,
-            extension,
+            extension: extension.clone(),
             file_size,
             atoms,
             bonds,
             summary,
             orbitals,
             raw_output,
+            capabilities,
         })
     }
 

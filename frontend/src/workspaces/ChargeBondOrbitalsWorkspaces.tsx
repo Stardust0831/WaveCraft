@@ -16,6 +16,7 @@ import {
 import { ExportToolbar } from '../components/ExportToolbar';
 import { ResizableSplitPane } from '../components/ResizableSplitPane';
 import { ResizablePanel } from '../components/ResizablePanel';
+import { CapabilityNotice } from '../components/CapabilityNotice';
 
 const CHARGE_METHODS: { id: string; desc: string }[] = [
   { id: 'ADCH', desc: '原子偶极矩校正 Hirshfeld（物理意义与 ESP 重现极佳，综合推荐）' },
@@ -96,6 +97,11 @@ export const ChargeAnalysisWorkspace: React.FC<{
 
   return (
     <div className="space-y-4">
+      <CapabilityNotice
+        inspection={inspection}
+        needs={['charges']}
+        title="当前文件不含完整波函数：原子电荷（Hirshfeld/ADCH/CM5/RESP）分析不可用"
+      />
       <div className="glass-panel rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
           <Zap className="w-4 h-4 text-sky-400" />
@@ -456,6 +462,11 @@ export const BondOrderWorkspace: React.FC<{
 
   return (
     <div className="space-y-4">
+      <CapabilityNotice
+        inspection={inspection}
+        needs={['bonds']}
+        title="当前文件不含完整波函数：键级（Mayer/Wiberg/Fuzzy/IBSI）计算不可用（几何键长/键角/二面角仍可查看）"
+      />
       <div className="glass-panel rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
           <Link2 className="w-4 h-4 text-cyan-400" />
@@ -806,6 +817,10 @@ export const OrbitalAnalysisWorkspace: React.FC<{
 
   return (
     <div className="space-y-4">
+      <CapabilityNotice
+        inspection={inspection}
+        needs={['orbital_levels', 'orbital_surface']}
+      />
       <div className="glass-panel rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
           <Layers className="w-4 h-4 text-violet-400" />

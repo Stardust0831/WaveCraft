@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   BookOpen,
   Bot,
   Brain,
@@ -8,6 +9,7 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  Clock,
   Copy,
   Download,
   Eye,
@@ -22,8 +24,10 @@ import {
   RefreshCw,
   Send,
   Settings2,
+  ShieldAlert,
   Sliders,
   Sparkles,
+  Terminal,
   Trash2,
   Upload,
   User,
@@ -35,7 +39,75 @@ import { Tooltip } from '../components/Tooltip';
 import { ResizablePanel } from '../components/ResizablePanel';
 import { MarkdownViewer } from '../components/MarkdownViewer';
 import { ExportReportModal } from '../components/ExportReportModal';
-import type { MoleculeInspection } from '../types/quantum';
+import type { CliBridgeTestResult, MoleculeInspection } from '../types/quantum';
+
+interface CliSetupGuide {
+  title: string;
+  summary: string;
+  commands: string[];
+  notes: string[];
+  warning?: string;
+}
+
+const CLI_SETUP_GUIDES: Record<string, CliSetupGuide> = {
+  codex: {
+    title: 'OpenAI Codex CLI 配置步骤',
+    summary: '复用已登录的 ChatGPT/Codex 官方 CLI，非交互执行研究提示词。',
+    commands: [
+      'npm install -g @openai/codex',
+      'codex login',
+      'codex exec --skip-git-repo-check "Reply OK only"',
+    ],
+    notes: [
+      '先在本机终端完成 codex login，并确认上面的 exec 命令可以正常返回。',
+      'WaveCraft 以参数数组直接启动 codex，不经过 cmd.exe /C；为非交互模式自动附加 --skip-git-repo-check。',
+      '若安装/升级后新开终端可用但这里仍提示未找到，请重启 WaveCraft 刷新 PATH。',
+    ],
+  },
+  claude: {
+    title: 'Anthropic Claude Code CLI 配置步骤',
+    summary: '复用本机已登录的 Claude Code CLI（Pro/Max 订阅或 API Key）。',
+    commands: [
+      'npm install -g @anthropic-ai/claude-code',
+      'claude',
+      'claude -p "Reply OK only"',
+    ],
+    notes: [
+      '首次运行 claude 完成官方账号登录（也可设置 ANTHROPIC_API_KEY）。',
+      '确认 claude -p "ping" 在终端可正常输出后，再回到 WaveCraft 点击「测试桥接」。',
+      '如遇登录态失效，重新执行 claude 完成认证。',
+    ],
+  },
+  gemini: {
+    title: 'Google Gemini CLI 配置步骤',
+    summary: '官方 Gemini CLI 在本机以非交互 -p 模式调用。',
+    commands: [
+      'npm install -g @google/gemini-cli',
+      'gemini',
+      'gemini -p "Reply OK only"',
+    ],
+    notes: [
+      'WaveCraft 已自动注入 GEMINI_CLI_TRUST_WORKSPACE=true，避免非交互模式因目录未信任直接退出（exit 55）。',
+      '企业版 Gemini Code Assist 账号需设置 GOOGLE_CLOUD_PROJECT 或 GOOGLE_CLOUD_PROJECT_ID 并完成企业登录。',
+      '个人 Google 账号已无法继续使用每题免 Key OAuth 通道（见下方提示），建议优先改用 Codex / Claude / Ollama / Prompt 接力。',
+    ],
+    warning:
+      'Google 已停止 Gemini CLI 对个人 Google 账号（Gemini Code Assist for individuals）的免 Key OAuth 通道，CLI 会提示 “This client is no longer supported for Gemini Code Assist for individuals… migrate to the Antigravity” 并以非零码退出。这不是 WaveCraft 配置错误：请改用 OpenAI Codex CLI、Claude Code CLI、本地 Ollama、OpenAI 兼容 API 或 Prompt 接力。',
+  },
+  local_browser_gemini: {
+    title: 'local-browser-mcp 桥接配置步骤',
+    summary: '通过本地浏览器 MCP 复用已登录的网页版 Gemini。',
+    commands: [
+      'npm install -g local-browser-mcp',
+      '# 确保本机 Chrome / Edge 已登录 Gemini 网页版并允许 CDP 调试',
+    ],
+    notes: [
+      '首次使用请先在系统终端按项目说明完成浏览器授权与登录。',
+      '若子进程占用输出管道，桥接在 CLI 退出后有短暂等待保护；超时或取消时会终止整个进程树。',
+      '若持续失败，可改用更稳定的 Codex / Ollama / Prompt 接力模式。',
+    ],
+  },
+};
 
 interface AiAgentWorkspaceProps {
   inspection: MoleculeInspection | null;
@@ -116,6 +188,8 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
   const promptTextareaRef = useRef<HTMLTextAreaElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
+  const activeCliSetup = CLI_SETUP_GUIDES[cliProvider];
+
   const activeBadgeText = useMemo(() => {
     if (providerMode === 'prompt_handoff') return 'Prompt 接力 · 免API';
     if (providerMode === 'cli_bridge') {
@@ -166,7 +240,12 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
     el.style.overflowY = el.scrollHeight > maxH ? 'auto' : 'hidden';
   }, [inputPrompt]);
   const [running, setRunning] = useState(false);
+  const [elapsedSecs, setElapsedSecs] = useState(0);
   const [actionToast, setActionToast] = useState<string | null>(null);
+  const [bridgeTestBusy, setBridgeTestBusy] = useState(false);
+  const [bridgeTestResult, setBridgeTestResult] = useState<CliBridgeTestResult | null>(null);
+  const [bridgeTestError, setBridgeTestError] = useState<string | null>(null);
+  const [guideOpen, setGuideOpen] = useState(true);
 
   // Auto-scroll messages
   const scrollToBottom = () => {
@@ -176,6 +255,54 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
   useEffect(() => {
     scrollToBottom();
   }, [messages, running]);
+
+  // Elapsed wait timer while an agent request is in flight (shows timeout budget & recovery hint).
+  useEffect(() => {
+    if (!running) return;
+    setElapsedSecs(0);
+    const startedAt = Date.now();
+    const timer = window.setInterval(() => {
+      setElapsedSecs(Math.floor((Date.now() - startedAt) / 1000));
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [running]);
+
+  // Changing CLI provider clears stale bridge-test output so users never read another CLI's result.
+  useEffect(() => {
+    setBridgeTestResult(null);
+    setBridgeTestError(null);
+  }, [cliProvider]);
+
+  const copyCommandText = async (text: string, label = '命令') => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setActionToast(`✅ 已复制${label}`);
+      setTimeout(() => setActionToast(null), 2200);
+    } catch {
+      setActionToast('复制失败：浏览器剪贴板不可用，请手动选择命令复制');
+      setTimeout(() => setActionToast(null), 2800);
+    }
+  };
+
+  const handleTestCliBridge = async () => {
+    if (bridgeTestBusy) return;
+    setBridgeTestBusy(true);
+    setBridgeTestError(null);
+    try {
+      const timeout = Math.min(Math.max(cliTimeoutSecs, 15), 90);
+      const res = await api.testAgentBridge({
+        provider: cliProvider,
+        timeout_secs: timeout,
+      });
+      setBridgeTestResult(res);
+    } catch (e: any) {
+      setBridgeTestError(
+        e?.message || '测试官方 CLI 桥接失败：无法连接 WaveCraft 本地后端，请确认服务仍在运行。'
+      );
+    } finally {
+      setBridgeTestBusy(false);
+    }
+  };
 
   // Auto-probe zero-key local bridges (Official CLIs, Ollama, Server Env, Sobko KB) from actual disk/env
   useEffect(() => {
@@ -191,9 +318,14 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
         }
         if (res?.providers) {
           setBridgesInfo(res.providers);
-          const readyCli = res.providers.find(
-            (p) => p.mode === 'cli_bridge' && p.available && (p.id === 'gemini' || p.id === 'codex' || p.id === 'claude' || p.id === 'local_browser_gemini')
-          );
+          // Prefer Codex / Claude / local-browser over Gemini CLI, whose personal-account
+          // OAuth channel has been deprecated upstream.
+          const cliPreference = ['codex', 'claude', 'local_browser_gemini', 'gemini'];
+          const readyCli =
+            cliPreference
+              .map((id) => res.providers.find((p) => p.id === id))
+              .find((p) => p && p.mode === 'cli_bridge' && p.available) ||
+            res.providers.find((p) => p.mode === 'cli_bridge' && p.available);
           if (readyCli) {
             setCliProvider(readyCli.id as 'gemini' | 'codex' | 'claude' | 'local_browser_gemini');
           }
@@ -386,6 +518,7 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
     const curImages = [...attachedImages];
     setAttachedImages([]);
     setRunning(true);
+    setElapsedSecs(0);
 
     try {
       const res = await api.agentChat({
@@ -427,15 +560,23 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
 
       setMessages((prev) => [...prev, assistantMsg]);
     } catch (e: any) {
+      const baseMsg =
+        e.message || '调用模型超时或网络连接失败，请检查模型 API 地址与密钥。';
+      const modeHint =
+        providerMode === 'cli_bridge'
+          ? `\n\n**排查建议：** 点击上方「测试桥接」查看具体退出码与 stderr；若为 ${cliProvider} 个人账号/目录信任/登录态问题，可切换为 Codex / Claude / Ollama / Prompt 接力。CLI 超时上限当前为 ${cliTimeoutSecs}s（展开设置可调）。`
+          : providerMode === 'openai_api'
+            ? `\n\n**排查建议：** 检查 API 地址、Key 与模型 ID；本地 Ollama 请确认已运行 \`ollama serve\`。也可切换到 Prompt 接力（免 API Key）。`
+            : '\n\n**排查建议：** 请确认本机 Multiwfn 已连接；可稍后重试或切换其他连接引擎。';
       const errorMsg: ChatMessage = {
         id: `error-${Date.now()}`,
         role: 'assistant',
-        content: `❌ **Agent 执行遇到异常**: ${e.message || '调用模型超时或网络连接失败，请检查模型 API 地址与密钥。'}`,
+        content: `❌ **Agent 执行遇到异常**: ${baseMsg}${modeHint}`,
         steps: [
           {
             type: 'error',
             title: '调用失败',
-            detail: e.message || '网络连接被拒绝或 Multiwfn 引擎退出',
+            detail: baseMsg,
           },
         ],
         timestamp: new Date().toLocaleTimeString(),
@@ -709,6 +850,211 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
               <span className="text-cyan-300 font-semibold">CLI 桥接用法：</span>
               无需填写上方 OpenAI API Key。直接在下方输入框发送分析需求，WaveCraft 会先在本机运行 Multiwfn 提取实测数据，再自动调用所选官方 CLI（复用本机 OAuth 登录态）生成科研报告。
             </div>
+
+            {/* Bridge test & step-by-step setup */}
+            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-2.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleTestCliBridge}
+                    disabled={bridgeTestBusy}
+                    className="px-3 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/50 text-cyan-100 text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    title="用固定短提示词实际调用一次所选官方 CLI（不读取任何文件），快速验证登录态、PATH 与退出码"
+                  >
+                    {bridgeTestBusy ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Terminal className="w-3.5 h-3.5" />
+                    )}
+                    <span>{bridgeTestBusy ? '正在实测桥接…' : `测试桥接 (${cliProvider})`}</span>
+                  </button>
+                  <span className="text-[10.5px] text-slate-500">
+                    使用固定提示词「请只回复 OK」实测一次（15~90s 上限，不读写文件）
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setGuideOpen((v) => !v)}
+                  className="inline-flex items-center gap-1 text-[11px] text-sky-300 hover:text-sky-200 cursor-pointer"
+                >
+                  <BookOpen className="w-3.5 h-3.5" />
+                  <span>{guideOpen ? '收起分步配置指引' : '查看分步配置指引'}</span>
+                </button>
+              </div>
+
+              {cliProvider === 'gemini' && (
+                <div className="rounded-lg border border-amber-400/40 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-100 space-y-1.5">
+                  <div className="flex items-center gap-1.5 font-semibold text-amber-200">
+                    <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                    <span>Gemini CLI 个人账号免 Key 通道已停服（重要变化）</span>
+                  </div>
+                  <p className="leading-relaxed text-slate-300">
+                    Google 已停止 Gemini CLI 对个人 Google 账号（Gemini Code Assist for individuals）的免 Key
+                    OAuth 通道，CLI 会提示 “This client is no longer supported for Gemini Code Assist for
+                    individuals… migrate to the Antigravity” 并以非零状态退出。企业版账号需设置{' '}
+                    <code className="text-sky-300">GOOGLE_CLOUD_PROJECT</code> 或{' '}
+                    <code className="text-sky-300">GOOGLE_CLOUD_PROJECT_ID</code>。建议改用下方更稳定的引擎：
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setCliProvider('codex')}
+                      className="px-2 py-1 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-100 font-semibold cursor-pointer"
+                    >
+                      改用 OpenAI Codex CLI
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCliProvider('claude')}
+                      className="px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 cursor-pointer"
+                    >
+                      改用 Claude Code CLI
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProviderMode('prompt_handoff');
+                        setShowConfig(false);
+                      }}
+                      className="px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 cursor-pointer"
+                    >
+                      改用 Prompt 接力（免 API）
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {bridgeTestError && (
+                <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-2 text-[11px] text-rose-200 flex items-start gap-1.5">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>{bridgeTestError}</span>
+                </div>
+              )}
+
+              {bridgeTestResult && (
+                <div
+                  className={`rounded-lg border px-2.5 py-2 space-y-1.5 text-[11px] ${
+                    bridgeTestResult.ok
+                      ? 'border-emerald-400/40 bg-emerald-500/10 text-emerald-100'
+                      : 'border-rose-500/40 bg-rose-500/10 text-rose-100'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 font-semibold">
+                      {bridgeTestResult.ok ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-300" />
+                      ) : (
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-rose-300" />
+                      )}
+                      <span>
+                        {bridgeTestResult.ok
+                          ? `桥接测试成功（${bridgeTestResult.provider}）`
+                          : `桥接测试未通过（${bridgeTestResult.provider}）`}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-[10.5px] font-mono opacity-90">
+                      <span className="inline-flex items-center gap-1">
+                        <Clock className="w-3 h-3" />
+                        {(bridgeTestResult.duration_ms / 1000).toFixed(2)} s
+                      </span>
+                      <span>退出码：{bridgeTestResult.exit_code ?? (bridgeTestResult.timed_out ? '超时' : '—')}</span>
+                      {bridgeTestResult.timed_out && (
+                        <span className="text-amber-300 font-semibold">已超时并终止进程树</span>
+                      )}
+                    </div>
+                  </div>
+
+                  {bridgeTestResult.diagnosis && (
+                    <p className="leading-relaxed text-slate-200">{bridgeTestResult.diagnosis}</p>
+                  )}
+                  {!bridgeTestResult.ok && !bridgeTestResult.diagnosis && (
+                    <p className="leading-relaxed text-slate-300">
+                      {bridgeTestResult.error || 'CLI 返回非零退出码，请查看下方 stderr 末尾定位原因。'}
+                    </p>
+                  )}
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5 text-[10.5px] font-mono">
+                    <div className="rounded bg-slate-950/60 border border-slate-800 px-2 py-1 break-all">
+                      <span className="text-slate-500">可执行文件：</span>
+                      {bridgeTestResult.bin_path || '未在 PATH 中找到'}
+                    </div>
+                    <div className="rounded bg-slate-950/60 border border-slate-800 px-2 py-1 break-all">
+                      <span className="text-slate-500">命令预览：</span>
+                      {bridgeTestResult.command_preview || '—'}
+                    </div>
+                  </div>
+
+                  {bridgeTestResult.ok && bridgeTestResult.output && (
+                    <div className="rounded bg-slate-950/70 border border-slate-800 p-2">
+                      <div className="text-[10px] text-emerald-300 font-semibold mb-1">CLI 实际回复</div>
+                      <pre className="whitespace-pre-wrap break-words text-[10.5px] font-mono text-emerald-100 max-h-32 overflow-y-auto">
+                        {bridgeTestResult.output.slice(0, 1200)}
+                      </pre>
+                    </div>
+                  )}
+
+                  {!bridgeTestResult.ok && bridgeTestResult.stderr_tail && (
+                    <details open className="rounded bg-slate-950/70 border border-slate-800 p-2">
+                      <summary className="cursor-pointer text-[10.5px] font-semibold text-rose-200">
+                        stderr 末尾（排障关键）
+                      </summary>
+                      <pre className="mt-1 whitespace-pre-wrap break-words text-[10px] font-mono text-rose-100 max-h-40 overflow-y-auto">
+                        {bridgeTestResult.stderr_tail}
+                      </pre>
+                    </details>
+                  )}
+                  {!bridgeTestResult.ok && bridgeTestResult.stdout_tail && (
+                    <details className="rounded bg-slate-950/70 border border-slate-800 p-2">
+                      <summary className="cursor-pointer text-[10.5px] font-semibold text-slate-300">
+                        stdout 末尾
+                      </summary>
+                      <pre className="mt-1 whitespace-pre-wrap break-words text-[10px] font-mono text-slate-200 max-h-40 overflow-y-auto">
+                        {bridgeTestResult.stdout_tail}
+                      </pre>
+                    </details>
+                  )}
+                  {!bridgeTestResult.ok && (
+                    <div className="text-[10.5px] text-slate-400 leading-relaxed">
+                      排查顺序：① 在系统终端手动运行上方配置指引中的命令；② 若刚安装或登录，请重启 WaveCraft 刷新环境变量；③
+                      仍失败可展开「超时/片段设置」调大 CLI 超时（15~600s），或切换 Codex / Claude / Ollama / Prompt 接力。
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {guideOpen && activeCliSetup && (
+                <div className="rounded-lg border border-slate-800 bg-slate-900/50 p-2.5 space-y-2 text-[11px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="font-semibold text-slate-100">{activeCliSetup.title}</div>
+                      <div className="text-[10.5px] text-slate-400">{activeCliSetup.summary}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => copyCommandText(activeCliSetup.commands.join('\n'), '配置命令')}
+                      className="px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10.5px] text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Copy className="w-3 h-3" />
+                      <span>复制命令</span>
+                    </button>
+                  </div>
+                  <div className="rounded-lg bg-slate-950 border border-slate-800 p-2 font-mono text-[10.5px] text-emerald-200 whitespace-pre-wrap break-all">
+                    {activeCliSetup.commands.join('\n')}
+                  </div>
+                  <ol className="space-y-1 pl-4 list-decimal text-slate-300 leading-relaxed">
+                    {activeCliSetup.notes.map((note, idx) => (
+                      <li key={idx}>{note}</li>
+                    ))}
+                  </ol>
+                  {activeCliSetup.warning && (
+                    <div className="rounded-md border border-amber-400/35 bg-amber-500/10 px-2 py-1.5 text-amber-100 leading-relaxed">
+                      {activeCliSetup.warning}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -942,26 +1288,35 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
               />
             </div>
             <div>
-              <label className="text-slate-400 block mb-1">LLM 请求超时 (s)</label>
+              <label className="text-slate-400 block mb-1">LLM 请求超时 (s，10~600)</label>
               <input
                 type="number"
                 min={10}
                 max={600}
                 value={llmTimeoutSecs}
-                onChange={(e) => setLlmTimeoutSecs(Math.max(10, parseInt(e.target.value, 10) || 120))}
+                onChange={(e) => {
+                  const v = parseInt(e.target.value, 10);
+                  setLlmTimeoutSecs(Number.isFinite(v) ? Math.min(600, Math.max(10, v)) : 120);
+                }}
                 className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 font-mono text-slate-200 text-xs"
               />
             </div>
             <div>
-              <label className="text-slate-400 block mb-1">CLI 桥接超时 (s)</label>
+              <label className="text-slate-400 block mb-1">CLI 桥接超时 (s，15~600)</label>
               <input
                 type="number"
                 min={15}
                 max={600}
                 value={cliTimeoutSecs}
-                onChange={(e) => setCliTimeoutSecs(Math.max(15, parseInt(e.target.value, 10) || 120))}
+                onChange={(e) => {
+                  const v = parseInt(e.target.value, 10);
+                  setCliTimeoutSecs(Number.isFinite(v) ? Math.min(600, Math.max(15, v)) : 120);
+                }}
                 className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 font-mono text-slate-200 text-xs"
               />
+              <div className="text-[10px] text-slate-500 mt-1">
+                超时或取消时自动终止 CLI 整个进程树；「测试桥接」使用上限 min(90s, 本值)。
+              </div>
             </div>
             <div>
               <label className="text-slate-400 block mb-1">Sobko JSONL 路径 (可选)</label>
@@ -1147,15 +1502,41 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
             );
           })}
 
-          {/* Running Indicator */}
+          {/* Running Indicator with elapsed timer & timeout budget */}
           {running && (
-            <div className="flex items-center gap-3 mr-auto">
-              <div className="w-8 h-8 rounded-xl bg-indigo-500/20 border border-indigo-400/40 text-indigo-300 flex items-center justify-center animate-pulse">
+            <div className="flex items-start gap-3 mr-auto max-w-[85%]">
+              <div className="w-8 h-8 rounded-xl bg-indigo-500/20 border border-indigo-400/40 text-indigo-300 flex items-center justify-center animate-pulse shrink-0">
                 <Loader2 className="w-4 h-4 animate-spin text-indigo-400" />
               </div>
-              <div className="p-3 rounded-2xl bg-slate-900 border border-slate-800 text-xs text-slate-300 flex items-center gap-2">
-                <Sparkles className="w-3.5 h-3.5 text-cyan-400 animate-spin" />
-                <span>Agent 正在检索 Sobko 文献准则并执行 Multiwfn 计算剖析...</span>
+              <div className="p-3 rounded-2xl bg-slate-900 border border-slate-800 text-xs text-slate-300 space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Sparkles className="w-3.5 h-3.5 text-cyan-400 animate-spin" />
+                  <span>Agent 正在检索 Sobko 文献准则并执行 Multiwfn 计算剖析...</span>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-950 border border-slate-700 font-mono text-[10.5px] text-cyan-200">
+                    <Clock className="w-3 h-3" />
+                    已等待 {elapsedSecs}s
+                  </span>
+                </div>
+                <div className="text-[10.5px] text-slate-400 leading-relaxed">
+                  {providerMode === 'cli_bridge'
+                    ? `当前引擎：官方 CLI 桥接 (${cliProvider}) · 超时上限 ${cliTimeoutSecs}s（到时自动终止整个进程树并返回中文诊断）`
+                    : providerMode === 'openai_api'
+                      ? `当前引擎：OpenAI 兼容 API · 请求超时上限 ${llmTimeoutSecs}s`
+                      : `当前引擎：Prompt 接力（本机 Multiwfn 计算，Multiwfn 超时 ${
+                          multiwfnTimeoutSecs === 0 ? '无限制，可手动取消任务' : `${multiwfnTimeoutSecs}s`
+                        }）`}
+                </div>
+                {providerMode === 'cli_bridge' && elapsedSecs >= cliTimeoutSecs && (
+                  <div className="text-[10.5px] text-amber-300 leading-relaxed">
+                    已接近/超过设定超时上限：后端会终止 CLI 及其子进程并返回 stderr
+                    诊断。若长时间停留，请检查 CLI 登录态或网络，也可切换到 Prompt 接力 / Ollama。
+                  </div>
+                )}
+                {providerMode === 'openai_api' && elapsedSecs >= llmTimeoutSecs && (
+                  <div className="text-[10.5px] text-amber-300 leading-relaxed">
+                    已超过设定的 LLM 超时上限：请检查 API 地址、网络与模型可用性，或在设置面板调大「LLM 请求超时」。
+                  </div>
+                )}
               </div>
             </div>
           )}

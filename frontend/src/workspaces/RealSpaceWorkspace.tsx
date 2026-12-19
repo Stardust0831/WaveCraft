@@ -13,6 +13,7 @@ import { Molecule3DCanvas } from '../components/Molecule3DCanvas';
 import { LineProfileChart } from '../components/ScientificChart';
 import { ExportToolbar } from '../components/ExportToolbar';
 import { ResizableSplitPane } from '../components/ResizableSplitPane';
+import { CapabilityNotice } from '../components/CapabilityNotice';
 
 interface Props {
   inspection: MoleculeInspection | null;
@@ -299,6 +300,11 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
 
   return (
     <div className="space-y-4">
+      <CapabilityNotice
+        inspection={inspection}
+        needs={['realspace']}
+        title="当前文件不含完整波函数：实空间等值面 / 切片 / ESP 映射不可用"
+      />
       {/* Control Strip */}
       <div className="glass-panel rounded-2xl p-4 flex flex-wrap items-end gap-3 justify-between">
         <div className="flex flex-wrap items-end gap-3">

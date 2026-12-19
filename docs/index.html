@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>WaveCraft · Wavefunction Analysis (v4.0.10)</title>
+  <title>WaveCraft · Wavefunction Analysis (v4.0.29)</title>
   <meta name="description" content="High-precision Rust + React 19 / Three.js WebGL quantum chemistry wavefunction workbench for Multiwfn 3.8 (f64 Cube, BWR ESP, RDG/NCI)." />
   <style>
     :root {
@@ -196,6 +196,7 @@
         <a href="#installer" data-i18n="nav_install">Install</a>
         <a href="#capabilities" data-i18n="nav_caps">Capabilities</a>
         <a href="#architecture" data-i18n="nav_arch">Workflow</a>
+        <a href="./manual.html" data-i18n="nav_manual">Manual</a>
         <a href="https://yangdw2024.github.io/agy-marketplace/" data-i18n="nav_hub">All 28 Sites ↗</a>
       </nav>
       <div class="nav-actions">
@@ -216,6 +217,7 @@
         <p class="hero-sub" id="hero-sub"></p>
         <div class="cta-row">
           <a class="btn-primary" href="#installer" data-i18n="cta_install">Quick Install ↓</a>
+          <a class="btn-secondary" href="./manual.html" data-i18n="cta_manual">中文手册</a>
           <a class="btn-secondary" id="cta-repo" target="_blank" rel="noopener" data-i18n="cta_repo">Source on GitHub ↗</a>
           <a class="btn-secondary" href="https://yangdw2024.github.io/agy-marketplace/" data-i18n="cta_hub">Ecosystem Hub</a>
         </div>
@@ -272,19 +274,19 @@
   </footer>
 
   <script>
-    const DATA = {"name": "WaveCraft", "ver": "v4.0.10", "lic": "MIT", "cat": "Wavefunction Analysis", "en_sub": "High-precision Rust + React 19 / Three.js WebGL quantum chemistry wavefunction workbench for Multiwfn 3.8 (f64 Cube, BWR ESP, RDG/NCI).", "zh_sub": "面向 Multiwfn 3.8 的高精度 Rust + React 19 / Three.js WebGL 波函数分析工作台（f64 格点、BWR 静电势与 RDG/NCI 渲染）。", "modules": [{"id": "pip", "label": "wavecraft-gui (PyPI)", "checked": true, "win": "pip install wavecraft-gui", "unix": "pip install wavecraft-gui", "verify": "wavecraft-gui --help"}, {"id": "npx", "label": "@yangdw2024/wavecraft", "checked": false, "win": "npx @yangdw2024/wavecraft", "unix": "npx @yangdw2024/wavecraft", "verify": "cargo test --workspace"}], "caps": [["f64 Cube & Marching Cubes", "Exact numerical agreement validated against Multiwfn 3.8"], ["300 DPI BWR ESP Mapping", "Unified kcal/mol & a.u. colorbars for publication figures"], ["RDG / NCI & Frontier Orbitals", "Interactive HOMO/LUMO & non-covalent interaction surfaces"], ["Public Multiwfn Validation Suite", "Reproducible benchmark fixtures and error-bound reports"]], "pipeline": [".fchk / .wfn / .cube Input", "Rust f64 Grid & Marching Cubes", "Three.js PBR + 300 DPI Export"], "media": [{"label": "docs/assets/wavecraft_esp_bwr.png", "url": "https://raw.githubusercontent.com/yangdw2024/WaveCraft/main/docs/assets/wavecraft_esp_bwr.png"}, {"label": "docs/assets/wavecraft_nci_rdg.png", "url": "https://raw.githubusercontent.com/yangdw2024/WaveCraft/main/docs/assets/wavecraft_nci_rdg.png"}, {"label": "docs/assets/wavecraft_orbital_homo.png", "url": "https://raw.githubusercontent.com/yangdw2024/WaveCraft/main/docs/assets/wavecraft_orbital_homo.png"}], "topics": ["computational-chemistry", "molecular-visualization", "multiwfn", "quantum-chemistry", "react", "rust", "threejs", "wavefunction"], "doi": "10.5281/zenodo.24931956", "repoUrl": "https://github.com/yangdw2024/WaveCraft"};
+    const DATA = {"name": "WaveCraft", "ver": "v4.0.29", "lic": "MIT", "cat": "Wavefunction Analysis", "en_sub": "High-precision Rust + React 19 / Three.js WebGL quantum chemistry wavefunction workbench for Multiwfn 3.8 (f64 Cube, BWR ESP, RDG/NCI).", "zh_sub": "面向 Multiwfn 3.8 的高精度 Rust + React 19 / Three.js WebGL 波函数分析工作台（f64 格点、BWR 静电势与 RDG/NCI 渲染）。", "modules": [{"id": "pip", "label": "wavecraft-gui (PyPI)", "checked": true, "win": "pip install wavecraft-gui", "unix": "pip install wavecraft-gui", "verify": "wavecraft-gui --help"}, {"id": "npx", "label": "@yangdw2024/wavecraft", "checked": false, "win": "npx @yangdw2024/wavecraft", "unix": "npx @yangdw2024/wavecraft", "verify": "cargo test --workspace"}], "caps": [["f64 Cube & Marching Cubes", "Exact numerical agreement validated against Multiwfn 3.8"], ["300 DPI BWR ESP Mapping", "Unified kcal/mol & a.u. colorbars for publication figures"], ["RDG / NCI & Frontier Orbitals", "Interactive HOMO/LUMO & non-covalent interaction surfaces"], ["Public Multiwfn Validation Suite", "Reproducible benchmark fixtures and error-bound reports"]], "pipeline": [".fchk / .wfn / .cube Input", "Rust f64 Grid & Marching Cubes", "Three.js PBR + 300 DPI Export"], "media": [{"label": "docs/assets/wavecraft_esp_bwr.png", "url": "https://raw.githubusercontent.com/yangdw2024/WaveCraft/main/docs/assets/wavecraft_esp_bwr.png"}, {"label": "docs/assets/wavecraft_nci_rdg.png", "url": "https://raw.githubusercontent.com/yangdw2024/WaveCraft/main/docs/assets/wavecraft_nci_rdg.png"}, {"label": "docs/assets/wavecraft_orbital_homo.png", "url": "https://raw.githubusercontent.com/yangdw2024/WaveCraft/main/docs/assets/wavecraft_orbital_homo.png"}], "topics": ["computational-chemistry", "molecular-visualization", "multiwfn", "quantum-chemistry", "react", "rust", "threejs", "wavefunction"], "doi": "10.5281/zenodo.24931956", "repoUrl": "https://github.com/yangdw2024/WaveCraft"};
     const I18N = {
       en: {
-        nav_install: "Install", nav_caps: "Capabilities", nav_arch: "Workflow", nav_hub: "All 28 Sites ↗",
-        cta_install: "Quick Install ↓", cta_repo: "Source on GitHub ↗", cta_hub: "Ecosystem Hub",
+        nav_install: "Install", nav_caps: "Capabilities", nav_arch: "Workflow", nav_manual: "Manual", nav_hub: "All 28 Sites ↗",
+        cta_install: "Quick Install ↓", cta_manual: "Manual (中文)", cta_repo: "Source on GitHub ↗", cta_hub: "Ecosystem Hub",
         selected_lbl: "Selected:", caps_h2: "Core Capabilities",
         caps_p: "Verified architecture, deterministic execution, and reproducible engineering standards.",
         arch_h2: "Pipeline & Visuals", arch_p: "End-to-end execution flow and repository assets.",
         footer_hub: "← Back to 28-Project Ecosystem Hub"
       },
       zh: {
-        nav_install: "安装终端", nav_caps: "核心能力", nav_arch: "工作流与演示", nav_hub: "28 个项目总站 ↗",
-        cta_install: "一键配置安装 ↓", cta_repo: "GitHub 源码 ↗", cta_hub: "返回生态总站",
+        nav_install: "安装终端", nav_caps: "核心能力", nav_arch: "工作流与演示", nav_manual: "使用手册", nav_hub: "28 个项目总站 ↗",
+        cta_install: "一键配置安装 ↓", cta_manual: "中文使用手册", cta_repo: "GitHub 源码 ↗", cta_hub: "返回生态总站",
         selected_lbl: "已选模块:", caps_h2: "核心特性与工程边界",
         caps_p: "严格遵循可复现验证、零硬编码与安全隔离标准的开源实现。",
         arch_h2: "架构流水线与实机演示", arch_p: "端到端运行链路与仓库真实演示素材。",

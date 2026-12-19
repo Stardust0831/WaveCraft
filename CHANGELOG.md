@@ -2,6 +2,28 @@
 
 All notable changes to **WaveCraft** are documented in this file.
 
+## [v4.0.29] - 2026-12-19
+
+- **Complete WaveCraft Chinese Manual, Format Capability Matrix & Fixed Official Links (`frontend/src/data/wavecraftManual.ts`, `ManualDrawer.tsx`, `docs/manual.html`, `docs/index.html`, `main.rs`)**:
+  - Rewrote the in-app manual drawer with three tabs (**WaveCraft 中文手册 / 格式能力矩阵 / Multiwfn 官方章节**), unified search across all tabs, copyable command snippets, drag-resizable width with `localStorage` persistence, and direct links to the WaveCraft online manual.
+  - Added a standalone Chinese manual page `docs/manual.html` (12 chapters + FAQ + search + capability matrix + TOC) and linked it from the project homepage nav/CTA; updated homepage version metadata to `v4.0.29`.
+  - Replaced all broken `https://` Sobereva manual URLs with verified `http://` links (`manual/`, `misc/Multiwfn_manual_2026.12.11.pdf`, `download.html`, `overview.html`) and added `download`, `overview`, and `wavecraft_manual_online` fields to `/manual/info`; local manual PDF discovery now also scans `manual/doc/docs` subdirectories.
+- **Multiwfn Auto-Detection & First-Run Onboarding (`config.rs`, `main.rs`, `FileHubWorkspace.tsx`)**:
+  - Added `POST /multiwfn/autodetect` with nested `Multiwfn*/bin*` scanning plus environment variables, PATH, program directory, user folders (Downloads/Desktop/Documents/software/apps), `Program Files`, and C–H drive roots — returns source, searched roots, env vars checked/set, hints, and applies+saves the detected path by default.
+  - File Center now shows a first-run onboarding panel (download steps, copyable PowerShell/Unix env var snippet, manuals, download link) and a 「自动扫描并连接 / 重新扫描并连接」 button with detailed success/failure feedback and current version/release date.
+- **Format Capability Matrix, Gaussian Log Orbital Energies & Proactive Workspace Hints (`parser.rs`, `engine.rs`, `formatCapabilities.ts`, `CapabilityNotice.tsx`)**:
+  - Added `FormatCapabilities` + marker scanning (geometry/energy/vibrational/excited/thermochemistry/orbital markers) to `/inspect` output, with honest Chinese notes, limitations and remediation commands per format (`.fchk/.wfn/.molden`, `.chk`→formchk, ORCA `.gbw/.json`→orca_2mkl, `.log/.out`, `.xyz/.gjf`, cube).
+  - Gaussian `.log/.out` stream parser now extracts printed `Alpha/Beta occ./virt. eigenvalues` into orbital energies and HOMO/LUMO (marked as log-level, not wavefunction), unlocking level ladders / DOS when present.
+  - File Center displays a per-file capability matrix panel with available/unavailable states and fix steps; Orbitals, Charges, Bonds, DOS, Spectrum, Weak Interaction, RealSpace, Advanced Tools and the Multiwfn Menu workspace show contextual capability notices instead of silent failures.
+- **AI Official CLI Bridge Verification, Diagnostics & Setup Guidance (`main.rs`, `AiAgentWorkspace.tsx`)**:
+  - Added `POST /agent/bridges/test` executing a real one-shot prompt (`timeout` clamped 15–600s, default 45s) and returning `ok/provider/bin_path/command_preview/exit_code/timed_out/duration_ms/output/error/diagnosis/stderr_tail/stdout_tail`; bridge runner drains pipes concurrently, caps output capture, kills process trees on timeout/cancel (`taskkill /F /T`), and sets `NO_COLOR/FORCE_COLOR/TERM` plus `GEMINI_CLI_TRUST_WORKSPACE=true`.
+  - AI workspace now has a 「测试桥接」 button with result panel (command preview, binary path, duration, exit code, Chinese diagnosis, stderr/stdout tails), per-provider step-by-step setup guides with copyable commands, and an explicit Gemini personal-account deprecation warning with one-click switch to Codex / Claude / Prompt handoff.
+  - Auto-selection and `recommended_zero_key` now prefer Ollama / Codex / Claude / Prompt handoff and never auto-recommend Gemini CLI (whose personal-account OAuth channel is deprecated); the Gemini provider description/setup hint states this honestly.
+  - API/LLM & CLI timeouts are clamped to 10–600s / 15–600s in the UI; while running, the UI shows elapsed seconds, active timeout budget, and recovery hints; request errors now include mode-specific troubleshooting suggestions.
+- **Publication-Grade Spectrum Plotting Controls (`spectrumPlotSettings.ts`, `SpectrumPlotControls.tsx`, `ScientificChart.tsx`)**:
+  - Added a full collapsible 「光谱绘图控制」 panel persisted per spectrum type (`UV-Vis` / `IR` / `Raman` / `ECD` / `VCD`): X/Y auto or manual min/max (with invalid-range fallback warning), tick counts, tick decimal precision (auto/manual), editable axis titles, reverse X toggle, independent layer toggles for envelope curve / area fill / sticks / peak annotations / legend / grid, curve & stick colors/widths/opacities, fill opacity, annotation color / Top-N / relative-intensity threshold / precision / unit suffix.
+  - UV-Vis right-axis oscillator strength `f` now supports independent auto/manual range, tick count/precision, custom title and visibility; all controls apply live to the SVG preview and every exported PNG/SVG/TIFF/PDF/JPEG/WebP file.
+
 ## [v4.0.28] - 2026-12-18
 
 - **Appearance System: Global Font Size, Multi-Theme Palettes & ClearType Crispness (`appearance.ts`, `index.css`, `TopBar.tsx`, `main.tsx`)**:

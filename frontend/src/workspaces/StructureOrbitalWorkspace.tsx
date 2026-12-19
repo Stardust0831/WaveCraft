@@ -5,6 +5,7 @@ import type { DualIsosurfaceResult, MoleculeInspection } from '../types/quantum'
 import { Molecule3DCanvas } from '../components/Molecule3DCanvas';
 import { ExportToolbar } from '../components/ExportToolbar';
 import { ResizableSplitPane } from '../components/ResizableSplitPane';
+import { CapabilityNotice } from '../components/CapabilityNotice';
 import { ResizablePanel } from '../components/ResizablePanel';
 import { ColorSwatchButton } from '../components/ColorPickerDialog';
 
@@ -226,6 +227,11 @@ export const StructureOrbitalWorkspace: React.FC<Props> = ({ inspection }) => {
       defaultSplit={62}
       left={
         <div className="space-y-4">
+          <CapabilityNotice
+            inspection={inspection}
+            needs={['orbital_surface']}
+            title="当前文件仅支持三维结构与几何测量；HOMO/LUMO 轨道等值面不可用"
+          />
           <Molecule3DCanvas
             atoms={inspection?.atoms || []}
             bonds={inspection?.bonds || []}

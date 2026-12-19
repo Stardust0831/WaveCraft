@@ -1,26 +1,38 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertCircle,
+  AlertTriangle,
+  BookOpen,
   Check,
+  CheckCircle2,
+  Copy,
   Cpu,
   Database,
+  Download,
+  ExternalLink,
   FileCode2,
   FolderOpen,
   History,
+  Loader2,
+  RefreshCw,
   Save,
   Search,
   Sparkles,
   UploadCloud,
+  XCircle,
 } from 'lucide-react';
 import type {
   ExampleFileInfo,
   HealthInfo,
   MoleculeInspection,
+  MultiwfnAutodetectResult,
   WaveCraftConfig,
 } from '../types/quantum';
 import { Molecule3DCanvas } from '../components/Molecule3DCanvas';
 import { ResizableSplitPane } from '../components/ResizableSplitPane';
 import { ResizablePanel } from '../components/ResizablePanel';
 import { api } from '../api/client';
+import { buildCapabilitySummary } from '../utils/formatCapabilities';
 
 interface FileHubWorkspaceProps {
   health: HealthInfo | null;
@@ -31,6 +43,7 @@ interface FileHubWorkspaceProps {
   onSelectFile: (path: string) => void;
   onUploadFile: (file: File) => void;
   onSaveConfig: (cfg: WaveCraftConfig) => Promise<void>;
+  onRefreshEngineState?: () => Promise<void>;
 }
 
 export const FileHubWorkspace: React.FC<FileHubWorkspaceProps> = ({
@@ -42,6 +55,7 @@ export const FileHubWorkspace: React.FC<FileHubWorkspaceProps> = ({
   onSelectFile,
   onUploadFile,
   onSaveConfig,
+  onRefreshEngineState,
 }) => {
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState('ALL');
@@ -52,7 +66,16 @@ export const FileHubWorkspace: React.FC<FileHubWorkspaceProps> = ({
   const [savedNotice, setSavedNotice] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [dialogError, setDialogError] = useState<string | null>(null);
+  const [autoDetectBusy, setAutoDetectBusy] = useState(false);
+  const [autoDetectResult, setAutoDetectResult] =
+    useState<MultiwfnAutodetectResult | null>(null);
+  const [autoDetectError, setAutoDetectError] = useState<string | null>(null);
+  const [copiedEnv, setCopiedEnv] = useState(false);
   const nativeFallbackInputRef = React.useRef<HTMLInputElement>(null);
+
+  const envSnippetWin =
+    '[Environment]::SetEnvironmentVariable("WAVECRAFT_MULTIWFN_PATH", "X:\\Multiwfn\\Multiwfn_3.8_bin_Win64\\Multiwfn.exe", "User")';
+  const envSnippetUnix = 'export WAVECRAFT_MULTIWFN_PATH=/opt/Multiwfn/Multiwfn_noGUI';
 
   React.useEffect(() => {
     if (config) {
@@ -100,7 +123,49 @@ export const FileHubWorkspace: React.FC<FileHubWorkspaceProps> = ({
     setTimeout(() => setSavedNotice(false), 2500);
   };
 
+  const handleAutodetect = async () => {
+    setAutoDetectBusy(true);
+    setAutoDetectError(null);
+    try {
+      const res = await api.autodetectMultiwfn({ apply: true });
+      setAutoDetectResult(res);
+      if (res.found && res.multiwfn_path) {
+        setMwfnPathInput(res.multiwfn_path);
+      }
+      if (res.applied && onRefreshEngineState) {
+        await onRefreshEngineState();
+      }
+    } catch (e: any) {
+      setAutoDetectError(e?.message || '自动扫描 Multiwfn 失败，请检查后端日志或手动填写路径');
+    } finally {
+      setAutoDetectBusy(false);
+    }
+  };
+
+  const handleCopyEnv = async () => {
+    try {
+      await navigator.clipboard.writeText(
+        `# Windows PowerShell\n${envSnippetWin}\n\n# Linux / macOS\n${envSnippetUnix}`
+      );
+      setCopiedEnv(true);
+      setTimeout(() => setCopiedEnv(false), 1800);
+    } catch {
+      // clipboard unavailable
+    }
+  };
+
   const s = inspection?.summary;
+  const capabilitySummary = buildCapabilitySummary(inspection);
+  const caps = capabilitySummary?.caps;
+  const availableCount =
+    capabilitySummary?.items.filter((it) => it.available).length ?? 0;
+  const unavailableHints = Array.from(
+    new Set(
+      (capabilitySummary?.items || [])
+        .filter((it) => !it.available && it.hint)
+        .map((it) => it.hint as string)
+    )
+  );
 
   return (
     <div className="space-y-5">
@@ -218,63 +283,201 @@ export const FileHubWorkspace: React.FC<FileHubWorkspaceProps> = ({
               </div>
 
               {/* Engine Config */}
-              <div className="pt-3 border-t border-slate-800/80 space-y-2 min-w-0">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="font-semibold text-slate-300 flex items-center gap-1.5 whitespace-nowrap">
-                <Cpu className="w-3.5 h-3.5 text-cyan-400 shrink-0" /> Multiwfn 3.8 核心配置
-              </span>
-              <span
-                className={`text-[11px] whitespace-nowrap ${
-                  health?.multiwfn_found ? 'text-emerald-400' : 'text-amber-400'
-                }`}
-              >
-                {health?.multiwfn_found ? '● 可执行文件已连接' : '● 未检测到'}
-              </span>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 min-w-0">
-              <input
-                value={mwfnPathInput}
-                onChange={(e) => setMwfnPathInput(e.target.value)}
-                placeholder="Multiwfn.exe 完整路径"
-                className="flex-1 min-w-[160px] bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-200 focus:outline-none focus:border-sky-500"
-              />
-              <div className="flex items-center gap-1 shrink-0" title="并发线程数">
-                <span className="text-[10px] text-slate-500">线程</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={64}
-                  value={threadsInput}
-                  onChange={(e) => setThreadsInput(Number(e.target.value))}
-                  className="w-14 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs font-mono text-slate-200 text-center"
-                />
+              <div className="pt-3 border-t border-slate-800/80 space-y-2.5 min-w-0">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-slate-300 flex items-center gap-1.5 whitespace-nowrap">
+                    <Cpu className="w-3.5 h-3.5 text-cyan-400 shrink-0" /> Multiwfn 3.8 核心配置
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`text-[11px] whitespace-nowrap ${
+                        health?.multiwfn_found ? 'text-emerald-400' : 'text-amber-400'
+                      }`}
+                    >
+                      {health?.multiwfn_found
+                        ? `● 可执行文件已连接${health.multiwfn_version ? ` · ${health.multiwfn_version}` : ''}`
+                        : '● 未检测到'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleAutodetect}
+                      disabled={autoDetectBusy}
+                      title="扫描环境变量、系统 PATH、用户目录与本地磁盘常见位置并自动连接"
+                      className="shrink-0 px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/35 text-cyan-200 text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      {autoDetectBusy ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <RefreshCw className="w-3 h-3" />
+                      )}
+                      <span>{autoDetectBusy ? '正在扫描…' : health?.multiwfn_found ? '重新扫描并连接' : '自动扫描并连接'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {!health?.multiwfn_found && (
+                  <div className="rounded-xl border border-amber-400/35 bg-amber-500/10 p-3 space-y-2 text-[11px] text-slate-300">
+                    <div className="flex items-center gap-1.5 text-amber-200 font-semibold">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      <span>首次使用：连接 Multiwfn 3.8 后可解锁全部波函数分析</span>
+                    </div>
+                    <ol className="space-y-1 pl-4 list-decimal leading-relaxed">
+                      <li>
+                        从官方下载页获取 Multiwfn 3.8 压缩包，解压到不含中文和空格的目录（如{' '}
+                        <code className="text-sky-300">X:\Multiwfn\Multiwfn_3.8_bin_Win64\</code>，确认内含 <code className="text-sky-300">Multiwfn.exe</code>）。
+                      </li>
+                      <li>
+                        点击上方「自动扫描并连接」：将依次检查环境变量、系统 PATH、程序目录、用户 Downloads/Desktop/Documents/software 等目录以及 C~H 盘常见安装目录；找到后自动保存配置并连接。
+                      </li>
+                      <li>
+                        若仍未找到，可在下方路径框粘贴 <code className="text-sky-300">Multiwfn.exe</code> 完整路径后点击「保存」，或设置环境变量后重启 WaveCraft：
+                      </li>
+                    </ol>
+                    <div className="relative rounded-lg bg-slate-950/70 border border-slate-800 p-2 pr-9 font-mono text-[10px] leading-relaxed text-emerald-200 whitespace-pre-wrap break-all">
+                      {`# Windows PowerShell\n${envSnippetWin}\n# Linux / macOS\n${envSnippetUnix}`}
+                      <button
+                        type="button"
+                        onClick={handleCopyEnv}
+                        title="复制环境变量示例"
+                        className="absolute top-1.5 right-1.5 p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                      >
+                        {copiedEnv ? (
+                          <Check className="w-3 h-3 text-emerald-300" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <a
+                        href="http://sobereva.com/multiwfn/download.html"
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-100 font-semibold"
+                      >
+                        <Download className="w-3 h-3" />
+                        <span>下载 Multiwfn 3.8</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                      <a
+                        href="http://sobereva.com/multiwfn/manual/"
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-200"
+                      >
+                        <BookOpen className="w-3 h-3" />
+                        <span>Multiwfn 官方手册</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                      <a
+                        href="https://yangdw2024.github.io/WaveCraft/manual.html#multiwfn"
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-200"
+                      >
+                        <BookOpen className="w-3 h-3" />
+                        <span>WaveCraft 配置教程</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    </div>
+                  </div>
+                )}
+
+                {autoDetectError && (
+                  <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-2 text-[11px] text-rose-200 flex items-start gap-1.5">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span>{autoDetectError}</span>
+                  </div>
+                )}
+
+                {autoDetectResult && (
+                  <div
+                    className={`rounded-lg border px-2.5 py-2 text-[11px] space-y-1 ${
+                      autoDetectResult.found
+                        ? 'border-emerald-400/35 bg-emerald-500/10 text-emerald-200'
+                        : 'border-amber-400/35 bg-amber-500/10 text-amber-100'
+                    }`}
+                  >
+                    <div className="flex items-start gap-1.5">
+                      {autoDetectResult.found ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      ) : (
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      )}
+                      <span>{autoDetectResult.message}</span>
+                    </div>
+                    {autoDetectResult.found && (
+                      <div className="text-[10.5px] text-slate-300 font-mono break-all">
+                        {autoDetectResult.multiwfn_path}
+                        {autoDetectResult.source ? `  ·  来源：${autoDetectResult.source}` : ''}
+                      </div>
+                    )}
+                    {!autoDetectResult.found && autoDetectResult.hints.length > 0 && (
+                      <ul className="space-y-1 text-[10.5px] text-slate-300">
+                        {autoDetectResult.hints.map((h, idx) => (
+                          <li key={idx}>• {h}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+
+                {health?.multiwfn_found && health.multiwfn_path && (
+                  <div className="text-[10.5px] text-slate-400 flex flex-wrap gap-x-3 gap-y-0.5">
+                    <span className="break-all">
+                      当前路径：<code className="text-slate-300 font-mono">{health.multiwfn_path}</code>
+                    </span>
+                    {health.multiwfn_release_date && (
+                      <span>发布日期：{health.multiwfn_release_date}</span>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <input
+                    value={mwfnPathInput}
+                    onChange={(e) => setMwfnPathInput(e.target.value)}
+                    placeholder="Multiwfn.exe 完整路径"
+                    className="flex-1 min-w-[160px] bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-200 focus:outline-none focus:border-sky-500"
+                  />
+                  <div className="flex items-center gap-1 shrink-0" title="并发线程数">
+                    <span className="text-[10px] text-slate-500">线程</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={64}
+                      value={threadsInput}
+                      onChange={(e) => setThreadsInput(Number(e.target.value))}
+                      className="w-14 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs font-mono text-slate-200 text-center"
+                    />
+                  </div>
+                  <div
+                    className="flex items-center gap-1 shrink-0"
+                    title="Multiwfn 单任务超时秒数；0 表示无限制（与原生 Multiwfn 一致，可随时手动取消）"
+                  >
+                    <span className="text-[10px] text-slate-500">超时(s)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      value={timeoutInput}
+                      onChange={(e) => setTimeoutInput(Math.max(0, Math.floor(Number(e.target.value) || 0)))}
+                      placeholder="0=无限制"
+                      className="w-16 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs font-mono text-slate-200 text-center"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleSaveSettings}
+                    className="shrink-0 whitespace-nowrap px-3 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-400/30 text-xs font-medium flex items-center gap-1 cursor-pointer"
+                  >
+                    {savedNotice ? <Check className="w-3.5 h-3.5" /> : <Save className="w-3.5 h-3.5" />}
+                    <span>{savedNotice ? '已保存' : '保存'}</span>
+                  </button>
+                </div>
+                <div className="text-[10px] text-slate-500 leading-relaxed">
+                  超时设为 0 表示无限制（与原生 Multiwfn 一致，可随时点击取消）；仅任务运行期间生效。路径仅允许指向 Multiwfn / Multiwfn_noGUI 可执行文件；完整说明见右侧「当前格式能力」与在线中文手册。
+                </div>
               </div>
-              <div
-                className="flex items-center gap-1 shrink-0"
-                title="Multiwfn 单任务超时秒数；0 表示无限制（与原生 Multiwfn 一致，可随时手动取消）"
-              >
-                <span className="text-[10px] text-slate-500">超时(s)</span>
-                <input
-                  type="number"
-                  min={0}
-                  value={timeoutInput}
-                  onChange={(e) => setTimeoutInput(Math.max(0, Math.floor(Number(e.target.value) || 0)))}
-                  placeholder="0=无限制"
-                  className="w-16 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs font-mono text-slate-200 text-center"
-                />
-              </div>
-              <button
-                onClick={handleSaveSettings}
-                className="shrink-0 whitespace-nowrap px-3 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-400/30 text-xs font-medium flex items-center gap-1 cursor-pointer"
-              >
-                {savedNotice ? <Check className="w-3.5 h-3.5" /> : <Save className="w-3.5 h-3.5" />}
-                <span>{savedNotice ? '已保存' : '保存'}</span>
-              </button>
-            </div>
-            <div className="text-[10px] text-slate-500">
-              超时设为 0 表示无限制（与原生 Multiwfn 一致，可随时点击取消）；仅任务运行期间生效。
-            </div>
-          </div>
             </div>
           </ResizablePanel>
         }
@@ -323,6 +526,102 @@ export const FileHubWorkspace: React.FC<FileHubWorkspaceProps> = ({
                 </div>
               </div>
             </div>
+
+            {inspection && capabilitySummary && caps && (
+              <div className="glass-card rounded-xl p-3 space-y-2 min-w-0">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold text-slate-100">
+                    <BookOpen className="w-3.5 h-3.5 text-sky-400" />
+                    <span>当前格式能力矩阵</span>
+                    <span className="text-[10px] font-mono font-normal px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
+                      {caps.format_family}
+                    </span>
+                    {caps.converted_from && (
+                      <span className="text-[10px] font-normal px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/30 text-emerald-200">
+                        {caps.converted_from}
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-[10.5px] text-slate-400">
+                    {availableCount} / {capabilitySummary.items.length} 项可用 ·{' '}
+                    {inspection.file_name}
+                  </span>
+                </div>
+
+                {caps.wavefunction_note && (
+                  <p className="text-[11px] text-slate-300 leading-relaxed">
+                    {caps.wavefunction_note}
+                  </p>
+                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
+                  {capabilitySummary.items.map((item) => (
+                    <div
+                      key={item.key}
+                      className={`rounded-lg border px-2 py-1.5 text-[10.5px] min-w-0 ${
+                        item.available
+                          ? 'border-emerald-500/25 bg-emerald-500/5'
+                          : 'border-slate-700/70 bg-slate-950/40'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {item.available ? (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                        ) : (
+                          <XCircle className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                        )}
+                        <span
+                          className={`truncate ${
+                            item.available
+                              ? 'text-slate-200 font-medium'
+                              : 'text-slate-400'
+                          }`}
+                          title={item.label}
+                        >
+                          {item.label}
+                        </span>
+                      </div>
+                      <div className="text-[10px] text-slate-500 mt-0.5 break-words">
+                        {item.detail}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {unavailableHints.length > 0 && (
+                  <div className="rounded-lg border border-amber-400/30 bg-amber-500/10 px-2.5 py-2 space-y-1">
+                    <div className="flex items-center gap-1.5 text-[10.5px] font-semibold text-amber-200">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      <span>不可用项的原因与补救步骤</span>
+                    </div>
+                    {unavailableHints.map((h, idx) => (
+                      <p
+                        key={idx}
+                        className="text-[10.5px] leading-relaxed text-slate-300 break-words"
+                      >
+                        • {h}
+                      </p>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2 text-[10.5px]">
+                  <a
+                    href="https://yangdw2024.github.io/WaveCraft/manual.html#formats"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-200"
+                  >
+                    <BookOpen className="w-3 h-3" />
+                    <span>查看完整格式能力矩阵</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                  <span className="text-slate-500">
+                    其余工作区也会基于此矩阵显示同样原因提示，避免静默失败。
+                  </span>
+                </div>
+              </div>
+            )}
 
             <Molecule3DCanvas
               atoms={inspection?.atoms || []}
