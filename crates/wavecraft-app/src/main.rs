@@ -3666,7 +3666,7 @@ const MULTIWFN_MANUAL_ENTRIES: &[MultiwfnManualEntry] = &[
         section: "Manual §3.23.10 / §4.20.11",
         title: "IGMH (Independent Gradient Model based on Hirshfeld partition)",
         keywords: &["igmh", "igm", "弱相互作用", "氢键", "pi-pi", "π-π", "范德华", "sign", "lambda2", "vmd", "色阶", "dg_inter"],
-        summary: "IGMH 基于 Hirshfeld 原子密度划分定义 δg_inter 与 δg_intra，较原 IGM（前分子近似）更物理准确。官方 IGM_inter.vmd 与 IGMscatter.gnu 默认将 sign(λ2)ρ 颜色范围设为 [-0.05, +0.05] a.u.，采用 BGR 色阶（蓝=-0.05 强吸引/氢键/卤键，绿=0.00 范德华/π-π 堆积，红=+0.05 位阻排斥）。推荐等值面 δg_inter = 0.005~0.01 a.u.。",
+        summary: "IGMH 基于 Hirshfeld 原子密度划分定义 δg_inter 与 δg_intra。物理量 sign(λ2)ρ (a.u.) 用于定性/半定量可视化：负值端（蓝色）偏吸引（氢键/卤键等），零值附近（绿色）为范德华/π-π 弱接触，正值端（红色）对应电子耗散/排斥或芳环/稠环中心拓扑特征（RCP，非必为位阻冲突）。官方 IGM_inter.vmd 默认色标为 [-0.05, +0.05] a.u.，实际可按体系调整（如 ±0.03、±0.02 a.u.）；定量强弱需结合 ΔE (BSSE)、sobEDA/SAPT 或 AIM BCP。",
         menu_path: "Main 20 -> 11 (IGMH)",
         url: "http://sobereva.com/multiwfn/misc/Multiwfn_3.8_dev.pdf",
     },
@@ -4943,7 +4943,7 @@ async fn agent_chat_handler(
 
         let kb_found = discover_sobko_chunks_path(req.sobko_chunks_path.as_deref());
         let extra_ctx = format!(
-            "【弱相互作用与 VMD 色阶标准{}】：\n1. δg / RDG 散点图以 sign(λ2)ρ 为横轴。\n2. Multiwfn 官方 IGM_inter.vmd / IGMscatter.gnu 默认采用 BGR 色阶 [-0.05, +0.05] a.u.：纯蓝 (≤ -0.05) 对应强吸引（氢键/卤键），纯绿 (0.00) 对应范德华/π-π 堆积，纯红 (≥ +0.05) 对应空间位阻排斥。",
+            "【弱相互作用与 sign(λ2)ρ 可视化严谨说明{}】：\n1. δg / RDG 散点图横轴为 sign(λ2)ρ (a.u.)（非单独的 sign 符号函数）。\n2. Multiwfn 官方 IGM_inter.vmd 默认 BGR 色标范围为 [-0.05, +0.05] a.u.（实际可按体系调整为 ±0.03、±0.02 等），仅作定性/半定量可视化参考：蓝端偏吸引（氢键/卤键等），绿区对应范德华/π-π 弱接触，红端对应电子耗散/排斥或芳环/稠环中心 (RCP) 拓扑特征（非必为位阻冲突）；定量稳定性请结合结合能 ΔE (BSSE)、sobEDA/SAPT 或 AIM BCP。",
             kb_found
                 .as_ref()
                 .map(|p| format!(" · 已检索本地 Sobko 知识库 {}", p.display()))

@@ -1234,6 +1234,37 @@ function decodePackedXy(b64?: string): Float32Array | null {
 }
 
 // 6. NciScatterChart: Publication-Grade HiDPI GPU Canvas IGMH/RDG/IRI 2D Scatter Chart
+function hexToRgbTuple(hex: string): [number, number, number] {
+  const c = hex.trim().replace(/^#/, '');
+  if (!/^[0-9a-fA-F]{6}$/.test(c)) return [0, 0, 255];
+  return [
+    parseInt(c.slice(0, 2), 16),
+    parseInt(c.slice(2, 4), 16),
+    parseInt(c.slice(4, 6), 16),
+  ];
+}
+
+function customThreeStopRgb(
+  val: number,
+  cMin: number,
+  cMax: number,
+  lowHex: string,
+  midHex: string,
+  highHex: string
+): [number, number, number] {
+  const span = Math.max(1e-9, cMax - cMin);
+  const t = Math.max(0, Math.min(1, (val - cMin) / span));
+  const c0 = hexToRgbTuple(lowHex);
+  const c1 = hexToRgbTuple(midHex);
+  const c2 = hexToRgbTuple(highHex);
+  const [a, b, u] = t < 0.5 ? [c0, c1, t * 2] : [c1, c2, (t - 0.5) * 2];
+  return [
+    Math.round(a[0] * (1 - u) + b[0] * u),
+    Math.round(a[1] * (1 - u) + b[1] * u),
+    Math.round(a[2] * (1 - u) + b[2] * u),
+  ];
+}
+
 export const NciScatterChart: React.FC<{
   points: NciPoint[];
   method: string;
@@ -1241,9 +1272,13 @@ export const NciScatterChart: React.FC<{
   rawCount?: number;
   isIntra?: boolean;
   taskId?: string;
-}> = ({ points, method, packedXyB64, rawCount, isIntra, taskId }) => {
+  colorScale?: { min: number; max: number; low: string; mid: string; high: string };
+}> = ({ points, method, packedXyB64, rawCount, isIntra, taskId, colorScale }) => {
+  const [customMinY, setCustomMinY] = useState<number>(0);
   const [customMaxY, setCustomMaxY] = useState<number | 'auto'>('auto');
-  const [xBound, setXBound] = useState<0.05 | 0.08>(0.05);
+  const [xMinCustom, setXMinCustom] = useState<number>(-0.05);
+  const [xMaxCustom, setXMaxCustom] = useState<number>(0.05);
+  const [axisPanelOpen, setAxisPanelOpen] = useState(false);
   const [pointSize, setPointSize] = useState<'fine' | 'std' | 'bold'>('std');
   const [isMaximized, setIsMaximized] = useState(false);
   const [hoverCoord, setHoverCoord] = useState<{ x: number; y: number } | null>(null);
@@ -1321,22 +1356,31 @@ export const NciScatterChart: React.FC<{
   const xyData = useFullRaw && fullRawXy && fullRawXy.length >= 2 ? fullRawXy : packedXyData;
   const renderedPts = xyData.length / 2;
 
+  const minX = xMinCustom;
+  const maxX = xMaxCustom > xMinCustom ? xMaxCustom : xMinCustom + 0.02;
+  const xSpan = Math.max(1e-6, maxX - minX);
+
   const rawMaxY = useMemo(() => {
     let m = 0;
     for (let i = 0; i < xyData.length; i += 2) {
       const x = xyData[i];
       const y = xyData[i + 1];
-      if (x >= -xBound && x <= xBound && y > m) m = y;
+      if (x >= minX && x <= maxX && y > m) m = y;
     }
     return m;
-  }, [xyData, xBound]);
+  }, [xyData, minX, maxX]);
 
   const autoMaxY = isIgm
     ? Math.max(0.02, rawMaxY * 1.15)
     : isIri
     ? Math.min(5.0, Math.max(1.0, rawMaxY * 1.05))
     : Math.min(2.0, Math.max(0.5, rawMaxY * 1.05));
-  const maxY = customMaxY === 'auto' ? autoMaxY : Math.max(1e-4, customMaxY);
+  const minY = Math.max(0, Number.isFinite(customMinY) ? customMinY : 0);
+  const maxY =
+    customMaxY === 'auto'
+      ? Math.max(minY + 1e-4, autoMaxY)
+      : Math.max(minY + 1e-4, customMaxY);
+  const ySpan = Math.max(1e-6, maxY - minY);
 
   const w = isMaximized ? 1140 : 780;
   const h = isMaximized ? 640 : 465;
@@ -1346,8 +1390,6 @@ export const NciScatterChart: React.FC<{
   const padB = Math.round(62 + (style.fontScale - 1) * 28);
   const plotW = w - padL - padR;
   const plotH = h - padT - padB;
-  const minX = -xBound;
-  const maxX = xBound;
   const yAxisLabel = isIntraIgm
     ? 'δg_intra (a.u.)'
     : isIgm
@@ -1385,22 +1427,22 @@ export const NciScatterChart: React.FC<{
     }
 
     // Optional subtle gridlines inside plot area
-    const xTicks = [-xBound, -xBound * 0.5, 0, xBound * 0.5, xBound];
-    const yTicks = [0, 0.25 * maxY, 0.5 * maxY, 0.75 * maxY, maxY];
+    const xTicks = [minX, minX + xSpan * 0.25, minX + xSpan * 0.5, minX + xSpan * 0.75, maxX];
+    const yTicks = [minY, minY + 0.25 * ySpan, minY + 0.5 * ySpan, minY + 0.75 * ySpan, maxY];
 
     if (style.showGrid) {
       ctx.lineWidth = 0.85;
       for (const xt of xTicks) {
-        const px = padL + ((xt - minX) / (maxX - minX)) * plotW;
-        ctx.strokeStyle = xt === 0 ? zeroCol : gridCol;
-        ctx.setLineDash(xt === 0 ? [4, 3] : [2, 3]);
+        const px = padL + ((xt - minX) / xSpan) * plotW;
+        ctx.strokeStyle = Math.abs(xt) < 1e-9 ? zeroCol : gridCol;
+        ctx.setLineDash(Math.abs(xt) < 1e-9 ? [4, 3] : [2, 3]);
         ctx.beginPath();
         ctx.moveTo(px, padT);
         ctx.lineTo(px, padT + plotH);
         ctx.stroke();
       }
       for (const yt of yTicks) {
-        const py = padT + (1 - yt / maxY) * plotH;
+        const py = padT + (1 - (yt - minY) / ySpan) * plotH;
         ctx.strokeStyle = gridCol;
         ctx.setLineDash([2, 3]);
         ctx.beginPath();
@@ -1417,18 +1459,25 @@ export const NciScatterChart: React.FC<{
     ctx.rect(padL, padT, plotW, plotH);
     ctx.clip();
 
-    const [cMin, cMid, cMax] = bgrPaletteRange(method, xBound);
+    const defaultRange = bgrPaletteRange(method, Math.max(Math.abs(minX), Math.abs(maxX)));
+    const cMin = colorScale ? colorScale.min : defaultRange[0];
+    const cMax = colorScale ? colorScale.max : defaultRange[2];
+    const cMid = colorScale ? (colorScale.min + colorScale.max) * 0.5 : defaultRange[1];
+    const evalScatterRgb = (val: number): [number, number, number] =>
+      colorScale
+        ? customThreeStopRgb(val, cMin, cMax, colorScale.low, colorScale.mid, colorScale.high)
+        : bgrScatterRgb(val, cMin, cMid, cMax, dark);
     const numBuckets = 65;
     const bucketColors: string[] = new Array(numBuckets);
     const buckets: number[][] = Array.from({ length: numBuckets }, () => []);
     for (let b = 0; b < numBuckets; b++) {
       const val = cMin + (b / (numBuckets - 1)) * (cMax - cMin);
-      const [r, g, bl] = bgrScatterRgb(val, cMin, cMid, cMax, dark);
+      const [r, g, bl] = evalScatterRgb(val);
       bucketColors[b] = `rgb(${r},${g},${bl})`;
     }
 
-    const invX = plotW / (maxX - minX);
-    const invY = plotH / maxY;
+    const invX = plotW / xSpan;
+    const invY = plotH / ySpan;
     const baseR = pointSize === 'fine' ? 0.95 : pointSize === 'bold' ? 1.85 : 1.35;
     const radius = isMaximized ? baseR * 1.2 : baseR;
     const diam = radius * 2;
@@ -1437,9 +1486,9 @@ export const NciScatterChart: React.FC<{
     for (let i = 0; i < xyData.length; i += 2) {
       const x = xyData[i];
       const y = xyData[i + 1];
-      if (x < minX || x > maxX || y < 0 || y > maxY) continue;
+      if (x < minX || x > maxX || y < minY || y > maxY) continue;
       const px = padL + (x - minX) * invX;
-      const py = padT + plotH - y * invY;
+      const py = padT + plotH - (y - minY) * invY;
       const t = Math.max(0, Math.min(1, (x - cMin) / Math.max(1e-6, cMax - cMin)));
       const bIdx = Math.round(t * (numBuckets - 1));
       buckets[bIdx].push(px, py);
@@ -1500,7 +1549,7 @@ export const NciScatterChart: React.FC<{
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
     for (const yt of yTicks) {
-      const py = padT + (1 - yt / maxY) * plotH;
+      const py = padT + (1 - (yt - minY) / ySpan) * plotH;
       ctx.beginPath();
       ctx.moveTo(padL, py);
       ctx.lineTo(padL + 7, py);
@@ -1528,13 +1577,13 @@ export const NciScatterChart: React.FC<{
     ctx.fillText(yAxisLabel, 0, 0);
     ctx.restore();
 
-    // Right-hand framed BGR Colorbar (matching gnuplot IGMscatter.gnu / RDGscatter.gnu)
+    // Right-hand framed BGR Colorbar (matching gnuplot IGMscatter.gnu / RDGscatter.gnu & synced with custom colorScale)
     const cbX = padL + plotW + 18;
     const cbW = 16;
     const grad = ctx.createLinearGradient(0, padT + plotH, 0, padT);
-    const [r0, g0, b0] = bgrScatterRgb(cMin, cMin, cMid, cMax, dark);
-    const [r1, g1, b1] = bgrScatterRgb(cMid, cMin, cMid, cMax, dark);
-    const [r2, g2, b2] = bgrScatterRgb(cMax, cMin, cMid, cMax, dark);
+    const [r0, g0, b0] = evalScatterRgb(cMin);
+    const [r1, g1, b1] = evalScatterRgb(cMid);
+    const [r2, g2, b2] = evalScatterRgb(cMax);
     const midStop = Math.max(0.05, Math.min(0.95, (cMid - cMin) / Math.max(1e-6, cMax - cMin)));
     grad.addColorStop(0, `rgb(${r0},${g0},${b0})`);
     grad.addColorStop(midStop, `rgb(${r1},${g1},${b1})`);
@@ -1658,32 +1707,17 @@ export const NciScatterChart: React.FC<{
             ))}
           </div>
 
-          <div className="flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-lg px-2 py-0.5 text-[10px] font-mono text-slate-300">
-            <span className="text-slate-400">Y上限:</span>
-            <select
-              value={customMaxY === 'auto' ? 'auto' : String(customMaxY)}
-              onChange={(e) =>
-                setCustomMaxY(e.target.value === 'auto' ? 'auto' : Number(e.target.value))
-              }
-              className="bg-transparent text-sky-300 focus:outline-none cursor-pointer"
-            >
-              <option value="auto" className="bg-slate-900">
-                自动 ({autoMaxY.toFixed(isIgm ? 3 : 2)})
-              </option>
-              {(isIgm ? [0.05, 0.08, 0.1, 0.2, 0.4, 0.8] : isIri ? [1.0, 2.0, 3.0, 5.0] : [0.5, 1.0, 1.5, 2.0]).map((v) => (
-                <option key={v} value={String(v)} className="bg-slate-900">
-                  {v.toFixed(2)}
-                </option>
-              ))}
-            </select>
-          </div>
-
           <button
-            onClick={() => setXBound((b) => (b === 0.05 ? 0.08 : 0.05))}
-            className="px-2 py-0.5 rounded-lg bg-slate-900 border border-slate-800 text-[10px] font-mono text-slate-300 hover:border-sky-400 cursor-pointer"
-            title="切换横轴 sign(λ₂)ρ 显示范围"
+            type="button"
+            onClick={() => setAxisPanelOpen((v) => !v)}
+            className={`px-2 py-0.5 rounded-lg border text-[10px] font-mono cursor-pointer transition ${
+              axisPanelOpen
+                ? 'bg-sky-500/20 border-sky-400/50 text-sky-200 font-semibold'
+                : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-sky-400'
+            }`}
+            title="自定义 X / Y 坐标轴上下限（默认可一键复位）"
           >
-            X: ±{xBound.toFixed(2)}
+            XY 轴: [{minX.toFixed(2)}, {maxX >= 0 ? `+${maxX.toFixed(2)}` : maxX.toFixed(2)}] · Y≤{maxY.toFixed(isIgm ? 3 : 2)}
           </button>
 
           <ChartStyleToolbar
@@ -1711,6 +1745,95 @@ export const NciScatterChart: React.FC<{
           </Tooltip>
         </div>
       </div>
+
+      {axisPanelOpen && (
+        <div className="p-2.5 rounded-xl bg-slate-950/90 border border-slate-800 flex flex-wrap items-center gap-2.5 text-[11px] font-mono">
+          <label className="flex items-center gap-1 text-slate-300">
+            <span>X下限:</span>
+            <input
+              type="number"
+              step="0.005"
+              value={xMinCustom}
+              onChange={(e) => {
+                const v = parseFloat(e.target.value);
+                if (Number.isFinite(v)) setXMinCustom(v);
+              }}
+              className="w-20 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-sky-200"
+            />
+          </label>
+          <label className="flex items-center gap-1 text-slate-300">
+            <span>X上限:</span>
+            <input
+              type="number"
+              step="0.005"
+              value={xMaxCustom}
+              onChange={(e) => {
+                const v = parseFloat(e.target.value);
+                if (Number.isFinite(v)) setXMaxCustom(v);
+              }}
+              className="w-20 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-sky-200"
+            />
+          </label>
+          <label className="flex items-center gap-1 text-slate-300">
+            <span>Y下限:</span>
+            <input
+              type="number"
+              step="0.005"
+              min={0}
+              value={customMinY}
+              onChange={(e) => {
+                const v = parseFloat(e.target.value);
+                if (Number.isFinite(v) && v >= 0) setCustomMinY(v);
+              }}
+              className="w-20 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-emerald-200"
+            />
+          </label>
+          <label className="flex items-center gap-1 text-slate-300">
+            <span>Y上限:</span>
+            <input
+              type="number"
+              step="0.005"
+              min={0.001}
+              value={customMaxY === 'auto' ? Number(autoMaxY.toFixed(4)) : customMaxY}
+              onChange={(e) => {
+                const v = parseFloat(e.target.value);
+                if (Number.isFinite(v) && v > 0) setCustomMaxY(v);
+              }}
+              className="w-20 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-emerald-200"
+            />
+          </label>
+          <div className="flex items-center gap-1 flex-wrap">
+            {([
+              ['±0.05 (VMD默认)', -0.05, 0.05],
+              ['±0.03', -0.03, 0.03],
+              ['±0.02', -0.02, 0.02],
+              ['±0.08', -0.08, 0.08],
+            ] as const).map(([lbl, lo, hi]) => (
+              <button
+                key={lbl}
+                type="button"
+                onClick={() => {
+                  setXMinCustom(lo);
+                  setXMaxCustom(hi);
+                }}
+                className="px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[10px] text-slate-300 cursor-pointer"
+              >
+                {lbl}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => {
+                setCustomMinY(0);
+                setCustomMaxY('auto');
+              }}
+              className="px-1.5 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-[10px] text-emerald-200 cursor-pointer"
+            >
+              Y自动
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="relative w-full flex items-center justify-center overflow-hidden">
         <canvas

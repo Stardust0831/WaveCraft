@@ -2,6 +2,17 @@
 
 All notable changes to **WaveCraft** are documented in this file.
 
+## [v4.0.26] - 2026-12-18
+
+- **Scientifically Rigorous `sign(λ₂)ρ (a.u.)` Color Reference & AI Grounding (`DosSpectrumWeakWorkspaces.tsx`, `main.rs`)**:
+  - Replaced hardcoded `sign < -0.015` / `sign > +0.015` labels with exact physical notation **`sign(λ₂)ρ (a.u.)`** dynamically synchronized to the active customizable colorbar bounds (`[min, max]` & stop colors).
+  - Added explicit scientific notes: BGR mapping is qualitative/semi-quantitative visualization (colorbar bounds are adjustable per system such as `±0.05`, `±0.03`, `±0.02 a.u.`), positive/red regions also arise intrinsically at aromatic/fused ring critical points (RCP) without implying steric clash, and quantitative conclusions should use binding energy ΔE (BSSE), EDA (sobEDA/SAPT), or AIM BCP parameters.
+- **Smart Disconnected-Fragment Detection & IGMH Reminder (`DosSpectrumWeakWorkspaces.tsx`)**:
+  - Automatically detects disconnected molecular fragments from the covalent bond graph (BFS); when running IGMH/IGM/mIGM without fragment definitions on a multi-fragment complex (or when 3D `δg_inter` yields 0 triangles), displays an amber reminder banner with a 1-click **「一键自动填入片段」** action so users never mistake missing fragment splits for zero intermolecular interaction.
+- **Customizable 2D Scatter X/Y Axes & Live 3D↔2D Color Scale Sync (`ScientificChart.tsx`)**:
+  - Added full numeric `X下限 / X上限 / Y下限 / Y上限` controls (plus quick presets `±0.05`, `±0.03`, `±0.02`, `±0.08`, `Y自动`) to `NciScatterChart`.
+  - Synced 2D scatter point colors and colorbar directly with the active 3D custom BGR color scale.
+
 ## [v4.0.25] - 2026-12-18
 
 - **Critical Fix: Prevent ESP Isovalue Slider from Spawning Concurrent `Multiwfn.exe` Processes (`RealSpaceWorkspace.tsx`)**:

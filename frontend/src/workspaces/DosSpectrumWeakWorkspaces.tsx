@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Activity, Columns, LayoutGrid, Loader2, Play, Rows, Sparkles, Waves } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Activity, AlertTriangle, Columns, LayoutGrid, Loader2, Play, Rows, Sparkles, Waves } from 'lucide-react';
 import { api } from '../api/client';
 import type {
   DosCurve,
@@ -453,10 +453,64 @@ export const WeakInteractionWorkspace: React.FC<{
 
   const isIgm = method.includes('IGM');
 
-  // Auto dimer fragment suggestion (e.g. 216 atoms -> 1-108)
-  const dimerSuggestion = inspection && inspection.atoms.length > 2
-    ? `1-${Math.floor(inspection.atoms.length / 2)}`
-    : null;
+  // Auto-detect disconnected molecular fragments via covalent bond graph (BFS)
+  const detectedFragments = useMemo(() => {
+    const atoms = inspection?.atoms || [];
+    const bonds = inspection?.bonds || [];
+    if (atoms.length < 2) return [] as string[];
+    const adj = new Map<number, number[]>();
+    for (const a of atoms) adj.set(a.index, []);
+    for (const b of bonds) {
+      adj.get(b.atom1)?.push(b.atom2);
+      adj.get(b.atom2)?.push(b.atom1);
+    }
+    const visited = new Set<number>();
+    const comps: number[][] = [];
+    for (const a of atoms) {
+      if (visited.has(a.index)) continue;
+      const comp: number[] = [];
+      const q: number[] = [a.index];
+      visited.add(a.index);
+      while (q.length > 0) {
+        const cur = q.shift()!;
+        comp.push(cur);
+        for (const nxt of adj.get(cur) || []) {
+          if (!visited.has(nxt)) {
+            visited.add(nxt);
+            q.push(nxt);
+          }
+        }
+      }
+      comp.sort((x, y) => x - y);
+      comps.push(comp);
+    }
+    const toRangeExpr = (ids: number[]) => {
+      if (ids.length === 0) return '';
+      const parts: string[] = [];
+      let s = ids[0];
+      let prev = ids[0];
+      for (let i = 1; i < ids.length; i++) {
+        if (ids[i] === prev + 1) {
+          prev = ids[i];
+        } else {
+          parts.push(s === prev ? `${s}` : `${s}-${prev}`);
+          s = ids[i];
+          prev = ids[i];
+        }
+      }
+      parts.push(s === prev ? `${s}` : `${s}-${prev}`);
+      return parts.join(',');
+    };
+    return comps.map(toRangeExpr).filter(Boolean);
+  }, [inspection]);
+
+  // Auto dimer fragment suggestion (prefer real disconnected component #1, fallback to half split)
+  const dimerSuggestion =
+    detectedFragments.length >= 2
+      ? detectedFragments[0]
+      : inspection && inspection.atoms.length > 2
+        ? `1-${Math.floor(inspection.atoms.length / 2)}`
+        : null;
 
   const syncFragmentList = (nextList: string[]) => {
     setFragmentList(nextList);
@@ -898,6 +952,41 @@ export const WeakInteractionWorkspace: React.FC<{
         </div>
       )}
 
+      {/* Smart Fragment Reminder for IGM / IGMH / mIGM */}
+      {isIgm && activeFragments.length === 0 && (detectedFragments.length >= 2 || (isosurface && isosurface.positive.triangle_count === 0)) && (
+        <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-400/45 text-xs text-amber-200 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-start gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <div className="font-bold text-amber-100">
+                {detectedFragments.length >= 2
+                  ? `检测到当前体系包含 ${detectedFragments.length} 个独立分子片段，但尚未划分片段！`
+                  : '当前未划分片段，分子间 δg_inter 等值面将为 0 三角面'}
+              </div>
+              <div className="text-[11px] text-amber-200/85">
+                {method} 计算分子间弱相互作用（<code>δg_inter</code>）必须指定至少 1 个片段（如 <code>{dimerSuggestion || '1-108'}</code>，其余原子自动作为互补集 <code>c</code>）；未分片段时 Multiwfn 仅输出分子内 <code>δg_intra</code>，左侧 3D 分子间等值面会显示为空。
+              </div>
+            </div>
+          </div>
+          {dimerSuggestion && (
+            <button
+              type="button"
+              onClick={() => {
+                if (detectedFragments.length >= 2) {
+                  syncFragmentList(detectedFragments.slice(0, -1).concat(['c']));
+                  setMultiFragOpen(true);
+                } else {
+                  syncFragmentList([dimerSuggestion]);
+                }
+              }}
+              className="shrink-0 px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-[11px] cursor-pointer transition"
+            >
+              一键自动填入片段 ({detectedFragments.length >= 2 ? `${detectedFragments.length} 片段` : dimerSuggestion})
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Main Analysis Visual Area according to LayoutMode */}
       {layoutMode === 'side-by-side' && (
         <ResizableSplitPane
@@ -933,6 +1022,7 @@ export const WeakInteractionWorkspace: React.FC<{
                     rawCount={rawScatterCount}
                     isIntra={isIntraScatter}
                     taskId={lastTaskId}
+                    colorScale={bgrColorScale}
                   />
                 ) : (
                   <div className="min-h-[240px] h-[340px] resize-y overflow-auto flex flex-col items-center justify-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-2xl p-6 bg-slate-950/40">
@@ -944,30 +1034,48 @@ export const WeakInteractionWorkspace: React.FC<{
                   </div>
                 ))}
 
-              {/* Scientific Criteria & Raw Logs */}
-              <div className="glass-panel rounded-2xl p-4 space-y-3">
-                <div className="flex items-center justify-between">
+              {/* Scientifically Rigorous Qualitative / Semi-Quantitative Reference (Synced to Active Colorbar) */}
+              <div className="glass-panel rounded-2xl p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
                   <h3 className="text-xs font-bold text-slate-200 uppercase tracking-wider">
-                    物理判据标准与 Multiwfn 计算日志
+                    sign(λ₂)ρ (a.u.) 可视化色标参考（定性/半定量）
                   </h3>
-                  <span className="text-[10px] font-mono text-slate-500">
-                    {points.length} 散点 · {isosurface ? (isosurface.positive.triangle_count + (isosurface.negative?.triangle_count || 0)) : 0} 三角面
+                  <span className="text-[10px] font-mono text-slate-400">
+                    当前色标 [{bgrColorScale.min.toFixed(3)}, {bgrColorScale.max >= 0 ? `+${bgrColorScale.max.toFixed(3)}` : bgrColorScale.max.toFixed(3)}] a.u. · {points.length} 散点 · {isosurface ? (isosurface.positive.triangle_count + (isosurface.negative?.triangle_count || 0)) : 0} 三角面
                   </span>
                 </div>
-                <div className="grid grid-cols-3 gap-2 text-[11px]">
-                  <div className="p-2 rounded-xl bg-blue-500/10 border border-blue-500/30 text-blue-300">
-                    <b>蓝色 (sign &lt; -0.015)</b>
-                    <div className="text-[10px] text-blue-200/80">强吸引：经典氢键、卤键</div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+                  <div className="p-2.5 rounded-xl bg-blue-500/10 border border-blue-500/30 text-blue-200 space-y-0.5">
+                    <div className="flex items-center gap-1.5 font-bold">
+                      <span className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/30" style={{ backgroundColor: bgrColorScale.low }} />
+                      <span className="font-mono">sign(λ₂)ρ → {bgrColorScale.min.toFixed(3)} a.u.</span>
+                    </div>
+                    <div className="text-[10px] text-blue-200/80 leading-relaxed">
+                      负值端（吸引倾向）：氢键、卤键、配位吸引等较强非共价作用
+                    </div>
                   </div>
-                  <div className="p-2 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300">
-                    <b>绿色 (sign ≈ 0.0)</b>
-                    <div className="text-[10px] text-emerald-200/80">弱吸引：范德华 / π-π 堆积夹心</div>
+                  <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 space-y-0.5">
+                    <div className="flex items-center gap-1.5 font-bold">
+                      <span className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/30" style={{ backgroundColor: bgrColorScale.mid }} />
+                      <span className="font-mono">sign(λ₂)ρ ≈ {((bgrColorScale.min + bgrColorScale.max) * 0.5).toFixed(3)} a.u.</span>
+                    </div>
+                    <div className="text-[10px] text-emerald-200/80 leading-relaxed">
+                      零值附近（弱作用）：范德华接触、π-π 堆积等低密度区域
+                    </div>
                   </div>
-                  <div className="p-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300">
-                    <b>红色 (sign &gt; +0.015)</b>
-                    <div className="text-[10px] text-rose-200/80">强排斥：空间位阻排斥、环内张力</div>
+                  <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-200 space-y-0.5">
+                    <div className="flex items-center gap-1.5 font-bold">
+                      <span className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/30" style={{ backgroundColor: bgrColorScale.high }} />
+                      <span className="font-mono">sign(λ₂)ρ → +{bgrColorScale.max.toFixed(3)} a.u.</span>
+                    </div>
+                    <div className="text-[10px] text-rose-200/80 leading-relaxed">
+                      正值端（排斥/环拓扑）：空间位阻或芳环/稠环中心 (RCP)，非必为位阻冲突
+                    </div>
                   </div>
                 </div>
+                <p className="text-[10.5px] text-slate-400 leading-relaxed">
+                  注：颜色映射仅作定性/半定量可视化参考，色标范围可在 3D 右上角「调色」与散点图「XY 轴」中按体系自由调整（如 ±0.05、±0.03、±0.02 a.u.）；定量强度与构型稳定性请结合结合能 ΔE (BSSE)、能量分解 (sobEDA/SAPT) 或 AIM 临界点参数。
+                </p>
               </div>
 
               <ExpandableConsole
@@ -1008,6 +1116,7 @@ export const WeakInteractionWorkspace: React.FC<{
                 rawCount={rawScatterCount}
                 isIntra={isIntraScatter}
                 taskId={lastTaskId}
+                colorScale={bgrColorScale}
               />
             ) : (
               <div className="h-[280px] flex items-center justify-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-2xl">
@@ -1065,6 +1174,7 @@ export const WeakInteractionWorkspace: React.FC<{
                 rawCount={rawScatterCount}
                 isIntra={isIntraScatter}
                 taskId={lastTaskId}
+                colorScale={bgrColorScale}
               />
             ) : (
               <div className="min-h-[240px] h-[360px] resize-y overflow-auto flex items-center justify-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-2xl">
