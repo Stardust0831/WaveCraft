@@ -125,6 +125,34 @@ def strip_ansi(text: str) -> str:
     return _ANSI_RE.sub("", text or "")
 
 
+def _decode_bytes(raw: bytes) -> str:
+    if not raw:
+        return ""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        try:
+            return raw.decode("gb18030")
+        except Exception:
+            return raw.decode("utf-8", errors="replace")
+
+
+_MULTIWFN_PROBE_SNIPPET = (
+    "[ -f \"$HOME/.bashrc\" ] && source \"$HOME/.bashrc\" >/dev/null 2>&1 || true; "
+    "for cand in $(command -v Multiwfn_noGUI 2>/dev/null || true) "
+    "$(command -v Multiwfn 2>/dev/null || true) "
+    "$(command -v multiwfn 2>/dev/null || true) "
+    "\"$HOME\"/Multiwfn*/Multiwfn_noGUI \"$HOME\"/Multiwfn*/Multiwfn "
+    "\"$HOME\"/opt/Multiwfn*/Multiwfn_noGUI \"$HOME\"/opt/Multiwfn*/Multiwfn "
+    "/opt/Multiwfn*/Multiwfn_noGUI /opt/Multiwfn*/Multiwfn "
+    "/opt/soft/Multiwfn*/Multiwfn_noGUI /opt/soft/Multiwfn*/Multiwfn "
+    "/opt/soft/multiwfn*/Multiwfn_noGUI /opt/soft/multiwfn*/Multiwfn "
+    "/usr/local/Multiwfn*/Multiwfn_noGUI /usr/local/Multiwfn*/Multiwfn; do "
+    "  [ -x \"$cand\" ] && echo \"$cand\"; "
+    "done | awk '!seen[$0]++' | head -n 6 || true"
+)
+
+
 def create_ssh_client(config: Dict[str, Any]):
     try:
         import paramiko
@@ -245,17 +273,17 @@ def handle_test(payload: Dict[str, Any]) -> Dict[str, Any]:
     try:
         probe_sh = (
             "echo \"$HOME\"; echo '---'; uname -a; echo '---'; "
-            "command -v Multiwfn_noGUI 2>/dev/null || command -v Multiwfn 2>/dev/null || command -v multiwfn 2>/dev/null || "
-            "ls -1 \"$HOME\"/Multiwfn*/Multiwfn* \"$HOME\"/opt/Multiwfn*/Multiwfn* /opt/Multiwfn*/Multiwfn* 2>/dev/null | head -n 1 || true; "
+            + _MULTIWFN_PROBE_SNIPPET + "; "
             "echo '---'; lscpu 2>/dev/null | grep 'Model name' | head -n 1 || true; "
             "echo '---'; nproc 2>/dev/null || true"
         )
         stdin, stdout, stderr = client.exec_command(probe_sh, timeout=12)
-        out = strip_ansi(stdout.read().decode('utf-8', errors='replace')).strip()
+        out = strip_ansi(_decode_bytes(stdout.read())).strip()
         parts = out.split('---')
         remote_home = parts[0].strip() if len(parts) > 0 and parts[0].strip() else "~"
         uname = parts[1].strip() if len(parts) > 1 else ""
-        multiwfn_path = parts[2].strip() if len(parts) > 2 else ""
+        mwfn_cands = [ln.strip() for ln in (parts[2] if len(parts) > 2 else "").splitlines() if ln.strip()]
+        multiwfn_path = mwfn_cands[0] if mwfn_cands else ""
         cpu_model = parts[3].strip() if len(parts) > 3 else ""
         cpu_cores = parts[4].strip() if len(parts) > 4 else ""
 
@@ -267,6 +295,7 @@ def handle_test(payload: Dict[str, Any]) -> Dict[str, Any]:
             "cpu_model": cpu_model,
             "cpu_cores": int(cpu_cores) if cpu_cores.isdigit() else None,
             "remote_multiwfn_path": multiwfn_path if multiwfn_path else None,
+            "detected_multiwfn_paths": mwfn_cands,
             "is_wsl": False,
         }
     finally:
@@ -491,12 +520,12 @@ def handle_exec_cmd(payload: Dict[str, Any]) -> Dict[str, Any]:
     client = create_ssh_client(payload)
     try:
         stdin, stdout, stderr = client.exec_command(full_cmd, timeout=timeout)
-        out_text = strip_ansi(stdout.read().decode('utf-8', errors='replace'))
-        err_text = strip_ansi(stderr.read().decode('utf-8', errors='replace'))
+        out_text = strip_ansi(_decode_bytes(stdout.read()))
+        err_text = strip_ansi(_decode_bytes(stderr.read()))
         exit_code = stdout.channel.recv_exit_status()
 
         return {
-            "ok": exit_code == 0,
+            "ok": True,
             "exit_code": exit_code,
             "stdout": out_text,
             "stderr": err_text,
@@ -780,8 +809,16 @@ def handle_hpc_probe(payload: Dict[str, Any]) -> Dict[str, Any]:
         "elif command -v qstat >/dev/null 2>&1; then qstat 2>/dev/null | head -n 40; "
         "else true; fi; "
         "echo '===SOFTWARE==='; "
-        "for b in Multiwfn Multiwfn_noGUI g16 orca gmx vasp_std lmp; do "
+        "[ -f \"$HOME/.bashrc\" ] && source \"$HOME/.bashrc\" >/dev/null 2>&1 || true; "
+        "for b in Multiwfn_noGUI Multiwfn multiwfn g16 orca gmx vasp_std lmp; do "
         "  p=$(command -v \"$b\" 2>/dev/null || true); [ -n \"$p\" ] && echo \"$b=$p\"; "
+        "done; "
+        "for cand in \"$HOME\"/Multiwfn*/Multiwfn_noGUI \"$HOME\"/Multiwfn*/Multiwfn "
+        "\"$HOME\"/opt/Multiwfn*/Multiwfn_noGUI \"$HOME\"/opt/Multiwfn*/Multiwfn "
+        "/opt/Multiwfn*/Multiwfn_noGUI /opt/Multiwfn*/Multiwfn "
+        "/opt/soft/Multiwfn*/Multiwfn_noGUI /opt/soft/Multiwfn*/Multiwfn "
+        "/opt/soft/multiwfn*/Multiwfn_noGUI /opt/soft/multiwfn*/Multiwfn; do "
+        "  [ -x \"$cand\" ] && echo \"Multiwfn_detected=$cand\"; "
         "done; true"
     )
 
@@ -1045,6 +1082,13 @@ def handle_hpc_gen_job(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def main():
+    try:
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        if hasattr(sys.stderr, "reconfigure"):
+            sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
     data = {}
     if len(sys.argv) >= 3 and sys.argv[1] == "--json":
         data = json.loads(sys.argv[2])

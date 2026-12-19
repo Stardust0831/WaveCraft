@@ -2,6 +2,17 @@
 
 All notable changes to **WaveCraft** are documented in this file.
 
+## [v4.0.27] - 2026-12-18
+
+- **Fix Linux/SSH Bridge UTF-8 Encoding & Non-Zero Exit Code Reporting (`main.rs`, `scripts/linux_bridge.py`)**:
+  - Forced `PYTHONIOENCODING=utf-8` and `PYTHONUTF8=1` when spawning `scripts/linux_bridge.py` from Rust, plus `sys.stdout.reconfigure(encoding="utf-8")` and UTF-8→GB18030 fallback decoding in `linux_bridge.py`, eliminating `` mojibake in SSH status banners and SFTP directory listings.
+  - Fixed non-zero remote shell exit codes (e.g., running `squeue` on an SGE cluster returning `exit_code=127`) so they return the real `stdout`/`stderr`/`exit_code` instead of failing with `未知远程执行错误`.
+- **Remote Multiwfn Kernel Probing & Switching + Resizable HPC Script Preview (`scripts/linux_bridge.py`, `LinuxServerWorkspace.tsx`)**:
+  - Upgraded `handle_test` and `handle_hpc_probe` to probe `Multiwfn_noGUI` / `Multiwfn` across `PATH`, `~/.bashrc`, `/opt/soft/Multiwfn*`, `/opt/Multiwfn*`, `$HOME/Multiwfn*`, and `$HOME/opt/Multiwfn*`, returning `detected_multiwfn_paths`.
+  - Added a remote Multiwfn kernel selector/editor + **「探测内核」** button in the Remote Multiwfn panel, wrapped the HPC probe & job script preview in `ResizableSplitPane` + `ResizablePanel` (both horizontally & vertically resizable), and added a 1-click **「复制脚本」** button.
+- **AI Agent Bridge UX & Always-Visible Chat Input (`AiAgentWorkspace.tsx`)**:
+  - Auto-collapses the OpenAI API form when switching to `Prompt 接力` or `官方 CLI 桥接`, displays a clear CLI bridge status & usage guide in CLI mode, normalizes `0.0.0.0` Ollama URLs to `127.0.0.1`, and wraps the chat stream in `ResizablePanel` so the input dock is always visible.
+
 ## [v4.0.26] - 2026-12-18
 
 - **Scientifically Rigorous `sign(λ₂)ρ (a.u.)` Color Reference & AI Grounding (`DosSpectrumWeakWorkspaces.tsx`, `main.rs`)**:

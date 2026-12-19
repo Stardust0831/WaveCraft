@@ -32,6 +32,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import { Tooltip } from '../components/Tooltip';
+import { ResizablePanel } from '../components/ResizablePanel';
 import { MarkdownViewer } from '../components/MarkdownViewer';
 import { ExportReportModal } from '../components/ExportReportModal';
 import type { MoleculeInspection } from '../types/quantum';
@@ -572,7 +573,10 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-[11px] font-semibold text-emerald-300 px-1.5">连接引擎:</span>
             <button
-              onClick={() => setProviderMode('prompt_handoff')}
+              onClick={() => {
+                setProviderMode('prompt_handoff');
+                setShowConfig(false);
+              }}
               className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
                 providerMode === 'prompt_handoff'
                   ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
@@ -582,7 +586,10 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
               🛡️ Prompt 接力 (DeepSeek/ChatGPT/Gemini · 免API)
             </button>
           <button
-            onClick={() => setProviderMode('cli_bridge')}
+            onClick={() => {
+              setProviderMode('cli_bridge');
+              setShowConfig(false);
+            }}
             className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
               providerMode === 'cli_bridge'
                 ? 'bg-cyan-500/20 border-cyan-400/60 text-cyan-200'
@@ -594,13 +601,14 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
           <button
             onClick={() => {
               const ollama = bridgesInfo.find((b) => b.id === 'ollama_local');
-              const detectedUrl = ollama?.base_url || 'http://127.0.0.1:11434/v1';
+              const detectedUrl = (ollama?.base_url || 'http://127.0.0.1:11434/v1').replace('0.0.0.0', '127.0.0.1');
               setProviderMode('openai_api');
               setApiUrl(detectedUrl);
               setApiKey('ollama');
               if (ollama?.models && ollama.models.length > 0) {
                 setModelsList(ollama.models.map((id) => ({ id, display_name: id })));
                 setModel(ollama.models[0]);
+                setShowConfig(false);
               } else {
                 setShowConfig(true);
               }
@@ -638,24 +646,51 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
         </div>
 
         {providerMode === 'cli_bridge' && (
-          <div className="flex items-center gap-1.5">
-            <select
-              value={cliProvider}
-              onChange={(e) => setCliProvider(e.target.value as any)}
-              className="bg-slate-900 border border-cyan-500/40 rounded-lg px-2 py-1 text-[11px] text-cyan-200 font-mono"
-            >
-              {(['gemini', 'codex', 'claude', 'local_browser_gemini'] as const).map((id) => {
-                const info = bridgesInfo.find((b) => b.id === id);
-                const statusTag = info?.available
-                  ? `✓ ${info.bin_path ? info.bin_path.split(/[\\/]/).pop() : '已就绪'}`
-                  : '未检测到';
-                return (
-                  <option key={id} value={id}>
-                    {info?.name || id} [{statusTag}]
-                  </option>
-                );
-              })}
-            </select>
+          <div className="w-full space-y-1.5 pt-1.5 border-t border-slate-800/70">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                <select
+                  value={cliProvider}
+                  onChange={(e) => setCliProvider(e.target.value as any)}
+                  className="bg-slate-900 border border-cyan-500/40 rounded-lg px-2 py-1 text-[11px] text-cyan-200 font-mono"
+                >
+                  {(['gemini', 'codex', 'claude', 'local_browser_gemini'] as const).map((id) => {
+                    const info = bridgesInfo.find((b) => b.id === id);
+                    const statusTag = info?.available
+                      ? `✓ ${info.bin_path ? info.bin_path.split(/[\\/]/).pop() : '已就绪'}`
+                      : '未检测到';
+                    return (
+                      <option key={id} value={id}>
+                        {info?.name || id} [{statusTag}]
+                      </option>
+                    );
+                  })}
+                </select>
+                {(() => {
+                  const activeCli = bridgesInfo.find((b) => b.id === cliProvider);
+                  return activeCli?.available ? (
+                    <span className="text-[11px] text-emerald-300 font-mono truncate max-w-[360px]" title={activeCli.bin_path || ''}>
+                      ✓ 已就绪: {activeCli.bin_path || activeCli.name}
+                    </span>
+                  ) : (
+                    <span className="text-[11px] text-amber-300">
+                      未检测到 {cliProvider} CLI（安装指引: <code>{activeCli?.setup_hint || ''}</code>）
+                    </span>
+                  );
+                })()}
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowConfig((v) => !v)}
+                className="text-[11px] text-cyan-300 hover:underline cursor-pointer"
+              >
+                {showConfig ? '收起高级参数' : '展开超时/片段设置'}
+              </button>
+            </div>
+            <div className="text-[11px] text-slate-400 leading-relaxed">
+              <span className="text-cyan-300 font-semibold">CLI 桥接用法：</span>
+              无需填写上方 OpenAI API Key。直接在下方输入框发送分析需求，WaveCraft 会先在本机运行 Multiwfn 提取实测数据，再自动调用所选官方 CLI（复用本机 OAuth 登录态）生成科研报告。
+            </div>
           </div>
         )}
 
@@ -923,11 +958,14 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
         </div>
       )}
 
-      {/* Main Conversational Area */}
-      <div
-        className={`glass-panel rounded-2xl flex flex-col overflow-hidden border border-slate-800/80 ${
-          isMaximized ? 'flex-1 min-h-0' : 'h-[clamp(440px,68vh,780px)] resize-y overflow-hidden'
-        }`}
+      {/* Main Conversational Area (Freely Resizable Vertically + Always Keeps Input Dock Visible) */}
+      <ResizablePanel
+        storageKey="ai_agent_chat"
+        defaultHeight={460}
+        minHeight={300}
+        allowMaximize={false}
+        className={isMaximized ? 'flex-1 min-h-0 !h-auto' : 'border border-slate-800/80'}
+        bodyClassName="flex flex-col overflow-hidden"
       >
         {/* Messages Stream */}
         <div className="flex-1 overflow-y-auto p-4 space-y-4 font-sans select-text">
@@ -1234,7 +1272,7 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
             </button>
           </div>
         </div>
-      </div>
+      </ResizablePanel>
 
       {/* Custom Export Modal */}
       <ExportReportModal

@@ -4201,6 +4201,8 @@ async fn call_linux_bridge(payload: &serde_json::Value) -> Result<serde_json::Va
     for bin in py_bins {
         let mut cmd = tokio::process::Command::new(bin);
         cmd.arg(&py_script)
+            .env("PYTHONIOENCODING", "utf-8")
+            .env("PYTHONUTF8", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -4235,8 +4237,12 @@ async fn call_linux_bridge(payload: &serde_json::Value) -> Result<serde_json::Va
 
     let stdout_str = String::from_utf8_lossy(&output.stdout);
     if let Ok(val) = serde_json::from_str::<serde_json::Value>(&stdout_str) {
-        if val["ok"].as_bool() == Some(false) {
-            let err = val["error"].as_str().unwrap_or("未知远程执行错误");
+        if val["ok"].as_bool() == Some(false) && val["exit_code"].is_null() {
+            let err = val["error"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| val["stderr"].as_str().filter(|s| !s.trim().is_empty()))
+                .unwrap_or("未知远程执行错误");
             return Err(err.to_string());
         }
         Ok(val)

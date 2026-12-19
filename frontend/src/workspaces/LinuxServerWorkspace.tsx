@@ -1,7 +1,9 @@
 import React, { useEffect, useState, useRef } from 'react';
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
+  Copy,
   Cpu,
   Download,
   Folder,
@@ -28,6 +30,7 @@ import { api } from '../api/client';
 import { ExpandableConsole } from '../components/ExpandableConsole';
 import { Tooltip } from '../components/Tooltip';
 import { ResizableSplitPane } from '../components/ResizableSplitPane';
+import { ResizablePanel } from '../components/ResizablePanel';
 import type { MoleculeInspection, RemoteFileInfo, RemoteServerProfile } from '../types/quantum';
 
 interface LinuxServerWorkspaceProps {
@@ -112,6 +115,8 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
   const [selectedHpcId, setSelectedHpcId] = useState<string>('');
   const [probingHpc, setProbingHpc] = useState(false);
   const [hpcProbeOut, setHpcProbeOut] = useState<string>('');
+  const [detectedMultiwfnPaths, setDetectedMultiwfnPaths] = useState<string[]>([]);
+  const [copiedScript, setCopiedScript] = useState(false);
   const [jobSoftware, setJobSoftware] = useState<'gaussian' | 'multiwfn' | 'orca' | 'gromacs'>('gaussian');
   const [jobSchedulerOverride, setJobSchedulerOverride] = useState<'auto' | 'slurm' | 'sge' | 'pbs'>('auto');
   const [jobPartition, setJobPartition] = useState<string>('');
@@ -381,6 +386,11 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
         setRemoteUname(res.uname || 'Linux');
         setRemoteCpu(res.cpu_model || (res.cpu_cores ? `${res.cpu_cores} 核心` : 'Linux 节点'));
         setRemoteMultiwfnFound(res.remote_multiwfn_path || null);
+        if (Array.isArray((res as any).detected_multiwfn_paths)) {
+          setDetectedMultiwfnPaths((res as any).detected_multiwfn_paths);
+        } else if (res.remote_multiwfn_path) {
+          setDetectedMultiwfnPaths([res.remote_multiwfn_path]);
+        }
         if (res.remote_multiwfn_path && !activeServer.remote_multiwfn_path) {
           updateActiveServer({ remote_multiwfn_path: res.remote_multiwfn_path });
         }
@@ -1112,11 +1122,46 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
 
           {/* Remote Multiwfn Execution Engine */}
           <div className="glass-panel rounded-2xl p-4 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <h3 className="text-xs font-bold text-slate-200 uppercase tracking-wider flex items-center gap-1.5">
                 <Cpu className="w-3.5 h-3.5 text-blue-400" />
                 <span>远程 Multiwfn 算力卸载引擎 (免下载即时计算)</span>
               </h3>
+              <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
+                <span className="text-slate-400">计算内核:</span>
+                {detectedMultiwfnPaths.length > 0 && (
+                  <select
+                    value={activeServer.remote_multiwfn_path || 'Multiwfn_noGUI'}
+                    onChange={(e) => updateActiveServer({ remote_multiwfn_path: e.target.value })}
+                    className="bg-slate-950 border border-emerald-500/40 rounded-lg px-2 py-1 text-[11px] font-mono text-emerald-200 max-w-[240px]"
+                    title="从已探测到的远程 Multiwfn 内核中一键切换"
+                  >
+                    {detectedMultiwfnPaths.map((p) => (
+                      <option key={p} value={p}>
+                        已探测: {p}
+                      </option>
+                    ))}
+                    <option value="Multiwfn_noGUI">Multiwfn_noGUI (PATH)</option>
+                    <option value="Multiwfn">Multiwfn (PATH)</option>
+                  </select>
+                )}
+                <input
+                  value={activeServer.remote_multiwfn_path || ''}
+                  onChange={(e) => updateActiveServer({ remote_multiwfn_path: e.target.value })}
+                  placeholder="Multiwfn_noGUI 或绝对路径"
+                  className="w-44 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-[11px] font-mono text-cyan-200"
+                  title="当前使用的远程 Multiwfn 可执行文件路径，支持直接编辑或点击右侧重新探测"
+                />
+                <button
+                  type="button"
+                  disabled={testing}
+                  onClick={testConnection}
+                  className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 hover:text-sky-200 cursor-pointer transition"
+                  title="重新探测远程服务器上的 Multiwfn / Multiwfn_noGUI 路径"
+                >
+                  {testing ? '探测中...' : '探测内核'}
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
@@ -1247,111 +1292,139 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
           </div>
         )}
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-          <ExpandableConsole
-            title="只读集群探针输出 (Slurm / SGE / PBS 节点与队列)"
-            content={hpcProbeOut}
-            placeholder="点击右上角「100% 只读节点探空」即可无副作用探测节点空位、个人作业队列与可用量化软件..."
-            initialHeight={190}
-            onClear={() => setHpcProbeOut('')}
-          />
-
-          <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-cyan-300">安全护栏作业脚本预览 (零写盘 · 阈值可改)</span>
-              <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                <select
-                  value={jobSoftware}
-                  onChange={(e) => setJobSoftware(e.target.value as any)}
-                  className="bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-slate-200"
-                >
-                  <option value="gaussian">Gaussian 16</option>
-                  <option value="multiwfn">Multiwfn_noGUI</option>
-                  <option value="orca">ORCA</option>
-                  <option value="gromacs">GROMACS</option>
-                </select>
-                <select
-                  value={jobSchedulerOverride}
-                  onChange={(e) => setJobSchedulerOverride(e.target.value as any)}
-                  className="bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-slate-200 font-mono"
-                  title="调度器类型 (探测后自动识别，可手动改)"
-                >
-                  <option value="auto">调度器: 自动</option>
-                  <option value="slurm">Slurm</option>
-                  <option value="sge">SGE</option>
-                  <option value="pbs">PBS</option>
-                </select>
+        <ResizableSplitPane
+          storageKey="hpc_probe_and_script"
+          defaultSplit={50}
+          showPresets={false}
+          left={
+            <ExpandableConsole
+              title="只读集群探针输出 (Slurm / SGE / PBS 节点与队列)"
+              content={hpcProbeOut}
+              placeholder="点击右上角「100% 只读节点探空」即可无副作用探测节点空位、个人作业队列与可用量化软件..."
+              initialHeight={260}
+              onClear={() => setHpcProbeOut('')}
+            />
+          }
+          right={
+            <ResizablePanel
+              storageKey="hpc_job_script_preview"
+              defaultHeight={310}
+              minHeight={200}
+              header={
+                <div className="flex flex-wrap items-center justify-between gap-2 w-full">
+                  <span className="text-xs font-semibold text-cyan-300">安全护栏作业脚本预览 (零写盘 · 阈值可改)</span>
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                    <select
+                      value={jobSoftware}
+                      onChange={(e) => setJobSoftware(e.target.value as any)}
+                      className="bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-slate-200"
+                    >
+                      <option value="gaussian">Gaussian 16</option>
+                      <option value="multiwfn">Multiwfn_noGUI</option>
+                      <option value="orca">ORCA</option>
+                      <option value="gromacs">GROMACS</option>
+                    </select>
+                    <select
+                      value={jobSchedulerOverride}
+                      onChange={(e) => setJobSchedulerOverride(e.target.value as any)}
+                      className="bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-slate-200 font-mono"
+                      title="调度器类型 (探测后自动识别，可手动改)"
+                    >
+                      <option value="auto">调度器: 自动</option>
+                      <option value="slurm">Slurm</option>
+                      <option value="sge">SGE</option>
+                      <option value="pbs">PBS</option>
+                    </select>
+                    <input
+                      type="number"
+                      min={1}
+                      max={512}
+                      value={jobCpus}
+                      onChange={(e) => setJobCpus(Number(e.target.value) || 8)}
+                      className="w-14 bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-slate-200 font-mono"
+                      title="请求 CPU 核数"
+                    />
+                    <span className="text-[10px] text-slate-400">核</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={2048}
+                      value={jobMemGb}
+                      onChange={(e) => setJobMemGb(Number(e.target.value) || 16)}
+                      className="w-14 bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-slate-200 font-mono"
+                      title="请求内存 GB"
+                    />
+                    <span className="text-[10px] text-slate-400">GB</span>
+                    <button
+                      onClick={handleGenerateHpcScript}
+                      className="px-2.5 py-0.5 rounded bg-cyan-600 hover:bg-cyan-500 text-white font-semibold cursor-pointer"
+                    >
+                      生成脚本
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!jobScriptPreview}
+                      onClick={() => {
+                        if (!jobScriptPreview) return;
+                        navigator.clipboard.writeText(jobScriptPreview);
+                        setCopiedScript(true);
+                        setTimeout(() => setCopiedScript(false), 1800);
+                      }}
+                      className="px-2.5 py-0.5 rounded bg-emerald-600/80 hover:bg-emerald-500 disabled:opacity-40 text-white font-semibold inline-flex items-center gap-1 cursor-pointer transition"
+                      title="直接复制生成的安全作业脚本"
+                    >
+                      {copiedScript ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                      <span>{copiedScript ? '已复制' : '复制脚本'}</span>
+                    </button>
+                  </div>
+                </div>
+              }
+              bodyClassName="p-3 flex flex-col gap-2"
+            >
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[11px] font-mono shrink-0">
+                <input
+                  value={jobPartition}
+                  onChange={(e) => setJobPartition(e.target.value)}
+                  placeholder="队列/分区 (如 all.q)"
+                  className="bg-slate-900 border border-slate-700 rounded px-2 py-0.5 text-slate-200"
+                  title="目标队列或分区 (可手动填写/修改)"
+                />
+                <input
+                  value={jobScratchRoot}
+                  onChange={(e) => setJobScratchRoot(e.target.value)}
+                  placeholder="暂存路径 (/tmp)"
+                  className="bg-slate-900 border border-slate-700 rounded px-2 py-0.5 text-slate-200"
+                  title="计算节点高速暂存根目录 (默认 /tmp)"
+                />
+                <input
+                  value={jobMaxCpusSafe}
+                  onChange={(e) => setJobMaxCpusSafe(e.target.value)}
+                  placeholder="安全核上限 (可选)"
+                  className="bg-slate-900 border border-slate-700 rounded px-2 py-0.5 text-slate-200"
+                  title="MAX_CPUS_SAFE 上限，超出自动钳制；留空则不限"
+                />
                 <input
                   type="number"
-                  min={1}
-                  max={512}
-                  value={jobCpus}
-                  onChange={(e) => setJobCpus(Number(e.target.value) || 8)}
-                  className="w-14 bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-slate-200 font-mono"
-                  title="请求 CPU 核数"
+                  min={0.3}
+                  max={0.95}
+                  step={0.02}
+                  value={jobG16MemRatio}
+                  onChange={(e) => setJobG16MemRatio(Number(e.target.value) || 0.82)}
+                  className="bg-slate-900 border border-slate-700 rounded px-2 py-0.5 text-slate-200"
+                  title="Gaussian %mem 占物理内存安全比例 (默认 0.82)"
                 />
-                <span className="text-[10px] text-slate-400">核</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={2048}
-                  value={jobMemGb}
-                  onChange={(e) => setJobMemGb(Number(e.target.value) || 16)}
-                  className="w-14 bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-slate-200 font-mono"
-                  title="请求内存 GB"
-                />
-                <span className="text-[10px] text-slate-400">GB</span>
-                <button
-                  onClick={handleGenerateHpcScript}
-                  className="px-2.5 py-0.5 rounded bg-cyan-600 hover:bg-cyan-500 text-white font-semibold cursor-pointer"
-                >
-                  生成脚本
-                </button>
               </div>
-            </div>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[11px] font-mono">
-              <input
-                value={jobPartition}
-                onChange={(e) => setJobPartition(e.target.value)}
-                placeholder="队列/分区 (如 all.q)"
-                className="bg-slate-900 border border-slate-700 rounded px-2 py-0.5 text-slate-200"
-                title="目标队列或分区 (可手动填写/修改)"
-              />
-              <input
-                value={jobScratchRoot}
-                onChange={(e) => setJobScratchRoot(e.target.value)}
-                placeholder="暂存路径 (/tmp)"
-                className="bg-slate-900 border border-slate-700 rounded px-2 py-0.5 text-slate-200"
-                title="计算节点高速暂存根目录 (默认 /tmp)"
-              />
-              <input
-                value={jobMaxCpusSafe}
-                onChange={(e) => setJobMaxCpusSafe(e.target.value)}
-                placeholder="安全核上限 (可选)"
-                className="bg-slate-900 border border-slate-700 rounded px-2 py-0.5 text-slate-200"
-                title="MAX_CPUS_SAFE 上限，超出自动钳制；留空则不限"
-              />
-              <input
-                type="number"
-                min={0.3}
-                max={0.95}
-                step={0.02}
-                value={jobG16MemRatio}
-                onChange={(e) => setJobG16MemRatio(Number(e.target.value) || 0.82)}
-                className="bg-slate-900 border border-slate-700 rounded px-2 py-0.5 text-slate-200"
-                title="Gaussian %mem 占物理内存安全比例 (默认 0.82)"
-              />
-            </div>
-            {jobWarnings.length > 0 && (
-              <div className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded px-2 py-1">
-                {jobWarnings.join('；')}
-              </div>
-            )}
-            <pre className="text-[11px] font-mono text-slate-300 bg-slate-950 border border-slate-800 rounded-lg p-2 max-h-40 overflow-auto whitespace-pre-wrap">
-              {jobScriptPreview || '# 点击「生成脚本」按 Profile 安全红线自动生成带 /tmp 暂存与 trap 回收的作业脚本...'}
-            </pre>
-          </div>
-        </div>
+              {jobWarnings.length > 0 && (
+                <div className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded px-2 py-1 shrink-0">
+                  {jobWarnings.join('；')}
+                </div>
+              )}
+              <pre className="flex-1 min-h-0 text-[11px] font-mono text-slate-300 bg-slate-950 border border-slate-800 rounded-lg p-2.5 overflow-auto whitespace-pre-wrap select-text">
+                {jobScriptPreview || '# 点击「生成脚本」按 Profile 安全红线自动生成带 /tmp 暂存与 trap 回收的作业脚本...'}
+              </pre>
+            </ResizablePanel>
+          }
+        />
       </div>
     </div>
   );
