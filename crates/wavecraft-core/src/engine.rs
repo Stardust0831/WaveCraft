@@ -1441,9 +1441,11 @@ impl MultiwfnEngine {
             || combined_lower.contains("insufficient virtual memory");
         let has_unrecognized_cmd = combined_lower.contains("unable to recognize the command")
             || combined_lower.contains("error: invalid input");
+        let has_mkl_error = combined_lower.contains("intel mkl error:");
 
         if !success
             || has_unrecognized_cmd
+            || has_mkl_error
             || (generated_files.is_empty() && (has_forrtl_syntax || has_forrtl_eof))
         {
             let code = exit_code;
@@ -1452,7 +1454,8 @@ impl MultiwfnEngine {
             if !(code == 24
                 && !generated_files.is_empty()
                 && !has_forrtl_syntax
-                && !has_unrecognized_cmd)
+                && !has_unrecognized_cmd
+                && !has_mkl_error)
             {
                 let tail: String = stdout
                     .lines()
@@ -1465,6 +1468,8 @@ impl MultiwfnEngine {
                     .join("\n");
                 let err_msg = if has_forrtl_oom {
                     format!("系统可用虚拟内存不足 (forrtl 41)：WaveCraft 已自动尝试切换低内存引擎 (iESPcode=1) 仍内存不足，请关闭部分高内存程序或将并行线程数调低至 2 后重试。\n{stderr}\n{tail}")
+                } else if has_mkl_error {
+                    format!("Multiwfn 底层数值库报错 (Intel MKL ERROR)：当前输入文件可能缺少波函数系数（如直接使用了 .log/.out/.xyz/.pdb）或与该分析模式不兼容。请改用 .fchk/.fch/.wfn/.wfx/.molden.input 波函数文件重试。\n{stderr}\n{tail}")
                 } else if has_unrecognized_cmd {
                     format!("Multiwfn 无法识别输入命令（Error: Unable to recognize the command），请检查菜单编号或命令拼写。\n{tail}")
                 } else if has_forrtl_syntax {

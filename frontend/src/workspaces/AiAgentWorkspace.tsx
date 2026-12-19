@@ -1265,13 +1265,24 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
               </select>
             </div>
             <div>
-              <label className="text-slate-400 block mb-1">IGMH 片段1 (空=对半自动)</label>
+              <label className="text-slate-400 block mb-1 flex items-center justify-between gap-1">
+                <span>IGMH 片段划分 (空=对半自动)</span>
+                <span
+                  className="text-[10px] text-sky-400 cursor-help"
+                  title={'IGMH 用于计算分子间弱相互作用（必须指定两个及以上片段）。\n• 留空：按原子序号自动对半拆分为片段 1 与片段 2。\n• 填单段（如 1-94）：片段 1 为 1-94，其余原子自动作为片段 2。\n• 填多段（如 1-14; 15-25）：用分号分隔自定义任意多个片段。\n• 支持逗号与区间（如 1,3,5-8），末尾可用 c 表示互补集。'}
+                >
+                  规则?
+                </span>
+              </label>
               <input
                 value={agentFragmentAtoms}
                 onChange={(e) => setAgentFragmentAtoms(e.target.value)}
                 placeholder="例如 1-94 或 1-14; 15-25"
                 className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 font-mono text-slate-200 text-xs"
               />
+              <p className="text-[10px] text-slate-500 mt-1 leading-snug">
+                留空=按原子数对半拆；单段 <code className="text-slate-400">1-94</code>=自动配其余原子；多段用分号 <code className="text-slate-400">1-14; 15-25</code>，末尾 <code className="text-slate-400">c</code>=互补集。
+              </p>
             </div>
             <div>
               <label className="text-slate-400 block mb-1">Multiwfn 联动超时 (s，0=无限制)</label>

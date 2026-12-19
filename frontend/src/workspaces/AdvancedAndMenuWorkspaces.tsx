@@ -48,6 +48,7 @@ import { ExportToolbar } from '../components/ExportToolbar';
 import { ExpandableConsole } from '../components/ExpandableConsole';
 import { Tooltip } from '../components/Tooltip';
 import { ResizableSplitPane } from '../components/ResizableSplitPane';
+import { ResizablePanel } from '../components/ResizablePanel';
 import { CapabilityNotice } from '../components/CapabilityNotice';
 
 export const AdvancedToolsWorkspace: React.FC<{
@@ -552,8 +553,27 @@ echo "All molecules completed."
               heightClass="h-[420px]"
             />
 
-            <div className="glass-panel rounded-2xl p-4">
-              <div className="min-h-[140px] max-h-[70vh] resize-y overflow-y-auto rounded-xl border border-slate-800">
+            <div className="glass-panel rounded-2xl p-4 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-xs font-bold text-slate-200">
+                  临界点数据明细 ({cps.length} 个)
+                </h4>
+                <ExportToolbar
+                  title={`${inspection?.file_name || 'mol'}_aim_critical_points`}
+                  rows={cps.map((cp) => ({
+                    CP: `#${cp.index}`,
+                    类型: cp.cp_type_label,
+                    X_A: Number(cp.x.toFixed(5)),
+                    Y_A: Number(cp.y.toFixed(5)),
+                    Z_A: Number(cp.z.toFixed(5)),
+                    rho: cp.rho !== undefined && cp.rho !== null ? Number(cp.rho.toFixed(6)) : '',
+                    laplacian: cp.laplacian !== undefined && cp.laplacian !== null ? Number(cp.laplacian.toFixed(6)) : '',
+                    ELF: cp.elf !== undefined && cp.elf !== null ? Number(cp.elf.toFixed(6)) : '',
+                  }))}
+                  rawText={stdout}
+                />
+              </div>
+              <div className="min-h-[160px] max-h-[70vh] resize-y overflow-y-auto rounded-xl border border-slate-800">
                 <table className="w-full text-xs font-mono">
                   <thead className="bg-slate-900 text-slate-400 sticky top-0">
                     <tr>
@@ -1707,27 +1727,41 @@ export const FunctionMenuWorkspace: React.FC<{
   };
 
   return (
-    <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-      <div className="xl:col-span-12">
-        <CapabilityNotice
-          inspection={inspection}
-          needs={['advanced']}
-          title="当前文件不含完整波函数：Multiwfn 多数高级菜单功能需要 .fchk/.wfn/.molden 等波函数文件"
-        />
-      </div>
-      {/* Left: Menu Tree */}
-      <div className="xl:col-span-4 glass-panel rounded-2xl p-4 space-y-3">
-        <div className="relative">
-          <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            placeholder="过滤 Multiwfn 功能 (如 电荷/ELF/AIM/NCI)..."
-            className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-8 pr-3 py-2 text-xs text-slate-100"
-          />
-        </div>
+    <div className="space-y-3">
+      <CapabilityNotice
+        inspection={inspection}
+        needs={['advanced']}
+        title="当前文件不含完整波函数：Multiwfn 多数高级菜单功能需要 .fchk/.wfn/.molden 等波函数文件"
+      />
+      <ResizableSplitPane
+        storageKey="all_menus_main"
+        defaultSplit={33}
+        left={
+          <ResizablePanel
+            storageKey="all_menus_catalog"
+            defaultHeight={680}
+            minHeight={260}
+            header={
+              <div className="flex items-center justify-between w-full gap-2 text-xs font-bold text-slate-200">
+                <span>Multiwfn 3.8 功能目录</span>
+                <span className="text-[10.5px] font-mono text-slate-400">
+                  {categories.reduce((acc, c) => acc + c.items.length, 0)} 项
+                </span>
+              </div>
+            }
+            bodyClassName="p-3 flex flex-col gap-2.5 h-full"
+          >
+            <div className="relative shrink-0">
+              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+                placeholder="过滤 Multiwfn 功能 (如 电荷/ELF/AIM/NCI)..."
+                className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-8 pr-3 py-2 text-xs text-slate-100"
+              />
+            </div>
 
-        <div className="min-h-[240px] max-h-[75vh] resize-y overflow-y-auto space-y-3 pr-1">
+            <div className="flex-1 min-h-0 overflow-y-auto space-y-3 pr-1">
           {/* Custom Templates Section */}
           <div className="space-y-1 pb-2 border-b border-slate-800/80">
             <div className="flex items-center justify-between text-[11px] font-bold text-amber-400 px-1 gap-1">
@@ -1825,11 +1859,11 @@ export const FunctionMenuWorkspace: React.FC<{
               </div>
             );
           })}
-        </div>
-      </div>
-
-      {/* Right: Parameter Form, Command Stream, Output & Task Queue */}
-      <div className="xl:col-span-8 space-y-4">
+            </div>
+          </ResizablePanel>
+        }
+        right={
+          <div className="space-y-4 min-w-0">
         <div className="glass-panel rounded-2xl p-4 space-y-3">
           <div className="flex items-center justify-between flex-wrap gap-2">
             <div className="flex items-center gap-2">
@@ -2300,6 +2334,8 @@ export const FunctionMenuWorkspace: React.FC<{
           </div>
         </div>
       </div>
+        }
+      />
 
       {/* Save Custom Template Modal Dialog */}
       {saveModalOpen && (

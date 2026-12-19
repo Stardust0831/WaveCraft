@@ -2,6 +2,24 @@
 
 All notable changes to **WaveCraft** are documented in this file.
 
+## [v4.0.30] - 2026-12-19
+
+- **P0/P1 Scientific Fail-Closed Guards (`main.rs`, `engine.rs`, `RealSpaceWorkspace.tsx`)**:
+  - Added `require_wavefunction_file` across all 10 wavefunction-only endpoints (`/realspace/esp-mapped`, `/realspace`, `/esp-surface`, `/charges`, `/charges/compare`, `/bonds`, `/orbital-comp`, `/aim`, `/fuzzy`, `/cdft`), returning `HTTP 400` with `formchk` / `orca_2mkl` instructions for `.log/.out/.xyz/.pdb` inputs instead of silent zero or pure-nuclear ESP results.
+  - Fixed `weak_interaction_handler` so Gaussian `.log` orbital eigenvalues (`quick_orbitals`) are never mistaken for full wavefunction coefficients.
+  - Added `Intel MKL ERROR:` detection in `engine.rs` and all-zero ESP surface range rejection in `esp_mapped_surface_handler`.
+  - Disabled `RealSpaceWorkspace` compute/ESP buttons when `!has_wavefunction` and clarified the 2D slice title during shell-optimized ESP mode (`电子密度 ρ(r) (壳层优化)`).
+- **Layout, UX & Resizability Polish**:
+  - Restored `FileHubWorkspace` balanced above-the-fold two-column layout: compact single-line format capability strip under KPIs + collapsible full-width `ResizablePanel` matrix (`默认收起`).
+  - Added read-only current file path bar with one-click copy (`复制路径`) in `FileHubWorkspace`.
+  - Made `CapabilityNotice` collapsible (single slim bar by default).
+  - Added draggable, non-blocking `FloatingPlotCard` for `SpectrumPlotControls`, triggered via the `绘图参数` button or right-clicking the spectrum chart.
+  - Added clear IGMH fragment syntax help (`空=对半自动 / 1-94 / 1-14; 15-25 / c`) in `AiAgentWorkspace`.
+  - Added Chinese quota/rate-limit diagnosis for CLI bridges (`hit your usage limit` / `quota exceeded`).
+  - Upgraded `LinuxServerWorkspace` terminal input to an auto-growing scrollable `<textarea>` (`Enter` runs, `Shift+Enter` newline).
+  - Converted `AllMenusWorkspace` to freely resizable `ResizableSplitPane` + `ResizablePanel`.
+  - Added dedicated `ExportToolbar` with clean human-readable headers directly on the AIM Critical Points table in `AdvancedToolsWorkspace`.
+
 ## [v4.0.29] - 2026-12-19
 
 - **Complete WaveCraft Chinese Manual, Format Capability Matrix & Fixed Official Links (`frontend/src/data/wavecraftManual.ts`, `ManualDrawer.tsx`, `docs/manual.html`, `docs/index.html`, `main.rs`)**:

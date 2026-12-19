@@ -1677,26 +1677,32 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
                 </p>
               )}
 
-              {/* Terminal Input */}
-              <div className="flex items-center gap-2">
-                <div className="flex-1 min-w-0 bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-1.5 flex items-center gap-1.5 focus-within:border-cyan-500/60">
+              {/* Terminal Input (auto-growing & scrollable textarea) */}
+              <div className="flex items-end gap-2">
+                <div className="flex-1 min-w-0 bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-1.5 flex items-start gap-1.5 focus-within:border-cyan-500/60">
                   <span
-                    className="text-cyan-400 font-mono text-[11px] max-w-[45%] truncate shrink-0 select-none"
+                    className="text-cyan-400 font-mono text-[11px] max-w-[38%] truncate shrink-0 select-none pt-0.5"
                     title={promptPrefix()}
                   >
                     {promptPrefix()}
                   </span>
-                  <input
+                  <textarea
+                    rows={1}
                     value={shellCmd}
                     onChange={(e) => {
                       setShellCmd(e.target.value);
                       setHistoryCursor(null);
+                      const el = e.currentTarget;
+                      el.style.height = 'auto';
+                      el.style.height = `${Math.min(128, Math.max(24, el.scrollHeight))}px`;
                     }}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                      if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                         e.preventDefault();
-                        runShellCommand(shellCmd);
-                      } else if (e.key === 'ArrowUp') {
+                        const cmdToRun = shellCmd;
+                        e.currentTarget.style.height = '24px';
+                        runShellCommand(cmdToRun);
+                      } else if (e.key === 'ArrowUp' && !shellCmd.includes('\n')) {
                         e.preventDefault();
                         if (cmdHistory.length === 0) return;
                         if (historyCursor === null) {
@@ -1709,7 +1715,7 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
                           setHistoryCursor(idx);
                           setShellCmd(cmdHistory[idx]);
                         }
-                      } else if (e.key === 'ArrowDown') {
+                      } else if (e.key === 'ArrowDown' && !shellCmd.includes('\n')) {
                         e.preventDefault();
                         if (historyCursor === null) return;
                         if (historyCursor < cmdHistory.length - 1) {
@@ -1732,8 +1738,8 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
                         );
                       }
                     }}
-                    className="flex-1 min-w-0 bg-transparent py-0.5 text-xs font-mono text-slate-100 placeholder-slate-600 focus:outline-none"
-                    placeholder="输入命令，如: ll · cd .. · pwd · ↑↓ 历史"
+                    className="flex-1 min-w-0 bg-transparent py-0.5 text-xs font-mono text-slate-100 placeholder-slate-600 focus:outline-none resize-none overflow-y-auto max-h-32 leading-relaxed"
+                    placeholder="输入命令，如: ll · cd .. · pwd · Enter 执行 / Shift+Enter 换行 / ↑↓ 历史"
                   />
                 </div>
                 <button

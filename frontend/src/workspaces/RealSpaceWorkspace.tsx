@@ -52,6 +52,7 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
   const [lineBusy, setLineBusy] = useState(false);
 
   const activeFunc = functions.find((f) => f.id === funcId);
+  const hasWavefunction = !inspection || inspection.capabilities?.has_wavefunction !== false;
 
   const handleComputeLine = async () => {
     if (!inspection) return;
@@ -375,19 +376,28 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
           </div>
 
           <button
-            disabled={busy || !inspection}
+            disabled={busy || !inspection || !hasWavefunction}
             onClick={handleCompute}
             className="px-5 py-2 rounded-xl bg-gradient-to-r from-sky-500 to-cyan-500 hover:from-sky-400 hover:to-cyan-400 text-slate-950 font-bold text-xs flex items-center gap-2 cursor-pointer disabled:opacity-50"
+            title={
+              !hasWavefunction
+                ? '当前文件不含波函数系数，请加载 .fchk/.fch/.wfn/.wfx/.molden.input'
+                : undefined
+            }
           >
             {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
             <span>{busy ? '正在生成三维网格...' : '计算 2D/3D 实空间场'}</span>
           </button>
 
           <button
-            disabled={busy || !inspection}
+            disabled={busy || !inspection || !hasWavefunction}
             onClick={handleComputeEspSurface}
             className="px-4 py-2 rounded-xl bg-gradient-to-r from-blue-500 via-slate-200 to-rose-500 hover:opacity-90 text-slate-950 font-bold text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shadow-md"
-            title="一键计算 ρ=0.001 a.u. 电子密度表面并映射 TotESP (VMD BWR 双单位色标)"
+            title={
+              !hasWavefunction
+                ? '当前文件不含波函数系数，无法计算真实 ESP 表面'
+                : '一键计算 ρ=0.001 a.u. 电子密度表面并映射 TotESP (VMD BWR 双单位色标)'
+            }
           >
             <span>ESP 映射表面 (BWR)</span>
           </button>
@@ -491,7 +501,13 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
                   bonds={inspection?.bonds || []}
                   showAtoms={showAtoms}
                   showContours={showContours}
-                  funcName={colorCubeId ? 'ESP' : activeFunc?.name}
+                  funcName={
+                    colorCubeId
+                      ? espShellOptimized
+                        ? '电子密度 ρ(r) (壳层优化)'
+                        : 'ESP'
+                      : activeFunc?.name
+                  }
                 />
                 <div className="flex items-center gap-3 text-xs">
                   <span className="text-slate-400 shrink-0">

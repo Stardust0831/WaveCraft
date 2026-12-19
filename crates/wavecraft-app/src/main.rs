@@ -1077,10 +1077,34 @@ async fn persist_synthetic_csv_artifact(
     }
 }
 
+fn require_wavefunction_file(
+    file_path: &str,
+    analysis_label: &str,
+) -> Result<(), (StatusCode, Json<ApiError>)> {
+    let clean = strip_matching_outer_quotes(file_path);
+    let clean = clean.strip_prefix(r"\\?\").unwrap_or(clean);
+    if !Path::new(clean).is_file() {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            format!("输入文件不存在或不可读: {clean}"),
+        ));
+    }
+    if !CommandGenerator::path_likely_has_wavefunction(clean) {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "当前文件不含完整波函数系数（基组/MO），无法执行{analysis_label}。文本输出日志（.log/.out）与纯坐标文件（.xyz/.pdb）不适用于该分析，请改用对应的 .fchk/.fch/.wfn/.wfx/.mwfn/.molden.input 文件（Gaussian: `formchk job.chk job.fchk`；ORCA: `orca_2mkl job -molden`）。"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 async fn charges_handler(
     State(state): State<AppState>,
     Json(req): Json<ChargeReq>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
+    require_wavefunction_file(&req.file_path, &format!("原子电荷分析 ({})", req.method))?;
     let cmds = CommandGenerator::charge_commands(&req.method)
         .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
     let timeout_secs = resolve_multiwfn_timeout(&state, req.timeout_secs).await;
@@ -1140,6 +1164,7 @@ async fn charges_compare_handler(
     State(state): State<AppState>,
     Json(req): Json<ChargeCompareReq>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
+    require_wavefunction_file(&req.file_path, "多方法原子电荷对比")?;
     let timeout_secs = resolve_multiwfn_timeout(&state, req.timeout_secs).await;
     let mut series = Vec::new();
     for method in req.methods.into_iter().take(6) {
@@ -1184,6 +1209,7 @@ async fn bonds_handler(
     State(state): State<AppState>,
     Json(req): Json<BondReq>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
+    require_wavefunction_file(&req.file_path, &format!("键级分析 ({})", req.method))?;
     let cmds = CommandGenerator::bond_order_commands(&req.method)
         .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
     let timeout_secs = resolve_multiwfn_timeout(&state, req.timeout_secs).await;
@@ -1231,6 +1257,7 @@ async fn orbital_comp_handler(
     State(state): State<AppState>,
     Json(req): Json<OrbitalCompReq>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
+    require_wavefunction_file(&req.file_path, "分子轨道成分分析")?;
     let method = req.method.unwrap_or_else(|| "Mulliken".to_string());
     let cmds = CommandGenerator::orbital_composition_commands(req.orbital_index, &method);
     let timeout_secs = resolve_multiwfn_timeout(&state, req.timeout_secs).await;
@@ -1327,6 +1354,7 @@ async fn realspace_handler(
     State(state): State<AppState>,
     Json(req): Json<RealspaceReq>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
+    require_wavefunction_file(&req.file_path, &format!("实空间函数计算 ({})", req.func_id))?;
     let grid = req.grid_quality.unwrap_or_else(|| "Coarse".to_string());
     let iso = req.isovalue.unwrap_or(0.05);
     let plane = req.plane.unwrap_or_else(|| "xy".to_string());
@@ -1433,6 +1461,7 @@ async fn esp_mapped_surface_handler(
     State(state): State<AppState>,
     Json(req): Json<EspMappedReq>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
+    require_wavefunction_file(&req.file_path, "ESP 映射表面分析")?;
     let grid = req.grid_quality.unwrap_or_else(|| "Medium".to_string());
     let iso = req.isovalue.unwrap_or(0.001);
     let use_auto = req.auto_range.unwrap_or(true);
@@ -1516,6 +1545,14 @@ async fn esp_mapped_surface_handler(
             );
             if let Some(r) = iso_res.color_range {
                 applied_range = r;
+            }
+            if let Some([lo, hi]) = iso_res.surface_value_range {
+                if lo.abs() < 1e-12 && hi.abs() < 1e-12 {
+                    return Err(err_resp(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Multiwfn 生成的 ESP 表面数值全为 0.0：请确认输入文件包含完整波函数系数（.fchk/.fch/.wfn/.wfx/.molden.input）且未被底层 MKL/LIBRETA 报错中断。",
+                    ));
+                }
             }
             surface_range = iso_res.surface_value_range;
             isosurface = Some(iso_res);
@@ -1665,13 +1702,11 @@ async fn weak_interaction_handler(
         ));
     }
 
-    let (quick_atoms, quick_summary, quick_orbitals) = quick_inspect_file(path_obj);
+    let (quick_atoms, quick_summary, _quick_orbitals) = quick_inspect_file(path_obj);
     let num_atoms = quick_summary
         .num_atoms
         .or((!quick_atoms.is_empty()).then_some(quick_atoms.len()));
-    let has_wavefunction = CommandGenerator::path_likely_has_wavefunction(clean_path)
-        || !quick_orbitals.is_empty()
-        || quick_summary.num_basis_functions.is_some();
+    let has_wavefunction = CommandGenerator::path_likely_has_wavefunction(clean_path);
 
     if !has_wavefunction && CommandGenerator::weak_interaction_requires_wavefunction(&req.method) {
         return Err(err_resp(
@@ -1876,6 +1911,7 @@ async fn aim_handler(
     State(state): State<AppState>,
     Json(req): Json<SimpleFileReq>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
+    require_wavefunction_file(&req.file_path, "AIM 临界点拓扑分析")?;
     let cmds = CommandGenerator::aim_topology_commands();
     let timeout_secs = resolve_multiwfn_timeout(&state, req.timeout_secs).await;
     let res = state
@@ -2109,6 +2145,7 @@ async fn fuzzy_handler(
     State(state): State<AppState>,
     Json(req): Json<SimpleFileReq>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
+    require_wavefunction_file(&req.file_path, "Fuzzy 原子空间分析")?;
     let analysis = req.method.unwrap_or_else(|| "li_di".to_string());
     let cmds = CommandGenerator::fuzzy_commands(&analysis);
     let timeout_secs = resolve_multiwfn_timeout(&state, req.timeout_secs).await;
@@ -2148,6 +2185,7 @@ async fn cdft_handler(
     State(state): State<AppState>,
     Json(req): Json<SimpleFileReq>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
+    require_wavefunction_file(&req.file_path, "概念密度泛函 (CDFT) 分析")?;
     let mode = req.method.unwrap_or_else(|| "ow_fukui".to_string());
     let cmds = CommandGenerator::cdft_commands(&mode);
     let timeout_secs = resolve_multiwfn_timeout(&state, req.timeout_secs).await;
@@ -2294,6 +2332,7 @@ async fn esp_surface_handler(
     State(state): State<AppState>,
     Json(req): Json<EspSurfaceReq>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
+    require_wavefunction_file(&req.file_path, "ESP 分子表面定量分析 (Menu 12)")?;
     let spacing = req.grid_spacing.unwrap_or(0.25);
     let cmds = CommandGenerator::esp_surface_commands(spacing);
     let timeout_secs = resolve_multiwfn_timeout(&state, req.timeout_secs).await;
@@ -4857,6 +4896,15 @@ fn diagnose_cli_failure(provider: &str, timed_out: bool, exit_code: Option<i32>,
     {
         return "Google 已停止 Gemini CLI 个人 Google 账号的免 Key OAuth 通道（Gemini Code Assist for individuals），CLI 会直接退出。建议切换为「OpenAI 官方 Codex CLI」「Anthropic Claude Code CLI」「本地 Ollama」「OpenAI 兼容 API」或「Prompt 接力」模式；若使用企业版 Gemini Code Assist，请先配置 GOOGLE_CLOUD_PROJECT 或 GOOGLE_CLOUD_PROJECT_ID 并完成企业账号登录后再试。".to_string();
     }
+    if combined.contains("hit your usage limit")
+        || combined.contains("usage limit")
+        || combined.contains("quota exceeded")
+        || combined.contains("rate limit exceeded")
+    {
+        return format!(
+            "官方 CLI ({provider}) 报告当前账号额度已用完或触发限流（详见 stderr 中的恢复时间）。可等待额度重置，或临时切换为「本地 Ollama」「OpenAI 兼容 API」「Anthropic Claude Code CLI」或「Prompt 接力」模式继续分析。"
+        );
+    }
     if combined.contains("go to the following link in your browser")
         || combined.contains("not logged in")
         || combined.contains("please log in")
@@ -6307,5 +6355,29 @@ mod tests {
         let root = WaveCraftConfig::data_root_dir().join("config");
         assert_eq!(remote_config_path(), root.join("remote_servers.json"));
         assert_eq!(custom_templates_path(), root.join("custom_templates.json"));
+    }
+
+    #[test]
+    fn test_require_wavefunction_file_fail_closed() {
+        let tmp = std::env::temp_dir().join(format!("wc_wfn_guard_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        for name in ["freq.log", "opt.out", "geom.xyz", "mol.pdb"] {
+            let p = tmp.join(name);
+            fs::write(&p, "dummy").unwrap();
+            let err = require_wavefunction_file(p.to_str().unwrap(), "ESP 映射表面分析");
+            assert!(err.is_err(), "{name} must be rejected");
+            let (status, _) = err.unwrap_err();
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{name} must return 400");
+        }
+        for name in ["mol.fchk", "mol.fch", "mol.wfn", "mol.wfx", "mol.molden.input"] {
+            let p = tmp.join(name);
+            fs::write(&p, "dummy").unwrap();
+            assert!(
+                require_wavefunction_file(p.to_str().unwrap(), "ESP 映射表面分析").is_ok(),
+                "{name} must be accepted"
+            );
+        }
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

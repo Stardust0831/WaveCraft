@@ -14,6 +14,8 @@ interface SpectrumPlotControlsProps {
   xInvalid?: boolean;
   yInvalid?: boolean;
   rightInvalid?: boolean;
+  /** When true, renders expanded without outer card/header (e.g. inside FloatingPlotCard). */
+  embedded?: boolean;
 }
 
 const inputCls =
@@ -106,8 +108,10 @@ export const SpectrumPlotControls: React.FC<SpectrumPlotControlsProps> = ({
   xInvalid,
   yInvalid,
   rightInvalid,
+  embedded = false,
 }) => {
   const [open, setOpen] = useState(true);
+  const effectiveOpen = embedded ? true : open;
 
   const parseNum = (raw: string): number | null => {
     const t = raw.trim();
@@ -117,8 +121,15 @@ export const SpectrumPlotControls: React.FC<SpectrumPlotControlsProps> = ({
   };
 
   return (
-    <div className="rounded-xl border border-slate-700/80 bg-[#080e1a] text-[11px] text-slate-300">
-      <div className="flex items-center justify-between gap-2 px-3 py-2">
+    <div
+      className={
+        embedded
+          ? 'text-[11px] text-slate-300'
+          : 'rounded-xl border border-slate-700/80 bg-[#080e1a] text-[11px] text-slate-300'
+      }
+    >
+      {!embedded && (
+        <div className="flex items-center justify-between gap-2 px-3 py-2">
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
@@ -150,8 +161,9 @@ export const SpectrumPlotControls: React.FC<SpectrumPlotControlsProps> = ({
           </button>
         </div>
       </div>
+      )}
 
-      {open && (
+      {effectiveOpen && (
         <div className="px-3 pb-3 space-y-3 border-t border-slate-800/80 pt-2.5">
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
             {/* X Axis */}

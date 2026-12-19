@@ -5,6 +5,8 @@ import {
   BookOpen,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Cpu,
   Database,
@@ -71,6 +73,8 @@ export const FileHubWorkspace: React.FC<FileHubWorkspaceProps> = ({
     useState<MultiwfnAutodetectResult | null>(null);
   const [autoDetectError, setAutoDetectError] = useState<string | null>(null);
   const [copiedEnv, setCopiedEnv] = useState(false);
+  const [copiedPath, setCopiedPath] = useState(false);
+  const [showCapabilities, setShowCapabilities] = useState(false);
   const nativeFallbackInputRef = React.useRef<HTMLInputElement>(null);
 
   const envSnippetWin =
@@ -176,7 +180,7 @@ export const FileHubWorkspace: React.FC<FileHubWorkspaceProps> = ({
         left={
           <ResizablePanel
             storageKey="file_hub_entry"
-            defaultHeight={420}
+            defaultHeight={504}
             minHeight={280}
             header={
               <div className="flex items-center justify-between w-full gap-2">
@@ -281,6 +285,46 @@ export const FileHubWorkspace: React.FC<FileHubWorkspaceProps> = ({
                   载入/解析
                 </button>
               </div>
+
+              {inspection?.file_path && (
+                <div className="flex items-center gap-2 min-w-0 rounded-xl bg-slate-950/75 border border-slate-800/90 px-2.5 py-1.5 text-[11px]">
+                  <span className="text-slate-400 shrink-0">当前文件:</span>
+                  <input
+                    type="text"
+                    readOnly
+                    value={inspection.file_path}
+                    onFocus={(e) => e.currentTarget.select()}
+                    title={inspection.file_path}
+                    className="flex-1 min-w-0 bg-transparent font-mono text-sky-200 focus:outline-none select-all"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(inspection.file_path);
+                        setCopiedPath(true);
+                        setTimeout(() => setCopiedPath(false), 1800);
+                      } catch {
+                        // ignore clipboard failure
+                      }
+                    }}
+                    className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 cursor-pointer"
+                    title="复制当前已载入文件的完整路径"
+                  >
+                    {copiedPath ? (
+                      <>
+                        <Check className="w-3 h-3 text-emerald-300" />
+                        <span className="text-emerald-300">已复制</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3" />
+                        <span>复制路径</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
 
               {/* Engine Config */}
               <div className="pt-3 border-t border-slate-800/80 space-y-2.5 min-w-0">
@@ -528,97 +572,53 @@ export const FileHubWorkspace: React.FC<FileHubWorkspaceProps> = ({
             </div>
 
             {inspection && capabilitySummary && caps && (
-              <div className="glass-card rounded-xl p-3 space-y-2 min-w-0">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold text-slate-100">
-                    <BookOpen className="w-3.5 h-3.5 text-sky-400" />
-                    <span>当前格式能力矩阵</span>
-                    <span className="text-[10px] font-mono font-normal px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
-                      {caps.format_family}
-                    </span>
-                    {caps.converted_from && (
-                      <span className="text-[10px] font-normal px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/30 text-emerald-200">
-                        {caps.converted_from}
-                      </span>
-                    )}
-                  </div>
-                  <span className="text-[10.5px] text-slate-400">
-                    {availableCount} / {capabilitySummary.items.length} 项可用 ·{' '}
-                    {inspection.file_name}
-                  </span>
-                </div>
-
-                {caps.wavefunction_note && (
-                  <p className="text-[11px] text-slate-300 leading-relaxed">
-                    {caps.wavefunction_note}
-                  </p>
-                )}
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
-                  {capabilitySummary.items.map((item) => (
-                    <div
-                      key={item.key}
-                      className={`rounded-lg border px-2 py-1.5 text-[10.5px] min-w-0 ${
-                        item.available
-                          ? 'border-emerald-500/25 bg-emerald-500/5'
-                          : 'border-slate-700/70 bg-slate-950/40'
-                      }`}
-                    >
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        {item.available ? (
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                        ) : (
-                          <XCircle className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                        )}
-                        <span
-                          className={`truncate ${
-                            item.available
-                              ? 'text-slate-200 font-medium'
-                              : 'text-slate-400'
-                          }`}
-                          title={item.label}
-                        >
-                          {item.label}
-                        </span>
-                      </div>
-                      <div className="text-[10px] text-slate-500 mt-0.5 break-words">
-                        {item.detail}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                {unavailableHints.length > 0 && (
-                  <div className="rounded-lg border border-amber-400/30 bg-amber-500/10 px-2.5 py-2 space-y-1">
-                    <div className="flex items-center gap-1.5 text-[10.5px] font-semibold text-amber-200">
+              <div className="glass-card rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] min-w-0">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <span
+                    className={`inline-flex items-center gap-1 font-semibold ${
+                      caps.has_wavefunction ? 'text-emerald-300' : 'text-amber-300'
+                    }`}
+                  >
+                    {caps.has_wavefunction ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
                       <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                      <span>不可用项的原因与补救步骤</span>
-                    </div>
-                    {unavailableHints.map((h, idx) => (
-                      <p
-                        key={idx}
-                        className="text-[10.5px] leading-relaxed text-slate-300 break-words"
-                      >
-                        • {h}
-                      </p>
-                    ))}
-                  </div>
-                )}
-
-                <div className="flex flex-wrap items-center gap-2 text-[10.5px]">
+                    )}
+                    <span>{caps.format_family}</span>
+                  </span>
+                  <span className="font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700/80 text-slate-300">
+                    {availableCount}/{capabilitySummary.items.length} 项可用
+                  </span>
+                  {caps.converted_from && (
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/30 text-emerald-200">
+                      {caps.converted_from}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setShowCapabilities((v) => !v)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-sky-200 font-medium transition cursor-pointer"
+                  >
+                    <BookOpen className="w-3 h-3" />
+                    <span>{showCapabilities ? '收起能力矩阵' : '格式能力详情'}</span>
+                    {showCapabilities ? (
+                      <ChevronUp className="w-3 h-3" />
+                    ) : (
+                      <ChevronDown className="w-3 h-3" />
+                    )}
+                  </button>
                   <a
                     href="https://yangdw2024.github.io/WaveCraft/manual.html#formats"
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-200"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300"
+                    title="打开在线中文手册格式能力矩阵"
                   >
-                    <BookOpen className="w-3 h-3" />
-                    <span>查看完整格式能力矩阵</span>
+                    <span>手册</span>
                     <ExternalLink className="w-3 h-3" />
                   </a>
-                  <span className="text-slate-500">
-                    其余工作区也会基于此矩阵显示同样原因提示，避免静默失败。
-                  </span>
                 </div>
               </div>
             )}
@@ -631,11 +631,94 @@ export const FileHubWorkspace: React.FC<FileHubWorkspaceProps> = ({
                   ? `三维预览 · ${inspection.file_name}`
                   : '三维量子分子预览视口'
               }
-              heightClass="h-[310px]"
+              defaultHeight={320}
+              resizable={true}
             />
           </div>
         }
       />
+
+      {showCapabilities && inspection && capabilitySummary && caps && (
+        <ResizablePanel
+          storageKey="file_hub_capability_matrix"
+          defaultHeight={280}
+          minHeight={160}
+          header={
+            <div className="flex flex-wrap items-center justify-between w-full gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-slate-100">
+                <BookOpen className="w-4 h-4 text-sky-400" />
+                <span>当前格式能力矩阵</span>
+                <span className="text-[10px] font-mono font-normal px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
+                  {caps.format_family}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 text-[10.5px] text-slate-400">
+                <span>
+                  {availableCount} / {capabilitySummary.items.length} 项可用 · {inspection.file_name}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowCapabilities(false)}
+                  className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                >
+                  收起
+                </button>
+              </div>
+            </div>
+          }
+          bodyClassName="p-3 space-y-2.5"
+        >
+          {caps.wavefunction_note && (
+            <p className="text-[11px] text-slate-300 leading-relaxed">
+              {caps.wavefunction_note}
+            </p>
+          )}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-1.5">
+            {capabilitySummary.items.map((item) => (
+              <div
+                key={item.key}
+                className={`rounded-lg border px-2 py-1.5 text-[10.5px] min-w-0 ${
+                  item.available
+                    ? 'border-emerald-500/25 bg-emerald-500/5'
+                    : 'border-slate-700/70 bg-slate-950/40'
+                }`}
+              >
+                <div className="flex items-center gap-1.5 min-w-0">
+                  {item.available ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  ) : (
+                    <XCircle className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                  )}
+                  <span
+                    className={`truncate ${
+                      item.available ? 'text-slate-200 font-medium' : 'text-slate-400'
+                    }`}
+                    title={item.label}
+                  >
+                    {item.label}
+                  </span>
+                </div>
+                <div className="text-[10px] text-slate-500 mt-0.5 break-words">
+                  {item.detail}
+                </div>
+              </div>
+            ))}
+          </div>
+          {unavailableHints.length > 0 && (
+            <div className="rounded-lg border border-amber-400/30 bg-amber-500/10 px-2.5 py-2 space-y-1">
+              <div className="flex items-center gap-1.5 text-[10.5px] font-semibold text-amber-200">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span>不可用项的原因与补救步骤</span>
+              </div>
+              {unavailableHints.map((h, idx) => (
+                <p key={idx} className="text-[10.5px] leading-relaxed text-slate-300 break-words">
+                  • {h}
+                </p>
+              ))}
+            </div>
+          )}
+        </ResizablePanel>
+      )}
 
       {/* Built-in Multiwfn Example Library & Recent Files (Freely Resizable Both Horizontally & Vertically) */}
       <ResizableSplitPane

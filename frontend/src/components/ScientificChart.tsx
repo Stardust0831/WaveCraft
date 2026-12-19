@@ -1,9 +1,10 @@
 import React, { useMemo, useRef, useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { Maximize2, Minimize2, Sparkles } from 'lucide-react';
+import { Maximize2, Minimize2, SlidersHorizontal, Sparkles } from 'lucide-react';
 import { Tooltip } from './Tooltip';
 import { ChartStyleToolbar } from './ChartStyleToolbar';
 import { SpectrumPlotControls } from './SpectrumPlotControls';
+import { FloatingPlotCard } from './FloatingPlotCard';
 import { api } from '../api/client';
 import { isDarkStyle, useChartStyle, type ChartStyleConfig } from '../utils/chartTheme';
 import {
@@ -899,6 +900,7 @@ export const DosChart: React.FC<{ curve: DosCurve }> = ({ curve }) => {
 export const SpectrumChart: React.FC<{ curve: SpectrumCurve }> = ({ curve }) => {
   const [hovered, setHovered] = useState<number | null>(null);
   const [isMaximized, setIsMaximized] = useState(false);
+  const [plotCardOpen, setPlotCardOpen] = useState(false);
   const specUpper = (curve?.spectrum_type || '').toUpperCase();
   const isIrLike = specUpper.includes('IR') || specUpper.includes('VCD');
   const isUvVis = specUpper.includes('UV');
@@ -1085,9 +1087,22 @@ export const SpectrumChart: React.FC<{ curve: SpectrumCurve }> = ({ curve }) => 
             type="button"
             onClick={() => update({ reverseX: !reverseX })}
             className="px-2 py-0.5 rounded-md bg-slate-900 border border-slate-700 text-[10px] text-slate-300 hover:text-sky-300 cursor-pointer"
-            title="切换 X 轴方向（完整绘图设置见下方控制面板）"
+            title="切换 X 轴方向"
           >
             {reverseX ? 'X轴: 降序 (高→低)' : 'X轴: 升序 (低→高)'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setPlotCardOpen((v) => !v)}
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10.5px] font-medium cursor-pointer transition ${
+              plotCardOpen
+                ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-sky-300'
+            }`}
+            title="打开可拖动绘图参数浮窗（也可直接右键光谱图弹出）"
+          >
+            <SlidersHorizontal className="w-3 h-3" />
+            <span>绘图参数</span>
           </button>
         </div>
 
@@ -1118,23 +1133,14 @@ export const SpectrumChart: React.FC<{ curve: SpectrumCurve }> = ({ curve }) => 
         </div>
       </div>
 
-      {!isMaximized && (
-        <SpectrumPlotControls
-          settings={settings}
-          onChange={update}
-          onReset={reset}
-          isUvVis={isUvVis}
-          isIrLike={isIrLike}
-          xDataRange={[xDataMin, xDataMax]}
-          yDataRange={[rawMinY, rawMaxY]}
-          rightDataRange={[0, rawRightMax]}
-          xInvalid={xRange.invalid}
-          yInvalid={yRange.invalid}
-          rightInvalid={rightRange.invalid}
-        />
-      )}
-
-      <div className="relative w-full flex items-center justify-center overflow-hidden">
+      <div
+        className="relative w-full flex items-center justify-center overflow-hidden"
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setPlotCardOpen(true);
+        }}
+        title="右键可弹出可拖动绘图参数卡片"
+      >
         <svg
           id="wc-svg-spectrum"
           ref={svgRef}
@@ -1466,10 +1472,34 @@ export const SpectrumChart: React.FC<{ curve: SpectrumCurve }> = ({ curve }) => 
           )}
         </svg>
       </div>
-      {isMaximized && (
-        <div className="text-[10.5px] text-slate-400">
-          全屏模式已隐藏参数面板；退出全屏（Esc）后可继续调整坐标轴、图层与颜色等出版级绘图参数（当前谱类型：{typeKey}）。
-        </div>
+      <div className="text-[10.5px] text-slate-500">
+        提示：点击上方「绘图参数」或直接<span className="text-sky-400">右键光谱图</span>可弹出可拖动参数卡片（当前谱类型：{typeKey}，修改实时生效且不遮挡曲线）。
+      </div>
+      {createPortal(
+        <FloatingPlotCard
+          open={plotCardOpen}
+          onClose={() => setPlotCardOpen(false)}
+          title={`光谱绘图参数 · ${typeKey}`}
+          subtitle="按谱类型独立记忆 · 拖动标题栏移动"
+          storageKey={`spectrum_plot_${typeKey}`}
+          onReset={reset}
+        >
+          <SpectrumPlotControls
+            embedded={true}
+            settings={settings}
+            onChange={update}
+            onReset={reset}
+            isUvVis={isUvVis}
+            isIrLike={isIrLike}
+            xDataRange={[xDataMin, xDataMax]}
+            yDataRange={[rawMinY, rawMaxY]}
+            rightDataRange={[0, rawRightMax]}
+            xInvalid={xRange.invalid}
+            yInvalid={yRange.invalid}
+            rightInvalid={rightRange.invalid}
+          />
+        </FloatingPlotCard>,
+        document.body
       )}
     </div>
   );
