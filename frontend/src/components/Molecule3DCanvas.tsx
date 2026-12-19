@@ -2276,6 +2276,22 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
           const activeMid = customColorScale?.mid ?? '#00ff00';
           const activeHigh = customColorScale?.high ?? '#ff0000';
           const midVal = (activeMin + activeMax) * 0.5;
+          const isVmdPreset =
+            Math.abs(activeMin + 0.05) < 1e-6 &&
+            Math.abs(activeMax - 0.05) < 1e-6 &&
+            activeLow.toLowerCase() === '#0000ff' &&
+            activeMid.toLowerCase() === '#00ff00' &&
+            activeHigh.toLowerCase() === '#ff0000';
+          const isClassicPreset =
+            Math.abs(activeMin + 0.04) < 1e-6 &&
+            Math.abs(activeMax - 0.02) < 1e-6 &&
+            activeLow.toLowerCase() === '#0d40f2' &&
+            activeMid.toLowerCase() === '#0dd926' &&
+            activeHigh.toLowerCase() === '#f21f1f';
+          const presetActiveCls =
+            'px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-400/60 text-sky-100 font-semibold cursor-pointer';
+          const presetIdleCls =
+            'px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 hover:text-white cursor-pointer';
           return (
             <div className="absolute top-3 right-3 z-20 pointer-events-auto bg-[#0a101e]/96 border border-slate-700/85 rounded-xl p-2.5 shadow-xl flex flex-col gap-1.5 w-56">
               <div className="flex items-center justify-between text-[11px] font-semibold text-slate-100">
@@ -2332,7 +2348,7 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
                         setBgrDraft(cfg);
                         onColorScaleChange(cfg);
                       }}
-                      className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-400/40 text-sky-200 hover:bg-sky-500/25 cursor-pointer"
+                      className={`${isVmdPreset ? presetActiveCls : presetIdleCls} transition`}
                     >
                       VMD默认 (-0.05~+0.05)
                     </button>
@@ -2343,10 +2359,15 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
                         setBgrDraft(cfg);
                         onColorScaleChange(cfg);
                       }}
-                      className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 hover:text-white cursor-pointer"
+                      className={`${isClassicPreset ? presetActiveCls : presetIdleCls} transition`}
                     >
                       经典 (-0.04~+0.02)
                     </button>
+                    {!isVmdPreset && !isClassicPreset && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/40 text-amber-200">
+                        自定义
+                      </span>
+                    )}
                   </div>
                   <div className="grid grid-cols-2 gap-1.5">
                     <label className="flex flex-col gap-0.5 text-slate-400">

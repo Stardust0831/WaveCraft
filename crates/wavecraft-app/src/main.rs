@@ -4288,6 +4288,36 @@ async fn remote_fetch_handler(
     }
 }
 
+async fn remote_read_file_handler(
+    Json(mut req): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
+    req["action"] = serde_json::json!("read_file");
+    match call_linux_bridge(&req).await {
+        Ok(res) => Ok(Json(res)),
+        Err(e) => Err(err_resp(StatusCode::BAD_REQUEST, e)),
+    }
+}
+
+async fn remote_write_file_handler(
+    Json(mut req): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
+    req["action"] = serde_json::json!("write_file");
+    match call_linux_bridge(&req).await {
+        Ok(res) => Ok(Json(res)),
+        Err(e) => Err(err_resp(StatusCode::BAD_REQUEST, e)),
+    }
+}
+
+async fn remote_upload_file_handler(
+    Json(mut req): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
+    req["action"] = serde_json::json!("upload_file");
+    match call_linux_bridge(&req).await {
+        Ok(res) => Ok(Json(res)),
+        Err(e) => Err(err_resp(StatusCode::BAD_REQUEST, e)),
+    }
+}
+
 async fn remote_exec_cmd_handler(
     Json(mut req): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
@@ -5549,6 +5579,9 @@ async fn main() {
         .route("/remote/test", post(remote_test_handler))
         .route("/remote/files", post(remote_files_handler))
         .route("/remote/fetch", post(remote_fetch_handler))
+        .route("/remote/read-file", post(remote_read_file_handler))
+        .route("/remote/write-file", post(remote_write_file_handler))
+        .route("/remote/upload-file", post(remote_upload_file_handler))
         .route("/remote/exec-cmd", post(remote_exec_cmd_handler))
         .route("/remote/exec-multiwfn", post(remote_exec_multiwfn_handler))
         .route("/remote/hpc-profiles", get(remote_hpc_profiles_handler))

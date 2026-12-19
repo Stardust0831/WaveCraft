@@ -137,20 +137,53 @@ def _decode_bytes(raw: bytes) -> str:
             return raw.decode("utf-8", errors="replace")
 
 
-_MULTIWFN_PROBE_SNIPPET = (
+_MULTIWFN_PROBE_RAW = (
     "[ -f \"$HOME/.bashrc\" ] && source \"$HOME/.bashrc\" >/dev/null 2>&1 || true; "
     "for cand in $(command -v Multiwfn_noGUI 2>/dev/null || true) "
     "$(command -v Multiwfn 2>/dev/null || true) "
     "$(command -v multiwfn 2>/dev/null || true) "
     "\"$HOME\"/Multiwfn*/Multiwfn_noGUI \"$HOME\"/Multiwfn*/Multiwfn "
+    "\"$HOME\"/*/Multiwfn*/Multiwfn_noGUI \"$HOME\"/*/Multiwfn*/Multiwfn "
+    "\"$HOME\"/software/*/Multiwfn* \"$HOME\"/apps/*/Multiwfn* "
     "\"$HOME\"/opt/Multiwfn*/Multiwfn_noGUI \"$HOME\"/opt/Multiwfn*/Multiwfn "
     "/opt/Multiwfn*/Multiwfn_noGUI /opt/Multiwfn*/Multiwfn "
     "/opt/soft/Multiwfn*/Multiwfn_noGUI /opt/soft/Multiwfn*/Multiwfn "
     "/opt/soft/multiwfn*/Multiwfn_noGUI /opt/soft/multiwfn*/Multiwfn "
-    "/usr/local/Multiwfn*/Multiwfn_noGUI /usr/local/Multiwfn*/Multiwfn; do "
-    "  [ -x \"$cand\" ] && echo \"$cand\"; "
-    "done | awk '!seen[$0]++' | head -n 6 || true"
+    "/opt/soft/*/Multiwfn*/Multiwfn_noGUI /opt/soft/*/Multiwfn*/Multiwfn "
+    "/opt/*/Multiwfn*/Multiwfn_noGUI /opt/*/Multiwfn*/Multiwfn "
+    "/usr/local/Multiwfn*/Multiwfn_noGUI /usr/local/Multiwfn*/Multiwfn "
+    "/usr/local/*/Multiwfn*/Multiwfn_noGUI /usr/local/*/Multiwfn*/Multiwfn; do "
+    "  [ -f \"$cand\" ] && [ -x \"$cand\" ] && echo \"$cand\"; "
+    "done | awk '!seen[$0]++' | head -n 6; "
+    "( command -v timeout >/dev/null 2>&1 && "
+    "  timeout 4 find \"$HOME\" /opt /usr/local /usr/share -maxdepth 4 -type f "
+    "  \\( -name 'Multiwfn_noGUI' -o -name 'Multiwfn' -o -name 'multiwfn' \\) "
+    "  -perm -u+x 2>/dev/null || true ) | head -n 8 "
+    "| while read -r f; do echo \"$f\"; done | awk '!seen[$0]++' | head -n 10"
 )
+
+
+def _detect_scheduler_snippet() -> str:
+    return (
+        "if command -v sinfo >/dev/null 2>&1 || command -v squeue >/dev/null 2>&1 || command -v sbatch >/dev/null 2>&1; then echo slurm; "
+        "elif command -v qhost >/dev/null 2>&1 || command -v qconf >/dev/null 2>&1 || command -v qsub >/dev/null 2>&1 && command -v qstat >/dev/null 2>&1; then echo sge; "
+        "elif command -v pbsnodes >/dev/null 2>&1; then echo pbs; "
+        "else echo none; fi"
+    )
+
+
+def _build_test_probe_script() -> str:
+    return (
+        "echo \"$HOME\"; echo '---'; "
+        + _MULTIWFN_PROBE_SNIPPET + "; "
+        "echo '---'; uname -a; echo '---'; "
+        + _detect_scheduler_snippet() + "; "
+        "echo '---'; lscpu 2>/dev/null | grep 'Model name' | head -n 1 || true; "
+        "echo '---'; nproc 2>/dev/null || true"
+    )
+
+
+_MULTIWFN_PROBE_SNIPPET = "(" + _MULTIWFN_PROBE_RAW + ") | awk '!seen[$0]++' | head -n 8"
 
 
 def create_ssh_client(config: Dict[str, Any]):
@@ -235,69 +268,57 @@ def create_ssh_client(config: Dict[str, Any]):
     return client
 
 
+def _parse_test_probe_output(out: str) -> Dict[str, Any]:
+    parts = out.split("---")
+    remote_home = parts[0].strip() if len(parts) > 0 and parts[0].strip() else "~"
+    mwfn_cands = [
+        ln.strip()
+        for ln in (parts[1] if len(parts) > 1 else "").splitlines()
+        if ln.strip() and ln.strip().startswith("/")
+    ]
+    uname = parts[2].strip() if len(parts) > 2 else ""
+    sched_raw = parts[3].strip().splitlines()[0].strip().lower() if len(parts) > 3 and parts[3].strip() else "none"
+    scheduler = sched_raw if sched_raw in ("slurm", "sge", "pbs") else "none"
+    cpu_model = parts[4].strip() if len(parts) > 4 else ""
+    cpu_cores = parts[5].strip() if len(parts) > 5 else ""
+    return {
+        "remote_home": remote_home,
+        "detected_multiwfn_paths": mwfn_cands,
+        "remote_multiwfn_path": mwfn_cands[0] if mwfn_cands else None,
+        "uname": uname,
+        "scheduler": scheduler,
+        "cpu_model": cpu_model,
+        "cpu_cores": int(cpu_cores) if cpu_cores.isdigit() else None,
+    }
+
+
 def handle_test(payload: Dict[str, Any]) -> Dict[str, Any]:
+    probe_sh = _build_test_probe_script()
     if is_wsl_mode(payload):
         distro = get_wsl_distro(payload)
-        test_cmd = (
-            "echo \"$HOME\"; echo '---'; uname -a; echo '---'; "
-            "command -v Multiwfn_noGUI 2>/dev/null || command -v Multiwfn 2>/dev/null || command -v multiwfn 2>/dev/null || "
-            "ls -1 \"$HOME\"/opt/Multiwfn*/Multiwfn* \"$HOME\"/Multiwfn*/Multiwfn* 2>/dev/null | head -n 1 || true; "
-            "echo '---'; "
-            "lscpu 2>/dev/null | grep 'Model name' | head -n 1 || true; "
-            "echo '---'; nproc 2>/dev/null || true"
-        )
-        code, out, err = run_wsl_command(test_cmd, distro=distro, timeout=15)
+        code, out, err = run_wsl_command(probe_sh, distro=distro, timeout=18)
         if code != 0 and not out:
             raise RuntimeError(f"WSL2 ({distro}) 测试连接失败: {err.strip()}")
-
-        parts = out.split('---')
-        remote_home = parts[0].strip() if len(parts) > 0 and parts[0].strip() else "~"
-        uname = parts[1].strip() if len(parts) > 1 else ""
-        multiwfn_path = parts[2].strip() if len(parts) > 2 else ""
-        cpu_model = parts[3].strip() if len(parts) > 3 else ""
-        cpu_cores = parts[4].strip() if len(parts) > 4 else ""
-
-        return {
+        parsed = _parse_test_probe_output(strip_ansi(out))
+        parsed.update({
             "ok": True,
-            "message": f"本地 WSL2 ({distro}) 原生连接成功",
-            "remote_home": remote_home,
-            "uname": uname,
-            "cpu_model": cpu_model,
-            "cpu_cores": int(cpu_cores) if cpu_cores.isdigit() else None,
-            "remote_multiwfn_path": multiwfn_path if multiwfn_path else None,
+            "message": f"本地 WSL2 ({distro}) 原生连接成功 · 调度器: {parsed['scheduler']}",
             "is_wsl": True,
             "distro": distro,
-        }
+        })
+        return parsed
 
     client = create_ssh_client(payload)
     try:
-        probe_sh = (
-            "echo \"$HOME\"; echo '---'; uname -a; echo '---'; "
-            + _MULTIWFN_PROBE_SNIPPET + "; "
-            "echo '---'; lscpu 2>/dev/null | grep 'Model name' | head -n 1 || true; "
-            "echo '---'; nproc 2>/dev/null || true"
-        )
-        stdin, stdout, stderr = client.exec_command(probe_sh, timeout=12)
+        _stdin, stdout, stderr = client.exec_command(probe_sh, timeout=18)
         out = strip_ansi(_decode_bytes(stdout.read())).strip()
-        parts = out.split('---')
-        remote_home = parts[0].strip() if len(parts) > 0 and parts[0].strip() else "~"
-        uname = parts[1].strip() if len(parts) > 1 else ""
-        mwfn_cands = [ln.strip() for ln in (parts[2] if len(parts) > 2 else "").splitlines() if ln.strip()]
-        multiwfn_path = mwfn_cands[0] if mwfn_cands else ""
-        cpu_model = parts[3].strip() if len(parts) > 3 else ""
-        cpu_cores = parts[4].strip() if len(parts) > 4 else ""
-
-        return {
+        parsed = _parse_test_probe_output(out)
+        parsed.update({
             "ok": True,
-            "message": "SSH 连接成功",
-            "remote_home": remote_home,
-            "uname": uname,
-            "cpu_model": cpu_model,
-            "cpu_cores": int(cpu_cores) if cpu_cores.isdigit() else None,
-            "remote_multiwfn_path": multiwfn_path if multiwfn_path else None,
-            "detected_multiwfn_paths": mwfn_cands,
+            "message": f"SSH 连接成功 · 调度器: {parsed['scheduler']}",
             "is_wsl": False,
-        }
+        })
+        return parsed
     finally:
         client.close()
 
@@ -310,6 +331,13 @@ def handle_list_files(payload: Dict[str, Any]) -> Dict[str, Any]:
 
     if is_wsl_mode(payload):
         distro = get_wsl_distro(payload)
+        if remote_dir == "~" or remote_dir.startswith("~/"):
+            _code, _out, _err = run_wsl_command(
+                f"cd -- {_shell_dir_expr(remote_dir)} && pwd -P", distro=distro, timeout=15
+            )
+            resolved = (_out or "").strip().splitlines()
+            if _code == 0 and resolved:
+                remote_dir = resolved[-1].strip()
         unc_dir = to_wsl_unc_path(remote_dir, distro=distro)
 
         if os.path.exists(unc_dir) and os.path.isdir(unc_dir):
@@ -487,6 +515,178 @@ def handle_fetch_file(payload: Dict[str, Any]) -> Dict[str, Any]:
         client.close()
 
 
+_REMOTE_TEXT_MAX_BYTES = 4 * 1024 * 1024
+
+
+def handle_read_file(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Read a remote text file for the in-app SFTP editor."""
+    raw_remote = payload.get("remote_path", "").strip()
+    allowed_workdir = payload.get("allowed_workdir", "").strip() or None
+    remote_path = validate_remote_path(raw_remote, allowed_workdir=allowed_workdir)
+    raw = b""
+    if is_wsl_mode(payload):
+        distro = get_wsl_distro(payload)
+        unc = to_wsl_unc_path(remote_path, distro=distro)
+        if os.path.isfile(unc):
+            size = os.path.getsize(unc)
+            if size > _REMOTE_TEXT_MAX_BYTES:
+                raise ValueError(f"文件过大 ({round(size / 1024 / 1024, 2)} MB)，不支持内置文本编辑器")
+            with open(unc, "rb") as f:
+                raw = f.read(_REMOTE_TEXT_MAX_BYTES + 1)
+        else:
+            code, out_b, _err_b = run_wsl_argv(["cat", "--", remote_path], distro=distro, timeout=20)
+            if code != 0:
+                raise FileNotFoundError(f"WSL2 文件不存在或无权限读取: {remote_path}")
+            raw = out_b[:_REMOTE_TEXT_MAX_BYTES + 1]
+    else:
+        client = create_ssh_client(payload)
+        try:
+            sftp = client.open_sftp()
+            try:
+                stat = sftp.stat(remote_path)
+                if stat.st_size is not None and stat.st_size > _REMOTE_TEXT_MAX_BYTES:
+                    raise ValueError(f"文件过大 ({round(stat.st_size / 1024 / 1024, 2)} MB)，不支持内置文本编辑器")
+                with sftp.open(remote_path, "rb") as f:
+                    raw = f.read(_REMOTE_TEXT_MAX_BYTES + 1)
+            finally:
+                sftp.close()
+        finally:
+            client.close()
+    if len(raw) > _REMOTE_TEXT_MAX_BYTES:
+        raise ValueError("文件超过 4 MB 上限，不支持内置文本编辑器")
+    if b"\x00" in raw[:4096]:
+        raise ValueError("检测到二进制文件，内置编辑器仅支持文本文件")
+    return {
+        "ok": True,
+        "remote_path": remote_path,
+        "content": _decode_bytes(raw),
+        "size": len(raw),
+    }
+
+
+def handle_write_file(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Save UTF-8 text content to a remote file via SFTP/WSL."""
+    raw_remote = payload.get("remote_path", "").strip()
+    allowed_workdir = payload.get("allowed_workdir", "").strip() or None
+    remote_path = validate_remote_path(raw_remote, allowed_workdir=allowed_workdir)
+    content = payload.get("content", "")
+    if not isinstance(content, str):
+        raise ValueError("content 必须为字符串")
+    encoded = content.encode("utf-8")
+    if len(encoded) > _REMOTE_TEXT_MAX_BYTES:
+        raise ValueError("内容超过 4 MB 上限，无法保存")
+
+    if is_wsl_mode(payload):
+        distro = get_wsl_distro(payload)
+        unc = to_wsl_unc_path(remote_path, distro=distro)
+        try:
+            with open(unc, "wb") as f:
+                f.write(encoded)
+        except Exception:
+            code, _out_b, err_b = run_wsl_argv(["tee", "--", remote_path], distro=distro, input_bytes=encoded, timeout=20)
+            if code != 0:
+                raise RuntimeError(f"写入 WSL2 文件失败: {_decode_bytes(err_b).strip()}")
+    else:
+        client = create_ssh_client(payload)
+        try:
+            sftp = client.open_sftp()
+            try:
+                with sftp.open(remote_path, "wb") as f:
+                    f.write(encoded)
+            finally:
+                sftp.close()
+        finally:
+            client.close()
+    return {
+        "ok": True,
+        "remote_path": remote_path,
+        "bytes_written": len(encoded),
+        "message": f"已保存到远程文件 {remote_path} ({len(encoded)} bytes)",
+    }
+
+
+_UPLOAD_MAX_BYTES = 1024 * 1024 * 1024  # 1 GiB safety cap
+_SAFE_REMOTE_NAME_RE = re.compile(r"^[^/\\:\x00-\x1f]{1,200}$")
+
+
+def handle_upload_file(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Upload a local file (current molecule / .gjf / project file) to remote via SFTP/WSL."""
+    local_path = str(payload.get("local_path", "")).strip()
+    if not local_path:
+        raise ValueError("必须提供 local_path")
+    local_abs = os.path.abspath(os.path.expanduser(local_path))
+    if not os.path.isfile(local_abs):
+        raise FileNotFoundError(f"本地文件不存在: {local_abs}")
+    size = os.path.getsize(local_abs)
+    if size > _UPLOAD_MAX_BYTES:
+        raise ValueError(f"本地文件过大 ({round(size / 1024 / 1024, 1)} MB)，超过 1 GB 上传上限")
+
+    remote_dir = str(payload.get("remote_dir", "")).strip() or "~"
+    allowed_workdir = payload.get("allowed_workdir", "").strip() or None
+    raw_name = str(payload.get("remote_name", "")).strip() or os.path.basename(local_abs)
+    if (
+        not raw_name
+        or raw_name in (".", "..")
+        or "/" in raw_name
+        or "\\" in raw_name
+        or ":" in raw_name
+        or not _SAFE_REMOTE_NAME_RE.match(raw_name)
+    ):
+        raise ValueError(f"非法的远端文件名: {raw_name}")
+
+    joined = posixpath.join(remote_dir, raw_name) if remote_dir not in (".", "") else raw_name
+    remote_path = validate_remote_path(joined, allowed_workdir=allowed_workdir)
+
+    start_t = time.time()
+    if is_wsl_mode(payload):
+        distro = get_wsl_distro(payload)
+        # Ensure remote directory exists via wsl mkdir (handles ~ expansion correctly).
+        run_wsl_argv(["mkdir", "-p", "--", remote_dir], distro=distro, timeout=15)
+        unc_path = to_wsl_unc_path(remote_path, distro=distro)
+        os.makedirs(os.path.dirname(unc_path), exist_ok=True)
+        shutil.copyfile(local_abs, unc_path)
+    else:
+        client = create_ssh_client(payload)
+        try:
+            sftp = client.open_sftp()
+            try:
+                try:
+                    sftp.stat(remote_dir)
+                except Exception:
+                    # Create remote directory (best-effort; supports simple non-recursive paths).
+                    parts = remote_dir.rstrip("/").split("/")
+                    cur = ""
+                    for part in parts:
+                        if not part:
+                            cur += "/"
+                            continue
+                        cur = posixpath.join(cur, part) if cur else part
+                        if cur == "~":
+                            continue
+                        try:
+                            sftp.stat(cur)
+                        except Exception:
+                            try:
+                                sftp.mkdir(cur)
+                            except Exception:
+                                pass
+                sftp.put(local_abs, remote_path)
+            finally:
+                sftp.close()
+        finally:
+            client.close()
+
+    duration = time.time() - start_t
+    return {
+        "ok": True,
+        "remote_path": remote_path,
+        "filename": raw_name,
+        "size_bytes": size,
+        "duration_seconds": round(duration, 3),
+        "message": f"已上传 {raw_name} 到 {remote_path} ({round(size / 1024 / 1024, 2)} MB)",
+    }
+
+
 def _parse_optional_timeout(value: Any, default: float = 0.0):
     """Parse exec timeout; 0 / empty / None means unlimited (matches native multi-hour Multiwfn)."""
     try:
@@ -494,6 +694,53 @@ def _parse_optional_timeout(value: Any, default: float = 0.0):
     except (TypeError, ValueError):
         t = float(default)
     return None if t <= 0 else t
+
+
+_SHELL_PRELUDE = (
+    "shopt -s expand_aliases 2>/dev/null || true\n"
+    "[ -f \"$HOME/.bashrc\" ] && source \"$HOME/.bashrc\" >/dev/null 2>&1 || true\n"
+    "alias ll >/dev/null 2>&1 || alias ll='ls -alF'\n"
+    "alias la >/dev/null 2>&1 || alias la='ls -A'\n"
+    "alias l >/dev/null 2>&1 || alias l='ls -CF'\n"
+)
+
+
+def _shell_dir_expr(path: str) -> str:
+    """Quote a remote directory for bash while letting '~' expand to $HOME."""
+    p = (path or "").strip()
+    if p == "~":
+        return '"$HOME"'
+    if p.startswith("~/"):
+        rest = p[2:].rstrip("/")
+        return '"$HOME"' + ("/" + shlex.quote(rest) if rest else "")
+    return shlex.quote(p)
+
+
+_SIMPLE_BASH_WRAP_RE = re.compile(r"^\s*bash\s+-(?:l?c|lc)\s+(.+?)\s*$", re.S)
+
+
+def _unwrap_simple_bash_lc(cmd: str) -> str:
+    """Unwrap legacy 'bash -lc \"ll\"' wrappers so aliases/functions still resolve."""
+    m = _SIMPLE_BASH_WRAP_RE.match(cmd or "")
+    if not m:
+        return cmd
+    try:
+        parts = shlex.split(m.group(1).strip())
+    except Exception:
+        return cmd
+    if len(parts) == 1 and parts[0].strip():
+        return parts[0].strip()
+    return cmd
+
+
+def _build_interactive_friendly_cmd(cmd: str, work_dir: str) -> str:
+    """Run user command in a login bash with alias/function support (e.g. ll, module, conda)."""
+    cmd = _unwrap_simple_bash_lc(cmd)
+    script = _SHELL_PRELUDE + cmd + "\n"
+    inner = f"bash -lc {shlex.quote(script)}"
+    if work_dir:
+        return f"cd -- {_shell_dir_expr(work_dir)} && {inner}"
+    return inner
 
 
 def handle_exec_cmd(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -504,7 +751,7 @@ def handle_exec_cmd(payload: Dict[str, Any]) -> Dict[str, Any]:
     if not cmd:
         raise ValueError("必须提供 command")
 
-    full_cmd = f"cd -- {shlex.quote(work_dir)} && {cmd}" if work_dir else cmd
+    full_cmd = _build_interactive_friendly_cmd(cmd, work_dir)
 
     if is_wsl_mode(payload):
         distro = get_wsl_distro(payload)
@@ -515,6 +762,7 @@ def handle_exec_cmd(payload: Dict[str, Any]) -> Dict[str, Any]:
             "stdout": out_text,
             "stderr": err_text,
             "is_wsl": True,
+            "work_dir": work_dir,
         }
 
     client = create_ssh_client(payload)
@@ -530,9 +778,47 @@ def handle_exec_cmd(payload: Dict[str, Any]) -> Dict[str, Any]:
             "stdout": out_text,
             "stderr": err_text,
             "is_wsl": False,
+            "work_dir": work_dir,
         }
     finally:
         client.close()
+
+
+def _list_remote_file_names(payload: Dict[str, Any], work_dir: str) -> Dict[str, int]:
+    """Snapshot of regular file names + sizes in a remote directory (for detecting new outputs)."""
+    names: Dict[str, int] = {}
+    try:
+        if is_wsl_mode(payload):
+            distro = get_wsl_distro(payload)
+            unc = to_wsl_unc_path(work_dir, distro=distro)
+            if os.path.isdir(unc):
+                with os.scandir(unc) as entries:
+                    for e in entries:
+                        try:
+                            if e.is_file():
+                                names[e.name] = e.stat().st_size
+                        except Exception:
+                            continue
+            return names
+        client = create_ssh_client(payload)
+        try:
+            sftp = client.open_sftp()
+            try:
+                for attr in sftp.listdir_attr(work_dir):
+                    try:
+                        st_mode = attr.st_mode or 0
+                        if st_mode & 0o040000:
+                            continue
+                        names[attr.filename] = int(attr.st_size or 0)
+                    except Exception:
+                        continue
+            finally:
+                sftp.close()
+        finally:
+            client.close()
+    except Exception:
+        return names
+    return names
 
 
 def handle_exec_multiwfn(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -548,7 +834,7 @@ def handle_exec_multiwfn(payload: Dict[str, Any]) -> Dict[str, Any]:
 
     cmd_stream = "\n".join(commands) + "\n" if commands else ""
 
-    safe_dir = shlex.quote(work_dir)
+    safe_dir = _shell_dir_expr(work_dir)
     safe_bin = shlex.quote(multiwfn_bin)
     safe_file = shlex.quote(remote_file)
     remote_cmd = (
@@ -557,17 +843,35 @@ def handle_exec_multiwfn(payload: Dict[str, Any]) -> Dict[str, Any]:
         f"exec {safe_bin} {safe_file}"
     )
 
+    before_files = _list_remote_file_names(payload, work_dir)
+
+    def _collect_created(after: Dict[str, int]) -> List[Dict[str, Any]]:
+        created = []
+        for name, size in sorted(after.items()):
+            if name.startswith("."):
+                continue
+            if name not in before_files or after[name] != before_files.get(name):
+                if name not in before_files:
+                    created.append({
+                        "name": name,
+                        "path": posixpath.join(work_dir.rstrip("/") or ".", name),
+                        "size": size,
+                    })
+        return created[:24]
+
     if is_wsl_mode(payload):
         distro = get_wsl_distro(payload)
         code, out_text, err_text = run_wsl_command(
             remote_cmd, distro=distro, timeout=timeout, input_data=cmd_stream
         )
+        created = _collect_created(_list_remote_file_names(payload, work_dir))
         return {
             "ok": code == 0,
             "exit_code": code,
             "stdout": out_text,
             "stderr": err_text,
             "work_dir": work_dir,
+            "created_files": created,
             "is_wsl": True,
         }
 
@@ -580,9 +884,10 @@ def handle_exec_multiwfn(payload: Dict[str, Any]) -> Dict[str, Any]:
             stdin.flush()
             stdin.channel.shutdown_write()
 
-        out_text = strip_ansi(stdout.read().decode('utf-8', errors='replace'))
-        err_text = strip_ansi(stderr.read().decode('utf-8', errors='replace'))
+        out_text = strip_ansi(_decode_bytes(stdout.read()))
+        err_text = strip_ansi(_decode_bytes(stderr.read()))
         exit_code = stdout.channel.recv_exit_status()
+        created = _collect_created(_list_remote_file_names(payload, work_dir))
 
         return {
             "ok": exit_code == 0,
@@ -590,6 +895,7 @@ def handle_exec_multiwfn(payload: Dict[str, Any]) -> Dict[str, Any]:
             "stdout": out_text,
             "stderr": err_text,
             "work_dir": work_dir,
+            "created_files": created,
             "is_wsl": False,
         }
     finally:
@@ -928,10 +1234,17 @@ def handle_hpc_probe(payload: Dict[str, Any]) -> Dict[str, Any]:
                 })
 
     software: Dict[str, str] = {}
+    detected_mwfn_paths: List[str] = []
     for line in sw_raw.splitlines():
         if "=" in line:
             k, v = line.split("=", 1)
-            software[k.strip()] = v.strip()
+            key, val = k.strip(), v.strip()
+            if key == "Multiwfn_detected" and val:
+                if val not in detected_mwfn_paths:
+                    detected_mwfn_paths.append(val)
+                software["Multiwfn (已探测)"] = val
+                continue
+            software[key] = val
 
     return {
         "ok": True,
@@ -944,6 +1257,7 @@ def handle_hpc_probe(payload: Dict[str, Any]) -> Dict[str, Any]:
         "queue": queue_parsed,
         "queue_raw": queue_raw,
         "software": software,
+        "detected_multiwfn_paths": detected_mwfn_paths,
     }
 
 
@@ -966,6 +1280,20 @@ def handle_hpc_gen_job(payload: Dict[str, Any]) -> Dict[str, Any]:
     max_cpus = payload.get("max_cpus_safe")
     max_mem = payload.get("max_mem_gb_safe")
     warnings: List[str] = []
+
+    in_ext = os.path.splitext(input_file)[1].lower()
+    if software == "gaussian" and in_ext not in (".gjf", ".com", ".gau"):
+        warnings.append(
+            f"输入文件 {input_file} 不是 Gaussian 输入文件（.gjf/.com）；Gaussian 16 无法直接计算 {in_ext or '该格式'}。"
+            "请在左侧打开 .gjf 输入文件，或点击「由当前分子结构生成 .gjf」生成输入文件后再提交。"
+        )
+    elif software == "orca" and in_ext != ".inp":
+        warnings.append(f"ORCA 需要 .inp 输入文件，当前为 {input_file}。")
+    elif software == "multiwfn":
+        if in_ext not in (".fchk", ".fch", ".wfn", ".wfx", ".mwfn", ".molden", ".gbw", ".chg"):
+            warnings.append(f"Multiwfn 需要波函数文件（.fchk/.fch/.wfn/.wfx/.mwfn/.molden/.gbw），当前为 {input_file}。")
+    elif software == "gromacs" and in_ext not in (".tpr", ".edr", ""):
+        warnings.append(f"GROMACS mdrun -deffnm 通常需要 .tpr 文件前缀，当前为 {input_file}，脚本将按前缀 {Path(input_file).stem} 运行。")
 
     if isinstance(max_cpus, int) and max_cpus > 0 and req_cpus > max_cpus:
         warnings.append(f"请求核数 {req_cpus} 超过安全上限 MAX_CPUS_SAFE={max_cpus}，已自动钳制为 {max_cpus}")
@@ -1076,6 +1404,7 @@ def handle_hpc_gen_job(payload: Dict[str, Any]) -> Dict[str, Any]:
         "scheduler": scheduler,
         "cpus": req_cpus,
         "mem_gb": req_mem_gb,
+        "input_file": input_file,
         "warnings": warnings,
         "script": "\n".join(lines) + "\n",
     }
@@ -1112,6 +1441,12 @@ def main():
             res = handle_exec_cmd(data)
         elif action == "exec_multiwfn":
             res = handle_exec_multiwfn(data)
+        elif action == "read_file":
+            res = handle_read_file(data)
+        elif action == "write_file":
+            res = handle_write_file(data)
+        elif action == "upload_file":
+            res = handle_upload_file(data)
         elif action == "hpc_profiles":
             res = handle_hpc_profiles(data)
         elif action == "hpc_probe":

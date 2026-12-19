@@ -4,13 +4,24 @@
 @layer base {
   :root {
     color-scheme: dark;
+    --ui-font-scale: 1;
+    --wc-root-bg: #06090f;
+    --wc-topbar-bg: #080c14;
+    --wc-panel-a: #0f172a;
+    --wc-panel-b: #090e1a;
+    --wc-card-bg: #0e1628;
+    --wc-grid-accent-1: rgba(14, 165, 233, 0.08);
+    --wc-grid-accent-2: rgba(168, 85, 247, 0.07);
   }
 
   html,
   body {
-    -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
-    text-rendering: optimizeLegibility;
+    /* Keep ClearType subpixel antialiasing on Windows; forced grayscale AA looked blurry. */
+    -webkit-font-smoothing: auto;
+    -moz-osx-font-smoothing: auto;
+    text-rendering: auto;
+    font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, -apple-system,
+      BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
 
@@ -39,16 +50,17 @@
 }
 
 .quantum-grid-bg {
+  background-color: var(--wc-root-bg);
   background-image:
-    radial-gradient(circle at 18% 12%, rgba(14, 165, 233, 0.08), transparent 38%),
-    radial-gradient(circle at 82% 88%, rgba(168, 85, 247, 0.07), transparent 42%),
+    radial-gradient(circle at 18% 12%, var(--wc-grid-accent-1), transparent 38%),
+    radial-gradient(circle at 82% 88%, var(--wc-grid-accent-2), transparent 42%),
     linear-gradient(rgba(148, 163, 184, 0.03) 1px, transparent 1px),
     linear-gradient(90deg, rgba(148, 163, 184, 0.03) 1px, transparent 1px);
   background-size: 100% 100%, 100% 100%, 32px 32px, 32px 32px;
 }
 
 .glass-panel {
-  background: linear-gradient(160deg, #0f172a, #090e1a);
+  background: linear-gradient(160deg, var(--wc-panel-a), var(--wc-panel-b));
   border: 1px solid rgba(148, 163, 184, 0.22);
   box-shadow:
     0 12px 32px -16px rgba(0, 0, 0, 0.85),
@@ -56,13 +68,208 @@
 }
 
 .glass-card {
-  background: #0e1628;
+  background: var(--wc-card-bg);
   border: 1px solid rgba(148, 163, 184, 0.18);
   transition: border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
 }
 
 .glass-card:hover {
   border-color: rgba(56, 189, 248, 0.35);
+}
+
+/* Runtime font-size scaling: Tailwind rem utilities follow html font-size,
+   while arbitrary px utilities are scaled through --ui-font-scale. */
+.text-\[9px\] { font-size: calc(9px * var(--ui-font-scale, 1)); }
+.text-\[10px\] { font-size: calc(10px * var(--ui-font-scale, 1)); }
+.text-\[10\.5px\] { font-size: calc(10.5px * var(--ui-font-scale, 1)); }
+.text-\[11px\] { font-size: calc(11px * var(--ui-font-scale, 1)); }
+
+/* Global color themes: override Tailwind v4 runtime color variables so all
+   components, hover/alpha variants and gradients follow the chosen scheme. */
+html[data-theme='deep-space'] {
+  --wc-root-bg: #06090f;
+  --wc-topbar-bg: #080c14;
+  --wc-panel-a: #0f172a;
+  --wc-panel-b: #090e1a;
+  --wc-card-bg: #0e1628;
+}
+
+html[data-theme='aurora-green'] {
+  --wc-root-bg: #040f0c;
+  --wc-topbar-bg: #071612;
+  --wc-panel-a: #0d221d;
+  --wc-panel-b: #071310;
+  --wc-card-bg: #0c1e1a;
+  --wc-grid-accent-1: rgba(16, 185, 129, 0.1);
+  --wc-grid-accent-2: rgba(56, 189, 248, 0.06);
+  --color-slate-950: #061310;
+  --color-slate-900: #0c211c;
+  --color-slate-800: #15352d;
+  --color-slate-700: #1f4d42;
+  --color-slate-600: #2f6b5d;
+  --color-slate-500: #4c8f7f;
+  --color-slate-400: #7ab5a6;
+  --color-slate-300: #a9d6ca;
+  --color-slate-200: #d1ece4;
+  --color-slate-100: #ecf8f5;
+  --color-sky-100: #d1fae5;
+  --color-sky-200: #a7f3d0;
+  --color-sky-300: #6ee7b7;
+  --color-sky-400: #34d399;
+  --color-sky-500: #10b981;
+  --color-sky-600: #059669;
+  --color-sky-950: #022c22;
+  --color-cyan-100: #ccfbf1;
+  --color-cyan-200: #99f6e4;
+  --color-cyan-300: #5eead4;
+  --color-cyan-400: #2dd4bf;
+  --color-cyan-500: #14b8a6;
+  --color-cyan-600: #0d9488;
+  --color-cyan-950: #042f2e;
+}
+
+html[data-theme='midnight-violet'] {
+  --wc-root-bg: #0a0613;
+  --wc-topbar-bg: #0e091a;
+  --wc-panel-a: #171029;
+  --wc-panel-b: #0d0817;
+  --wc-card-bg: #150f26;
+  --wc-grid-accent-1: rgba(167, 139, 250, 0.12);
+  --wc-grid-accent-2: rgba(56, 189, 248, 0.06);
+  --color-slate-950: #0d0819;
+  --color-slate-900: #16102b;
+  --color-slate-800: #241a3e;
+  --color-slate-700: #342752;
+  --color-slate-600: #4a3c6b;
+  --color-slate-500: #6f6096;
+  --color-slate-400: #9487bd;
+  --color-slate-300: #bdb3dc;
+  --color-slate-200: #ddd6f0;
+  --color-slate-100: #f2eefb;
+  --color-sky-100: #ede9fe;
+  --color-sky-200: #ddd6fe;
+  --color-sky-300: #c4b5fd;
+  --color-sky-400: #a78bfa;
+  --color-sky-500: #8b5cf6;
+  --color-sky-600: #7c3aed;
+  --color-sky-950: #2e1065;
+  --color-cyan-100: #e0e7ff;
+  --color-cyan-200: #c7d2fe;
+  --color-cyan-300: #a5b4fc;
+  --color-cyan-400: #818cf8;
+  --color-cyan-500: #6366f1;
+  --color-cyan-600: #4f46e5;
+  --color-cyan-950: #1e1b4b;
+}
+
+html[data-theme='sunset-amber'] {
+  --wc-root-bg: #0f0b07;
+  --wc-topbar-bg: #15100a;
+  --wc-panel-a: #241a10;
+  --wc-panel-b: #120c07;
+  --wc-card-bg: #1c140c;
+  --wc-grid-accent-1: rgba(251, 191, 36, 0.09);
+  --wc-grid-accent-2: rgba(249, 115, 22, 0.07);
+  --color-slate-950: #120d08;
+  --color-slate-900: #201810;
+  --color-slate-800: #33271b;
+  --color-slate-700: #4a3827;
+  --color-slate-600: #6b543d;
+  --color-slate-500: #92785c;
+  --color-slate-400: #b9a089;
+  --color-slate-300: #d8c6b4;
+  --color-slate-200: #eee2d6;
+  --color-slate-100: #faf3ec;
+  --color-sky-100: #fef3c7;
+  --color-sky-200: #fde68a;
+  --color-sky-300: #fcd34d;
+  --color-sky-400: #fbbf24;
+  --color-sky-500: #f59e0b;
+  --color-sky-600: #d97706;
+  --color-sky-950: #451a03;
+  --color-cyan-100: #ffedd5;
+  --color-cyan-200: #fed7aa;
+  --color-cyan-300: #fdba74;
+  --color-cyan-400: #fb923c;
+  --color-cyan-500: #f97316;
+  --color-cyan-600: #ea580c;
+  --color-cyan-950: #431407;
+}
+
+html[data-theme='obsidian'] {
+  --wc-root-bg: #000000;
+  --wc-topbar-bg: #050608;
+  --wc-panel-a: #0d0f14;
+  --wc-panel-b: #060709;
+  --wc-card-bg: #0b0d11;
+  --wc-grid-accent-1: rgba(103, 232, 249, 0.06);
+  --wc-grid-accent-2: rgba(148, 163, 184, 0.04);
+  --color-slate-950: #050507;
+  --color-slate-900: #0c0d11;
+  --color-slate-800: #17191f;
+  --color-slate-700: #24272f;
+  --color-slate-600: #383c47;
+  --color-slate-500: #5d6270;
+  --color-slate-400: #9aa0af;
+  --color-slate-300: #c6cad4;
+  --color-slate-200: #e6e8ee;
+  --color-slate-100: #f7f8fa;
+  --color-sky-100: #e0f2fe;
+  --color-sky-200: #bae6fd;
+  --color-sky-300: #7dd3fc;
+  --color-sky-400: #38bdf8;
+  --color-sky-500: #0ea5e9;
+  --color-sky-600: #0284c7;
+  --color-sky-950: #082f49;
+  --color-cyan-100: #cffafe;
+  --color-cyan-200: #a5f3fc;
+  --color-cyan-300: #67e8f9;
+  --color-cyan-400: #22d3ee;
+  --color-cyan-500: #06b6d4;
+  --color-cyan-600: #0891b2;
+  --color-cyan-950: #083344;
+}
+
+html[data-theme='nord-frost'] {
+  --wc-root-bg: #0a1219;
+  --wc-topbar-bg: #0d161f;
+  --wc-panel-a: #15222d;
+  --wc-panel-b: #0a1219;
+  --wc-card-bg: #121e28;
+  --wc-grid-accent-1: rgba(138, 219, 230, 0.09);
+  --wc-grid-accent-2: rgba(129, 161, 193, 0.07);
+  --color-slate-950: #0b1117;
+  --color-slate-900: #121b24;
+  --color-slate-800: #1d2b38;
+  --color-slate-700: #2c3e50;
+  --color-slate-600: #425a6f;
+  --color-slate-500: #627b92;
+  --color-slate-400: #8ea4b9;
+  --color-slate-300: #b8c9d9;
+  --color-slate-200: #dbe5ee;
+  --color-slate-100: #f0f5f9;
+  --color-sky-100: #e6f6fb;
+  --color-sky-200: #bfeaf5;
+  --color-sky-300: #9ad7e8;
+  --color-sky-400: #69c3dc;
+  --color-sky-500: #48a9c5;
+  --color-sky-600: #35869f;
+  --color-sky-950: #0b2b36;
+  --color-cyan-100: #d9f5f8;
+  --color-cyan-200: #b8ecf2;
+  --color-cyan-300: #8adbe6;
+  --color-cyan-400: #5fc7d6;
+  --color-cyan-500: #3fa9ba;
+  --color-cyan-600: #2d8a9c;
+  --color-cyan-950: #0a2a30;
+}
+
+.bg-\[\#06090f\] {
+  background-color: var(--wc-root-bg);
+}
+
+.bg-\[\#080c14\] {
+  background-color: var(--wc-topbar-bg);
 }
 
 /* Scientific Publication-grade Markdown & KaTeX Styling */

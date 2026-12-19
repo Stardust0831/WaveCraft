@@ -809,6 +809,8 @@ export const api = {
       cpu_model?: string;
       cpu_cores?: number | null;
       remote_multiwfn_path?: string | null;
+      detected_multiwfn_paths?: string[];
+      scheduler?: string;
       error?: string;
     }>('/remote/test', {
       method: 'POST',
@@ -869,6 +871,74 @@ export const api = {
       body: JSON.stringify(params),
     }),
 
+  readRemoteFile: (params: {
+    host: string;
+    port: number;
+    username: string;
+    password?: string;
+    key_path?: string;
+    remote_path: string;
+    is_wsl?: boolean;
+    distro?: string;
+  }) =>
+    reqJson<{
+      ok: boolean;
+      remote_path: string;
+      content: string;
+      size: number;
+      error?: string;
+    }>('/remote/read-file', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }),
+
+  writeRemoteFile: (params: {
+    host: string;
+    port: number;
+    username: string;
+    password?: string;
+    key_path?: string;
+    remote_path: string;
+    content: string;
+    is_wsl?: boolean;
+    distro?: string;
+  }) =>
+    reqJson<{
+      ok: boolean;
+      remote_path: string;
+      bytes_written: number;
+      message: string;
+      error?: string;
+    }>('/remote/write-file', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }),
+
+  uploadRemoteFile: (params: {
+    host: string;
+    port: number;
+    username: string;
+    password?: string;
+    key_path?: string;
+    local_path: string;
+    remote_dir?: string;
+    remote_name?: string;
+    is_wsl?: boolean;
+    distro?: string;
+  }) =>
+    reqJson<{
+      ok: boolean;
+      remote_path: string;
+      filename: string;
+      size_bytes: number;
+      duration_seconds: number;
+      message: string;
+      error?: string;
+    }>('/remote/upload-file', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }),
+
   execRemoteCmd: (params: {
     host: string;
     port: number;
@@ -886,6 +956,8 @@ export const api = {
       exit_code: number;
       stdout: string;
       stderr: string;
+      work_dir?: string;
+      is_wsl?: boolean;
       error?: string;
     }>('/remote/exec-cmd', {
       method: 'POST',
@@ -912,6 +984,7 @@ export const api = {
       stdout: string;
       stderr: string;
       work_dir?: string;
+      created_files?: Array<{ name: string; path: string; size: number }>;
       error?: string;
     }>('/remote/exec-multiwfn', {
       method: 'POST',
@@ -1008,6 +1081,7 @@ export const api = {
       }>;
       queue_raw: string;
       software: Record<string, string>;
+      detected_multiwfn_paths?: string[];
       error?: string;
     }>('/remote/hpc-probe', {
       method: 'POST',
@@ -1039,6 +1113,7 @@ export const api = {
       scheduler: string;
       cpus: number;
       mem_gb: number;
+      input_file?: string;
       warnings: string[];
       script: string;
     }>('/remote/hpc-gen-job', {

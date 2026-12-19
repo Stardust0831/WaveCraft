@@ -1,18 +1,30 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Atom,
   BookOpen,
+  Check,
   CheckCircle2,
   Cpu,
-  FileUp,
   FolderOpen,
+  Palette,
+  RotateCcw,
   Search,
   Sparkles,
+  Type,
   AlertTriangle,
 } from 'lucide-react';
 import type { ExampleFileInfo, HealthInfo, MoleculeInspection } from '../types/quantum';
 import { Tooltip } from './Tooltip';
 import { api } from '../api/client';
+import {
+  FONT_SIZE_DEFAULT,
+  FONT_SIZE_MAX,
+  FONT_SIZE_MIN,
+  THEME_PRESETS,
+  loadAppearance,
+  saveAppearance,
+  type AppAppearance,
+} from '../utils/appearance';
 
 interface TopBarProps {
   health: HealthInfo | null;
@@ -40,6 +52,26 @@ export const TopBar: React.FC<TopBarProps> = ({
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const featured = examples.slice(0, 24);
   const summary = inspection?.summary;
+  const [appearance, setAppearance] = useState<AppAppearance>(() => loadAppearance());
+  const [appearanceOpen, setAppearanceOpen] = useState(false);
+  const appearanceRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!appearanceOpen) return;
+    const onPointerDown = (ev: MouseEvent) => {
+      if (appearanceRef.current && !appearanceRef.current.contains(ev.target as Node)) {
+        setAppearanceOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    return () => window.removeEventListener('mousedown', onPointerDown);
+  }, [appearanceOpen]);
+
+  const updateAppearance = (partial: Partial<AppAppearance>) => {
+    const next = { ...appearance, ...partial };
+    setAppearance(next);
+    saveAppearance(next);
+  };
 
   return (
     <header className="h-14 shrink-0 border-b border-slate-800 bg-[#080c14] px-4 flex items-center justify-between gap-3 z-30">
@@ -184,6 +216,117 @@ export const TopBar: React.FC<TopBarProps> = ({
             </kbd>
           </button>
         </Tooltip>
+
+        {/* Global Appearance: font size + color schemes */}
+        <div className="relative" ref={appearanceRef}>
+          <Tooltip content="全局字体大小与配色方案" title="外观与字体设置" position="bottom">
+            <button
+              onClick={() => setAppearanceOpen((v) => !v)}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs border transition cursor-pointer ${
+                appearanceOpen
+                  ? 'bg-sky-500/20 border-sky-400/50 text-sky-100'
+                  : 'bg-slate-900/90 hover:bg-slate-800 border-slate-700/80 text-slate-300'
+              }`}
+            >
+              <Palette className="w-3.5 h-3.5 text-sky-400" />
+              <span className="hidden lg:inline">外观</span>
+            </button>
+          </Tooltip>
+          {appearanceOpen && (
+            <div className="absolute right-0 top-full mt-2 w-80 max-w-[calc(100vw-1.5rem)] glass-panel rounded-2xl p-3.5 space-y-3 z-50 border border-sky-500/35 shadow-2xl">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-slate-100 flex items-center gap-1.5">
+                  <Type className="w-3.5 h-3.5 text-sky-400" />
+                  全局字体大小
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11px] font-mono text-sky-300">{appearance.fontSize}px</span>
+                  <button
+                    type="button"
+                    onClick={() => updateAppearance({ fontSize: FONT_SIZE_DEFAULT, theme: 'deep-space' })}
+                    className="text-[10px] px-1.5 py-0.5 rounded border border-slate-700 text-slate-400 hover:text-slate-100 hover:border-slate-500 flex items-center gap-0.5 cursor-pointer"
+                    title="恢复默认字号与配色"
+                  >
+                    <RotateCcw className="w-2.5 h-2.5" />
+                    重置
+                  </button>
+                </div>
+              </div>
+              <input
+                type="range"
+                min={FONT_SIZE_MIN}
+                max={FONT_SIZE_MAX}
+                step={1}
+                value={appearance.fontSize}
+                onChange={(e) => updateAppearance({ fontSize: Number(e.target.value) })}
+                className="w-full accent-sky-400 cursor-pointer"
+                aria-label="全局字体大小"
+              />
+              <div className="flex items-center justify-between gap-1 text-[11px]">
+                {[
+                  { label: '紧凑', px: 14 },
+                  { label: '标准', px: 16 },
+                  { label: '舒适', px: 18 },
+                  { label: '特大', px: 20 },
+                ].map((item) => (
+                  <button
+                    key={item.px}
+                    type="button"
+                    onClick={() => updateAppearance({ fontSize: item.px })}
+                    className={`flex-1 px-1.5 py-1 rounded-lg border transition cursor-pointer ${
+                      appearance.fontSize === item.px
+                        ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                        : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {item.label} {item.px}
+                  </button>
+                ))}
+              </div>
+              <div className="pt-2 border-t border-slate-800/80 space-y-2">
+                <div className="text-xs font-bold text-slate-100 flex items-center gap-1.5">
+                  <Palette className="w-3.5 h-3.5 text-sky-400" />
+                  全局配色方案
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {THEME_PRESETS.map((theme) => {
+                    const active = appearance.theme === theme.id;
+                    return (
+                      <button
+                        key={theme.id}
+                        type="button"
+                        onClick={() => updateAppearance({ theme: theme.id })}
+                        className={`p-2 rounded-xl border text-left transition cursor-pointer ${
+                          active
+                            ? 'bg-sky-500/15 border-sky-400/60'
+                            : 'bg-slate-950/60 border-slate-800 hover:border-slate-600'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <div className="flex items-center gap-1">
+                            {theme.swatch.map((c) => (
+                              <span
+                                key={c}
+                                className="w-3 h-3 rounded-full border border-white/20"
+                                style={{ backgroundColor: c }}
+                              />
+                            ))}
+                          </div>
+                          {active && <Check className="w-3 h-3 text-sky-300" />}
+                        </div>
+                        <div className="mt-1 text-[11px] font-semibold text-slate-200">{theme.name}</div>
+                        <div className="text-[10px] text-slate-500 leading-tight">{theme.desc}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-[10px] text-slate-500 leading-snug">
+                  字体与配色即时生效并自动保存。所有面板、3D 视口与图表容器均保持可拖拽缩放，大字号时可按需拉宽侧栏或面板。
+                </p>
+              </div>
+            </div>
+          )}
+        </div>
 
         {/* Engine Status Pill */}
         <Tooltip

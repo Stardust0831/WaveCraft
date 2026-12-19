@@ -2,6 +2,31 @@
 
 All notable changes to **WaveCraft** are documented in this file.
 
+## [v4.0.28] - 2026-12-18
+
+- **Appearance System: Global Font Size, Multi-Theme Palettes & ClearType Crispness (`appearance.ts`, `index.css`, `TopBar.tsx`, `main.tsx`)**:
+  - Added an **「外观」** popover in the top bar with a global font-size slider (13–20 px, default 16), quick size presets, one-click reset, and 6 theme palettes (`deep-space`, `aurora-green`, `midnight-violet`, `sunset-amber`, `obsidian`, `nord-frost`), persisted in `localStorage` and applied pre-paint to avoid flashing.
+  - Removed `-webkit-font-smoothing: antialiased` / grayscale smoothing so Windows ClearType renders Chinese and Latin glyphs crisply; scaled micro typography (`9–11px`) with `--ui-font-scale`; wired theme CSS variables into Tailwind color tokens and glass panels.
+- **IGMH Color Scale Preset Highlight Sync (`Molecule3DCanvas.tsx`)**:
+  - Active state of the 「VMD 默认」 / 「经典」 BGR presets is now derived from the actual applied `(min, max, low, mid, high)` values instead of stale local state, so editing bounds immediately drops the preset highlight and shows the 「自定义」 badge.
+- **AI Agent Input UX & Provider Preset Sync (`AiAgentWorkspace.tsx`)**:
+  - Prompt textarea now auto-grows with content (min 54 px, capped at ~42vh), Enter sends / Shift+Enter inserts a newline with IME composition guard, and duplicate sends are blocked while a request is running.
+  - Quick command chips are disabled while running; switching from the local Ollama preset to OpenAI-compatible API clears the placeholder `ollama` key/URL so it can never be sent to a real endpoint.
+- **Scheduler-Aware Linux Console, Interactive Terminal & Alias Support (`LinuxServerWorkspace.tsx`, `scripts/linux_bridge.py`)**:
+  - Removed the hardcoded Slurm title/chips: the bridge probe now reports `scheduler` (`slurm` / `sge` / `pbs` / `none`), reflected in the header badge and scheduler-matched quick-command chips (SGE: `qa` / `pestat` / `qstat` / `qhost`; Slurm: `squeue` / `sinfo` / `sacct`; PBS: `qstat` / `pbsnodes`; generic fallback).
+  - Terminal is now session-like: tracks remote `cwd` across built-in `cd` / `pwd` / `history` / `clear`, renders prompt-styled transcript lines, supports ↑/↓ persisted history and Ctrl+L, shows stderr and exit codes, and refreshes SFTP listings after directory changes.
+  - Remote commands run through a login-bash prelude with `shopt -s expand_aliases`, sourced `~/.bashrc` and fallback `ll` / `la` / `l` aliases; legacy `bash -lc "..."` wrappers are unwrapped so aliases still resolve.
+- **Remote Multiwfn Kernel UX, SFTP Editor, Upload & Output Pull-Back (`LinuxServerWorkspace.tsx`, `scripts/linux_bridge.py`, `main.rs`, `client.ts`)**:
+  - Remote Multiwfn kernel selector is always visible with detected paths auto-selected, editable manual path, 「探测内核」 button, and explicit notices when no kernel is detected or the server is not connected.
+  - Added remote SFTP text editor modal (read/write via new `read_file` / `write_file` bridge actions and `/remote/read-file` / `/remote/write-file` routes, dirty tracking, Ctrl+S save, Esc close).
+  - Added 「上传当前」 / 「上传本地…」 uploads (`upload_file` action and `/remote/upload-file` route) to the current remote directory.
+  - Remote Multiwfn execution now diffs newly created files (`created_files`), lists them with one-click pull-back, and auto-pulls the first loadable wavefunction into WaveCraft.
+- **HPC Job Generator Input Validation & Gaussian `.gjf` Builder (`LinuxServerWorkspace.tsx`, `scripts/linux_bridge.py`)**:
+  - Editable job input filename with per-software extension validation (Gaussian `.gjf/.com/.gau`; ORCA `.inp`; Multiwfn wavefunction formats; GROMACS `.tpr/.edr`), loaded-file→input mapping, prominent mismatch warnings, and backend-side warnings in `hpc_gen_job`.
+  - For Gaussian, users can generate a valid `.gjf` from the loaded molecule's coordinates with editable route card, charge and multiplicity, preview it, and upload it straight to the remote directory.
+- **Balanced Resizable Layout (`LinuxServerWorkspace.tsx`)**:
+  - Left SFTP column stretches to match the right column height (`lg:self-stretch`, full-height flex panel, fluid file list) instead of leaving empty space; optional drag handle can still override list height and double-click resets to adaptive fill.
+
 ## [v4.0.27] - 2026-12-18
 
 - **Fix Linux/SSH Bridge UTF-8 Encoding & Non-Zero Exit Code Reporting (`main.rs`, `scripts/linux_bridge.py`)**:

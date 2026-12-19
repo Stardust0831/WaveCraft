@@ -113,6 +113,7 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
   const [exportContent, setExportContent] = useState<string>('');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const promptTextareaRef = useRef<HTMLTextAreaElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   const activeBadgeText = useMemo(() => {
@@ -153,6 +154,17 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
   // Conversational message history
   const [messages, setMessages] = useState<ChatMessage[]>([initialGreeting]);
   const [inputPrompt, setInputPrompt] = useState<string>('');
+
+  // Auto-expand the composer textarea as the user types (up to ~42vh), then scroll internally.
+  useEffect(() => {
+    const el = promptTextareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const maxH = Math.max(220, Math.min(480, Math.round(window.innerHeight * 0.42)));
+    const nextH = Math.min(Math.max(el.scrollHeight, 54), maxH);
+    el.style.height = `${nextH}px`;
+    el.style.overflowY = el.scrollHeight > maxH ? 'auto' : 'hidden';
+  }, [inputPrompt]);
   const [running, setRunning] = useState(false);
   const [actionToast, setActionToast] = useState<string | null>(null);
 
@@ -352,6 +364,7 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
 
   // Send message to AI Agent
   const handleSendMessage = async (textToSend?: string) => {
+    if (running) return;
     const query = (textToSend ?? inputPrompt).trim();
     if (!query && attachedImages.length === 0) return;
 
@@ -632,6 +645,11 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
           </button>
           <button
             onClick={() => {
+              // Leaving the local-Ollama preset: clear the placeholder key so it is never sent to a real endpoint
+              if (apiUrl.includes('11434')) {
+                setApiUrl('');
+                if (apiKey === 'ollama') setApiKey('');
+              }
               setProviderMode('openai_api');
               setShowConfig(true);
             }}
@@ -1186,11 +1204,12 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
             ].map((chip) => (
               <button
                 key={chip.label}
+                disabled={running}
                 onClick={() => {
                   setInputPrompt(chip.text);
                   handleSendMessage(chip.text);
                 }}
-                className="px-2.5 py-1 rounded-full bg-slate-950 border border-slate-800 hover:border-cyan-500/50 hover:bg-slate-900 text-slate-300 hover:text-cyan-200 transition whitespace-nowrap cursor-pointer shrink-0"
+                className="px-2.5 py-1 rounded-full bg-slate-950 border border-slate-800 hover:border-cyan-500/50 hover:bg-slate-900 text-slate-300 hover:text-cyan-200 transition whitespace-nowrap cursor-pointer shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 {chip.label}
               </button>
@@ -1249,17 +1268,18 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
             </div>
 
             <textarea
+              ref={promptTextareaRef}
               rows={2}
               value={inputPrompt}
               onChange={(e) => setInputPrompt(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
                   handleSendMessage();
                 }
               }}
-              placeholder="向 AI Agent 发送学术分析需求或软件控制命令 (支持回车发送，例如输入“切换到空间填充并开启原子序号”)..."
-              className="flex-1 bg-slate-950 border border-slate-800 focus:border-cyan-500/60 rounded-xl p-2.5 text-xs text-slate-100 placeholder-slate-600 focus:outline-none resize-none"
+              placeholder="向 AI Agent 发送学术分析需求或软件控制命令 (Enter 发送 · Shift+Enter 换行 · 输入框自动随内容增高)..."
+              className="flex-1 min-h-[54px] max-h-[42vh] bg-slate-950 border border-slate-800 focus:border-cyan-500/60 rounded-xl p-2.5 text-xs leading-relaxed text-slate-100 placeholder-slate-600 focus:outline-none resize-none overflow-y-auto"
             />
 
             <button
