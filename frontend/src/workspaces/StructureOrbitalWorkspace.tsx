@@ -235,6 +235,7 @@ export const StructureOrbitalWorkspace: React.FC<Props> = ({ inspection }) => {
           <Molecule3DCanvas
             atoms={inspection?.atoms || []}
             bonds={inspection?.bonds || []}
+            unitCell={inspection?.summary?.unit_cell}
             isosurface={isosurface}
             isoOpacity={isoOpacity}
             isoPosColor={isoPosColor}

@@ -74,6 +74,68 @@ pub struct BondLink {
     pub order: f64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnitCell {
+    pub a: f64,
+    pub b: f64,
+    pub c: f64,
+    pub alpha: f64,
+    pub beta: f64,
+    pub gamma: f64,
+    /// Lattice vectors `[a_vec, b_vec, c_vec]` in Angstrom.
+    pub vectors: [[f64; 3]; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_group: Option<String>,
+    pub source: String,
+}
+
+/// Convert crystallographic cell parameters `(a, b, c, alpha, beta, gamma)` (Å, deg)
+/// into Cartesian lattice vectors `[a_vec, b_vec, c_vec]` using the standard convention
+/// where `a` lies along +X and `b` lies in the XY plane.
+pub fn unit_cell_vectors(
+    a: f64,
+    b: f64,
+    c: f64,
+    alpha_deg: f64,
+    beta_deg: f64,
+    gamma_deg: f64,
+) -> [[f64; 3]; 3] {
+    let alpha = alpha_deg.to_radians();
+    let beta = beta_deg.to_radians();
+    let gamma = gamma_deg.to_radians();
+    let cos_a = alpha.cos();
+    let cos_b = beta.cos();
+    let cos_g = gamma.cos();
+    let sin_g = gamma.sin().max(1e-9);
+
+    let ax = a;
+    let bx = b * cos_g;
+    let by = b * sin_g;
+    let cx = c * cos_b;
+    let cy = c * (cos_a - cos_b * cos_g) / sin_g;
+    let cz_sq = (c * c - cx * cx - cy * cy).max(0.0);
+    let cz = cz_sq.sqrt();
+    [[ax, 0.0, 0.0], [bx, by, 0.0], [cx, cy, cz]]
+}
+
+fn vectors_to_cell_params(v: [[f64; 3]; 3]) -> (f64, f64, f64, f64, f64, f64) {
+    let norm = |u: [f64; 3]| (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt();
+    let dot = |u: [f64; 3], w: [f64; 3]| u[0] * w[0] + u[1] * w[1] + u[2] * w[2];
+    let a = norm(v[0]);
+    let b = norm(v[1]);
+    let c = norm(v[2]);
+    let angle = |u: [f64; 3], w: [f64; 3], lu: f64, lw: f64| -> f64 {
+        if lu < 1e-9 || lw < 1e-9 {
+            return 90.0;
+        }
+        (dot(u, w) / (lu * lw)).clamp(-1.0, 1.0).acos().to_degrees()
+    };
+    let alpha = angle(v[1], v[2], b, c);
+    let beta = angle(v[0], v[2], a, c);
+    let gamma = angle(v[0], v[1], a, b);
+    (a, b, c, alpha, beta, gamma)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct WavefunctionSummary {
     pub formula: Option<String>,
@@ -123,6 +185,8 @@ pub struct WavefunctionSummary {
     pub beta_lumo_energy_ev: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub beta_gap_ev: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit_cell: Option<UnitCell>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -740,17 +804,27 @@ pub fn quick_inspect_file(path: &Path) -> (Vec<Atom3D>, WavefunctionSummary, Vec
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_lowercase();
+    let file_name_upper = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_uppercase();
 
     let Ok(file) = fs::File::open(path) else {
         return (Vec::new(), WavefunctionSummary::default(), Vec::new());
     };
     let reader = std::io::BufReader::with_capacity(128 * 1024, file);
 
+    if file_name_upper.starts_with("POSCAR") || file_name_upper.starts_with("CONTCAR") || ext == "vasp" {
+        return parse_poscar_stream(reader);
+    }
+
     match ext.as_str() {
         "fch" | "fchk" => parse_fchk_stream(reader),
         "cub" | "cube" => parse_cube_stream(reader),
         "xyz" => parse_xyz_stream(reader),
         "pdb" => parse_pdb_stream(reader),
+        "cif" => parse_cif_stream(reader),
         "wfn" => parse_wfn_stream(reader),
         "wfx" => parse_wfx_stream(reader),
         "gjf" | "com" => parse_gjf_stream(reader),
@@ -1124,7 +1198,37 @@ fn parse_pdb_stream<R: BufRead>(reader: R) -> (Vec<Atom3D>, WavefunctionSummary,
     let mut atoms = Vec::new();
 
     for line in LossyLines::new(reader) {
-        if line.starts_with("ATOM  ") || line.starts_with("HETATM") {
+        if line.starts_with("CRYST1") {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.len() >= 7 {
+                if let (Ok(a), Ok(b), Ok(c), Ok(al), Ok(be), Ok(ga)) = (
+                    parts[1].parse::<f64>(),
+                    parts[2].parse::<f64>(),
+                    parts[3].parse::<f64>(),
+                    parts[4].parse::<f64>(),
+                    parts[5].parse::<f64>(),
+                    parts[6].parse::<f64>(),
+                ) {
+                    if a > 0.1 && b > 0.1 && c > 0.1 {
+                        let sg = line
+                            .get(55..66)
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty());
+                        summary.unit_cell = Some(UnitCell {
+                            a,
+                            b,
+                            c,
+                            alpha: al,
+                            beta: be,
+                            gamma: ga,
+                            vectors: unit_cell_vectors(a, b, c, al, be, ga),
+                            space_group: sg,
+                            source: "PDB CRYST1".to_string(),
+                        });
+                    }
+                }
+            }
+        } else if line.starts_with("ATOM  ") || line.starts_with("HETATM") {
             if let (Some(xs), Some(ys), Some(zs)) =
                 (line.get(30..38), line.get(38..46), line.get(46..54))
             {
@@ -1163,6 +1267,313 @@ fn parse_pdb_stream<R: BufRead>(reader: R) -> (Vec<Atom3D>, WavefunctionSummary,
             }
         } else if (line.starts_with("ENDMDL") || line.starts_with("END   ")) && !atoms.is_empty() {
             break;
+        }
+    }
+
+    summary.num_atoms = Some(atoms.len());
+    summary.formula = Some(compute_formula(&atoms));
+    (atoms, summary, Vec::new())
+}
+
+fn parse_cif_number(tok: &str) -> Option<f64> {
+    // Strip CIF uncertainty parentheses like "0.1234(5)" -> "0.1234"
+    let clean = tok.split('(').next()?.trim();
+    clean.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+fn clean_cif_element(raw: &str) -> String {
+    let mut s = String::new();
+    for ch in raw.trim().chars() {
+        if ch.is_ascii_alphabetic() {
+            s.push(ch);
+            if s.len() >= 2 {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    if s.is_empty() { "C".to_string() } else { s }
+}
+
+fn split_cif_tokens(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let chars: Vec<char> = line.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        while i < chars.len() && chars[i].is_whitespace() {
+            i += 1;
+        }
+        if i >= chars.len() || chars[i] == '#' {
+            break;
+        }
+        if chars[i] == '\'' || chars[i] == '"' {
+            let q = chars[i];
+            i += 1;
+            let mut tok = String::new();
+            while i < chars.len() && chars[i] != q {
+                tok.push(chars[i]);
+                i += 1;
+            }
+            if i < chars.len() {
+                i += 1;
+            }
+            out.push(tok);
+        } else {
+            let mut tok = String::new();
+            while i < chars.len() && !chars[i].is_whitespace() {
+                tok.push(chars[i]);
+                i += 1;
+            }
+            out.push(tok);
+        }
+    }
+    out
+}
+
+fn parse_cif_stream<R: BufRead>(reader: R) -> (Vec<Atom3D>, WavefunctionSummary, Vec<OrbitalInfo>) {
+    let mut summary = WavefunctionSummary::default();
+    let mut atoms = Vec::new();
+    let (mut a, mut b, mut c) = (None, None, None);
+    let (mut alpha, mut beta, mut gamma) = (Some(90.0), Some(90.0), Some(90.0));
+    let mut space_group: Option<String> = None;
+
+    let mut in_loop = false;
+    let mut loop_cols: Vec<String> = Vec::new();
+    let mut atom_loop_active = false;
+    let mut reading_atom_rows = false;
+    let mut frac_atoms: Vec<(String, f64, f64, f64)> = Vec::new();
+
+    for line in LossyLines::new(reader) {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        if t.eq_ignore_ascii_case("loop_") {
+            in_loop = true;
+            loop_cols.clear();
+            atom_loop_active = false;
+            reading_atom_rows = false;
+            continue;
+        }
+        if t.starts_with('_') {
+            if in_loop && !reading_atom_rows {
+                let col = t.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+                if col == "_atom_site_fract_x" {
+                    atom_loop_active = true;
+                }
+                loop_cols.push(col);
+                continue;
+            }
+            in_loop = false;
+            atom_loop_active = false;
+            reading_atom_rows = false;
+            loop_cols.clear();
+            let toks = split_cif_tokens(t);
+            if toks.len() >= 2 {
+                let key = toks[0].to_ascii_lowercase();
+                let val = &toks[1];
+                match key.as_str() {
+                    "_cell_length_a" => a = parse_cif_number(val),
+                    "_cell_length_b" => b = parse_cif_number(val),
+                    "_cell_length_c" => c = parse_cif_number(val),
+                    "_cell_angle_alpha" => alpha = parse_cif_number(val),
+                    "_cell_angle_beta" => beta = parse_cif_number(val),
+                    "_cell_angle_gamma" => gamma = parse_cif_number(val),
+                    "_symmetry_space_group_name_h-m" | "_space_group_name_h-m_alt" => {
+                        let sg = val.trim();
+                        if !sg.is_empty() && sg != "?" {
+                            space_group = Some(sg.to_string());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            continue;
+        }
+        if t.starts_with("data_") {
+            summary.title = Some(t.trim_start_matches("data_").to_string());
+            in_loop = false;
+            atom_loop_active = false;
+            reading_atom_rows = false;
+            continue;
+        }
+        if atom_loop_active && !loop_cols.is_empty() {
+            reading_atom_rows = true;
+            let toks = split_cif_tokens(t);
+            if toks.len() >= loop_cols.len() {
+                let idx_sym = loop_cols
+                    .iter()
+                    .position(|k| k == "_atom_site_type_symbol")
+                    .or_else(|| loop_cols.iter().position(|k| k == "_atom_site_label"));
+                let idx_x = loop_cols.iter().position(|k| k == "_atom_site_fract_x");
+                let idx_y = loop_cols.iter().position(|k| k == "_atom_site_fract_y");
+                let idx_z = loop_cols.iter().position(|k| k == "_atom_site_fract_z");
+                if let (Some(is), Some(ix), Some(iy), Some(iz)) = (idx_sym, idx_x, idx_y, idx_z) {
+                    if let (Some(fx), Some(fy), Some(fz)) = (
+                        parse_cif_number(&toks[ix]),
+                        parse_cif_number(&toks[iy]),
+                        parse_cif_number(&toks[iz]),
+                    ) {
+                        frac_atoms.push((clean_cif_element(&toks[is]), fx, fy, fz));
+                    }
+                }
+            }
+        } else if in_loop {
+            // Non-atom loop data row (e.g. _symmetry_equiv_pos_as_xyz): mark header ended
+            // so subsequent single-value tags like _cell_length_a exit the loop properly.
+            reading_atom_rows = true;
+        }
+    }
+
+    if let (Some(la), Some(lb), Some(lc)) = (a, b, c) {
+        let al = alpha.unwrap_or(90.0);
+        let be = beta.unwrap_or(90.0);
+        let ga = gamma.unwrap_or(90.0);
+        let vecs = unit_cell_vectors(la, lb, lc, al, be, ga);
+        summary.unit_cell = Some(UnitCell {
+            a: la,
+            b: lb,
+            c: lc,
+            alpha: al,
+            beta: be,
+            gamma: ga,
+            vectors: vecs,
+            space_group,
+            source: "CIF".to_string(),
+        });
+        for (sym, fx, fy, fz) in frac_atoms {
+            let x = fx * vecs[0][0] + fy * vecs[1][0] + fz * vecs[2][0];
+            let y = fx * vecs[0][1] + fy * vecs[1][1] + fz * vecs[2][1];
+            let z = fx * vecs[0][2] + fy * vecs[1][2] + fz * vecs[2][2];
+            atoms.push(make_atom(atoms.len() + 1, &sym, x, y, z));
+        }
+    }
+
+    summary.num_atoms = Some(atoms.len());
+    summary.formula = Some(compute_formula(&atoms));
+    (atoms, summary, Vec::new())
+}
+
+fn parse_poscar_stream<R: BufRead>(reader: R) -> (Vec<Atom3D>, WavefunctionSummary, Vec<OrbitalInfo>) {
+    let mut summary = WavefunctionSummary::default();
+    let mut atoms = Vec::new();
+    let lines: Vec<String> = LossyLines::new(reader).take(50_000).collect();
+    if lines.len() < 8 {
+        return (atoms, summary, Vec::new());
+    }
+    let title = lines[0].trim();
+    if !title.is_empty() {
+        summary.title = Some(title.to_string());
+    }
+    let Ok(raw_scale) = lines[1].trim().parse::<f64>() else {
+        return (atoms, summary, Vec::new());
+    };
+    let mut vecs = [[0.0f64; 3]; 3];
+    for i in 0..3 {
+        let parts: Vec<f64> = lines[2 + i]
+            .split_whitespace()
+            .filter_map(|s| s.parse::<f64>().ok())
+            .collect();
+        if parts.len() < 3 {
+            return (atoms, summary, Vec::new());
+        }
+        vecs[i] = [parts[0], parts[1], parts[2]];
+    }
+    let scale = if raw_scale < 0.0 {
+        let det = vecs[0][0] * (vecs[1][1] * vecs[2][2] - vecs[1][2] * vecs[2][1])
+            - vecs[0][1] * (vecs[1][0] * vecs[2][2] - vecs[1][2] * vecs[2][0])
+            + vecs[0][2] * (vecs[1][0] * vecs[2][1] - vecs[1][1] * vecs[2][0]);
+        if det.abs() > 1e-12 {
+            ((-raw_scale) / det.abs()).cbrt()
+        } else {
+            1.0
+        }
+    } else {
+        raw_scale
+    };
+    for v in &mut vecs {
+        v[0] *= scale;
+        v[1] *= scale;
+        v[2] *= scale;
+    }
+
+    let mut cur = 5usize;
+    let first_tok = lines[cur].split_whitespace().next().unwrap_or("");
+    let (species, counts): (Vec<String>, Vec<usize>) = if first_tok.parse::<usize>().is_ok() {
+        let cs: Vec<usize> = lines[cur]
+            .split_whitespace()
+            .filter_map(|s| s.parse::<usize>().ok())
+            .collect();
+        cur += 1;
+        let sp: Vec<String> = (0..cs.len()).map(|_| "C".to_string()).collect();
+        (sp, cs)
+    } else {
+        let sp: Vec<String> = lines[cur]
+            .split_whitespace()
+            .map(clean_cif_element)
+            .collect();
+        cur += 1;
+        if cur >= lines.len() {
+            return (atoms, summary, Vec::new());
+        }
+        let cs: Vec<usize> = lines[cur]
+            .split_whitespace()
+            .filter_map(|s| s.parse::<usize>().ok())
+            .collect();
+        cur += 1;
+        (sp, cs)
+    };
+    if species.len() != counts.len() || cur >= lines.len() {
+        return (atoms, summary, Vec::new());
+    }
+
+    if lines[cur].trim().to_ascii_lowercase().starts_with('s') {
+        cur += 1;
+        if cur >= lines.len() {
+            return (atoms, summary, Vec::new());
+        }
+    }
+    let coord_mode = lines[cur].trim().to_ascii_lowercase();
+    let is_direct = coord_mode.starts_with('d');
+    cur += 1;
+
+    let (a, b, c, alpha, beta, gamma) = vectors_to_cell_params(vecs);
+    summary.unit_cell = Some(UnitCell {
+        a,
+        b,
+        c,
+        alpha,
+        beta,
+        gamma,
+        vectors: vecs,
+        space_group: None,
+        source: "POSCAR".to_string(),
+    });
+
+    for (sym, &cnt) in species.iter().zip(counts.iter()) {
+        for _ in 0..cnt {
+            if cur >= lines.len() {
+                break;
+            }
+            let parts: Vec<f64> = lines[cur]
+                .split_whitespace()
+                .take(3)
+                .filter_map(|s| s.parse::<f64>().ok())
+                .collect();
+            cur += 1;
+            if parts.len() == 3 {
+                let (x, y, z) = if is_direct {
+                    (
+                        parts[0] * vecs[0][0] + parts[1] * vecs[1][0] + parts[2] * vecs[2][0],
+                        parts[0] * vecs[0][1] + parts[1] * vecs[1][1] + parts[2] * vecs[2][1],
+                        parts[0] * vecs[0][2] + parts[1] * vecs[1][2] + parts[2] * vecs[2][2],
+                    )
+                } else {
+                    (parts[0] * scale, parts[1] * scale, parts[2] * scale)
+                };
+                atoms.push(make_atom(atoms.len() + 1, sym, x, y, z));
+            }
         }
     }
 
@@ -3542,6 +3953,60 @@ mod tests {
         let top_band = sampled.iter().filter(|p| p.rdg >= 0.020).count();
         assert!(mid_band >= 150, "mid_band too sparse ({mid_band}), risk of missing chunk!");
         assert!(top_band >= 150, "top_band too sparse ({top_band})");
+    }
+
+    #[test]
+    fn test_pbc_cif_poscar_and_pdb_cryst1_parsers() {
+        let cif = r#"
+data_hex_cof
+_cell_length_a    22.55600
+_cell_length_b    22.55600
+_cell_length_c     6.80000
+_cell_angle_alpha 90.0
+_cell_angle_beta  90.0
+_cell_angle_gamma 120.0
+_symmetry_space_group_name_H-M 'P 1'
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+O1 O 0.5000(2) 0.5000 0.2500
+C1 C 0.0000 0.5000 0.0000
+"#;
+        let (atoms, summary, _) = parse_cif_stream(std::io::Cursor::new(cif.as_bytes()));
+        assert_eq!(atoms.len(), 2);
+        let cell = summary.unit_cell.expect("CIF unit cell parsed");
+        assert!((cell.gamma - 120.0).abs() < 1e-6);
+        assert_eq!(cell.space_group.as_deref(), Some("P 1"));
+        assert!((atoms[0].z - 1.7).abs() < 1e-5);
+        assert!((atoms[1].x - (-5.639)).abs() < 1e-3);
+
+        let poscar = "\
+Si diamond
+1.0
+  0.000000 2.715000 2.715000
+  2.715000 0.000000 2.715000
+  2.715000 2.715000 0.000000
+Si
+2
+Direct
+  0.00 0.00 0.00
+  0.25 0.25 0.25
+";
+        let (patoms, psummary, _) = parse_poscar_stream(std::io::Cursor::new(poscar.as_bytes()));
+        assert_eq!(patoms.len(), 2);
+        let pcell = psummary.unit_cell.expect("POSCAR unit cell parsed");
+        assert!((pcell.alpha - 60.0).abs() < 1e-4);
+        assert!((patoms[1].x - 1.3575).abs() < 1e-4);
+
+        let pdb = "CRYST1    5.589    5.589    4.695  90.00  90.00  90.00 P -4 21 m\nHETATM    1  C   URE A   1       0.000   2.794   1.541  1.00  0.00           C\nEND\n";
+        let (datoms, dsummary, _) = parse_pdb_stream(std::io::Cursor::new(pdb.as_bytes()));
+        assert_eq!(datoms.len(), 1);
+        let dcell = dsummary.unit_cell.expect("PDB CRYST1 parsed");
+        assert!((dcell.a - 5.589).abs() < 1e-4);
+        assert_eq!(dcell.source, "PDB CRYST1");
     }
 
     #[test]

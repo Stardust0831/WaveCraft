@@ -626,9 +626,10 @@ export const FileHubWorkspace: React.FC<FileHubWorkspaceProps> = ({
             <Molecule3DCanvas
               atoms={inspection?.atoms || []}
               bonds={inspection?.bonds || []}
+              unitCell={inspection?.summary?.unit_cell}
               title={
                 inspection
-                  ? `三维预览 · ${inspection.file_name}`
+                  ? `三维预览 · ${inspection.file_name}${inspection.summary?.unit_cell ? ` · 晶胞 ${inspection.summary.unit_cell.a.toFixed(2)}×${inspection.summary.unit_cell.b.toFixed(2)}×${inspection.summary.unit_cell.c.toFixed(2)} Å` : ''}`
                   : '三维量子分子预览视口'
               }
               defaultHeight={320}

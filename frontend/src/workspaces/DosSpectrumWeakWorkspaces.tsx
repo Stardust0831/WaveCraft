@@ -547,6 +547,58 @@ export const WeakInteractionWorkspace: React.FC<{
     .map((s) => s.trim())
     .filter(Boolean);
 
+  // Detect whether the current fragment split cuts through covalent bonds (which puts huge
+  // red/blue "inter-fragment" lobes directly on top of atoms instead of between monomers!).
+  const severedBonds = useMemo(() => {
+    if (!inspection || activeFragments.length === 0 || !isIgm) return [] as string[];
+    const total = inspection.atoms.length;
+    const atomFrag = new Map<number, number>();
+    const expandExpr = (expr: string): number[] => {
+      const res: number[] = [];
+      for (const tok of expr.split(/[\s,]+/).filter(Boolean)) {
+        const mRange = /^(\d+)-(\d+)$/.exec(tok);
+        const mSingle = /^(\d+)$/.exec(tok);
+        if (mRange) {
+          const a = Number(mRange[1]);
+          const b = Number(mRange[2]);
+          if (a >= 1 && b >= a && b <= total) {
+            for (let k = a; k <= b; k++) res.push(k);
+          }
+        } else if (mSingle) {
+          const a = Number(mSingle[1]);
+          if (a >= 1 && a <= total) res.push(a);
+        }
+      }
+      return res;
+    };
+
+    const used = new Set<number>();
+    activeFragments.forEach((expr, fi) => {
+      const low = expr.toLowerCase();
+      if (low === 'c' || low === 'a') return;
+      for (const id of expandExpr(expr)) {
+        atomFrag.set(id, fi + 1);
+        used.add(id);
+      }
+    });
+    if (used.size === 0) return [];
+    const compFragId = activeFragments.length === 1 ? 2 : activeFragments.findIndex((f) => f.toLowerCase() === 'c') + 1;
+    if (compFragId > 0) {
+      for (let i = 1; i <= total; i++) {
+        if (!used.has(i)) atomFrag.set(i, compFragId);
+      }
+    }
+    const cuts: string[] = [];
+    for (const b of inspection.bonds) {
+      const f1 = atomFrag.get(b.atom1);
+      const f2 = atomFrag.get(b.atom2);
+      if (f1 !== undefined && f2 !== undefined && f1 !== f2) {
+        cuts.push(`${b.symbol1}${b.atom1}-${b.symbol2}${b.atom2}`);
+      }
+    }
+    return cuts;
+  }, [inspection, activeFragments, isIgm]);
+
   const fragmentSummary =
     activeFragments.length === 0
       ? '单片段（分子内作用）'
@@ -562,7 +614,7 @@ export const WeakInteractionWorkspace: React.FC<{
         const frag = activeFragments[i];
         if (frag.toLowerCase() === 'c') {
           if (i === 0) {
-            setError('互补集 c 不能作为第 1 个片段，请先指定具体原子范围（例如 1-14; c）');
+            setError('互补集 c 不能作为第 1 个片段，请先指定具体原子范围（例如 1-12; c）');
             return;
           }
           continue;
@@ -592,7 +644,7 @@ export const WeakInteractionWorkspace: React.FC<{
               return;
             }
           } else {
-            setError(`片段格式无效 "${tok}"（示例: 1-14 或 1,3,5-8；末尾可用 c 表示互补集）`);
+            setError(`片段格式无效 "${tok}"（示例: 1-12 或 1,3,5-8；末尾可用 c 表示互补集）`);
             return;
           }
         }
@@ -616,7 +668,30 @@ export const WeakInteractionWorkspace: React.FC<{
       setLastTaskId(res.task_id || '');
       setWeakCubeId(res.cube_id || null);
       setWeakColorCubeId(res.color_cube_id || null);
-      setIsosurface(res.isosurface || null);
+      const isDefaultVmd =
+        Math.abs(bgrColorScale.min - -0.05) < 1e-6 &&
+        Math.abs(bgrColorScale.max - 0.05) < 1e-6 &&
+        bgrColorScale.low.toLowerCase() === '#0000ff' &&
+        bgrColorScale.mid.toLowerCase() === '#00ff00' &&
+        bgrColorScale.high.toLowerCase() === '#ff0000';
+      if (!isDefaultVmd && res.cube_id && res.color_cube_id) {
+        try {
+          const recolored = await api.getCubeIsosurface(res.cube_id, isovalue, {
+            color_cube_id: res.color_cube_id,
+            color_mode: 'bgr',
+            color_min: bgrColorScale.min,
+            color_max: bgrColorScale.max,
+            color_low: bgrColorScale.low,
+            color_mid: bgrColorScale.mid,
+            color_high: bgrColorScale.high,
+          });
+          setIsosurface(recolored);
+        } catch {
+          setIsosurface(res.isosurface || null);
+        }
+      } else {
+        setIsosurface(res.isosurface || null);
+      }
       setStdout(res.stdout);
     } catch (e: any) {
       setError(e.message || '弱相互作用计算失败');
@@ -628,6 +703,7 @@ export const WeakInteractionWorkspace: React.FC<{
   const handleWeakColorScaleChange = async (cfg: CustomColorScaleConfig) => {
     setBgrColorScale(cfg);
     if (!weakCubeId || !weakColorCubeId) return;
+    setError(null);
     try {
       const updated = await api.getCubeIsosurface(weakCubeId, isovalue, {
         color_cube_id: weakColorCubeId,
@@ -639,8 +715,8 @@ export const WeakInteractionWorkspace: React.FC<{
         color_high: cfg.high,
       });
       setIsosurface(updated);
-    } catch {
-      // keep previous mesh if cache expired
+    } catch (e: any) {
+      setError(`更新 3D 色阶失败（请重新点击「计算弱相互作用」刷新 Cube 缓存）：${e?.message || '缓存已失效'}`);
     }
   };
 
@@ -978,6 +1054,26 @@ export const WeakInteractionWorkspace: React.FC<{
       )}
 
       {/* Smart Fragment Reminder for IGM / IGMH / mIGM */}
+      {isIgm && severedBonds.length > 0 && (
+        <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-400/45 text-xs text-amber-100 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-start gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <span>
+              <b>片段划分警告：</b>当前片段（<span className="font-mono text-amber-200">{fragmentAtoms}</span>）切断了{' '}
+              <b>{severedBonds.length}</b> 条共价键（<span className="font-mono">{severedBonds.slice(0, 6).join(', ')}{severedBonds.length > 6 ? ' …' : ''}</span>），会导致 Multiwfn 把分子内共价键画成巨大红蓝等值面贴在原子上！
+            </span>
+          </div>
+          {detectedFragments.length >= 2 && (
+            <button
+              type="button"
+              onClick={() => syncFragmentList(detectedFragments)}
+              className="px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 font-bold text-[11px] hover:bg-amber-400 cursor-pointer shrink-0"
+            >
+              自动按连通分子修正（{detectedFragments.join(' / ')}）
+            </button>
+          )}
+        </div>
+      )}
       {isIgm && activeFragments.length === 0 && (detectedFragments.length >= 2 || (isosurface && isosurface.positive.triangle_count === 0)) && (
         <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-400/45 text-xs text-amber-200 flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-start gap-2 min-w-0">

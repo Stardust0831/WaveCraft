@@ -17,5 +17,5 @@ pub use parser::{
     BondOrderEntry, CdftAtomEntry, ChargeEntry, CriticalPoint, DosCurve, DosPoint,
     FormatCapabilities, FormatMarkers, FuzzyFragmentDipole, FuzzyLiEntry, FuzzyResult, LinePoint,
     MultipoleResult, NciPoint, OrbitalCompositionEntry, OrbitalInfo, PlanarityResult,
-    SpectrumCurve, SpectrumPeak, ThermochemistryInfo, WavefunctionSummary,
+    SpectrumCurve, SpectrumPeak, ThermochemistryInfo, UnitCell, WavefunctionSummary,
 };

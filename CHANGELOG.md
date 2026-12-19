@@ -2,6 +2,18 @@
 
 All notable changes to **WaveCraft** are documented in this file.
 
+## [v4.0.32] - 2026-12-19
+
+- **IGMH 3D Color Accuracy, Severed-Bond Guard & Palette Persistence (`Molecule3DCanvas.tsx`, `DosSpectrumWeakWorkspaces.tsx`)**:
+  - Converted backend sRGB `[0..1]` mapped-isosurface vertex colors to linear RGB inside `buildMeshGeometry` so Three.js r152+ `ColorManagement` renders vivid, accurate blue-green-red transitions matching the 2D scatter plot (`VMD默认 -0.05~+0.05` vs `经典 -0.04~+0.02`).
+  - Added real-time `severedBonds` detection for IGM/IGMH/mIGM: when a user fragment split cuts across covalent bonds, WaveCraft displays an amber warning banner listing the severed bonds and offers a one-click fix button (`自动按连通分子修正`).
+  - Preserved custom BGR color scale selections when recomputing weak interactions and surfaced cache-miss errors explicitly instead of failing silently.
+- **Zero-OpenSSL Cross-Platform Linux Builds (`crates/wavecraft-app/Cargo.toml`, `Cargo.lock`)**:
+  - Switched `reqwest` from `native-tls` (OpenSSL on Linux) to pure-Rust `rustls-tls` (`default-features = false, features = ["json", "rustls-tls", "charset", "http2"]`), eliminating the `libssl-dev` / `pkg-config` system build requirement on Linux/WSL2. Verified natively on WSL2 Ubuntu (`Linux 6.18.40.1 x86_64`, `rustc 1.100.1`): 51/51 workspace tests + release build + `--version/--help` smoke pass.
+- **Periodic Boundary Condition (PBC) Phase 1 (`parser.rs`, `engine.rs`, `lib.rs`, `quantum.ts`, `Molecule3DCanvas.tsx`, `FileHubWorkspace.tsx`, `StructureOrbitalWorkspace.tsx`)**:
+  - Added native `.cif`, VASP `POSCAR`/`CONTCAR`/`.vasp`, and PDB `CRYST1` unit-cell parsing (`UnitCell` parameters, lattice vectors, and space group) with honest PBC capability disclosures.
+  - Rendered a 3D parallelepiped wireframe unit-cell box (`a`=red, `b`=green, `c`=blue, remaining edges cyan) in `Molecule3DCanvas` and displayed lattice dimensions in `FileHubWorkspace`.
+
 ## [v4.0.31] - 2026-12-19
 
 - **Fragment Dipole Moments & Customizable 3D Dipole Arrows (`commands.rs`, `parser.rs`, `main.rs`, `Molecule3DCanvas.tsx`, `AdvancedAndMenuWorkspaces.tsx`)**:

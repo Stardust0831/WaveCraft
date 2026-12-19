@@ -51,6 +51,7 @@ import type {
   CriticalPoint,
   DualIsosurfaceResult,
   IsosurfaceMesh,
+  UnitCell,
 } from '../types/quantum';
 import { Tooltip } from './Tooltip';
 import { ColorPickerDialog, ColorSwatchButton } from './ColorPickerDialog';
@@ -280,6 +281,7 @@ interface Molecule3DCanvasProps {
   atomDeviations?: { atom_index: number; deviation_angstrom: number }[];
   planeEquation?: [number, number, number, number] | null;
   planarityStyle?: PlanarityVisualConfig;
+  unitCell?: UnitCell | null;
   isoOpacity?: number;
   isoPosColor?: string;
   isoNegColor?: string;
@@ -373,12 +375,15 @@ function buildMeshGeometry(mesh: IsosurfaceMesh): THREE.BufferGeometry {
       new THREE.Float32BufferAttribute(mesh.normals, 3)
     );
   }
-  // Vertex color binding for mapped isosurfaces (e.g. sign(lambda2)*rho or ESP)
+  // Vertex color binding for mapped isosurfaces (e.g. sign(lambda2)*rho or ESP).
+  // Backend emits sRGB [0..1]; Three.js r152+ ColorManagement expects LINEAR RGB vertex colors.
   if (mesh.colors && mesh.colors.length === mesh.positions.length) {
-    geom.setAttribute(
-      'color',
-      new THREE.Float32BufferAttribute(mesh.colors, 3)
-    );
+    const lin = new Float32Array(mesh.colors.length);
+    for (let i = 0; i < mesh.colors.length; i++) {
+      const c = Math.max(0, Math.min(1, mesh.colors[i]));
+      lin[i] = c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    }
+    geom.setAttribute('color', new THREE.Float32BufferAttribute(lin, 3));
   }
   geom.setIndex(mesh.indices);
   if (mesh.normals.length !== mesh.positions.length) {
@@ -400,6 +405,7 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
   atomDeviations,
   planeEquation,
   planarityStyle,
+  unitCell,
   isoOpacity = 0.62,
   isoPosColor = '#0ea5e9',
   isoNegColor = '#f43f5e',
@@ -1536,6 +1542,42 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
       });
     }
 
+    // Optional PBC Unit-Cell Parallelepiped Wireframe Box (a=red, b=green, c=blue)
+    if (unitCell && unitCell.vectors?.length === 3) {
+      const o = new THREE.Vector3(-center.x, -center.y, -center.z);
+      const va = new THREE.Vector3(...unitCell.vectors[0]);
+      const vb = new THREE.Vector3(...unitCell.vectors[1]);
+      const vc = new THREE.Vector3(...unitCell.vectors[2]);
+      const p000 = o.clone();
+      const p100 = o.clone().add(va);
+      const p010 = o.clone().add(vb);
+      const p001 = o.clone().add(vc);
+      const p110 = p100.clone().add(vb);
+      const p101 = p100.clone().add(vc);
+      const p011 = p010.clone().add(vc);
+      const p111 = p110.clone().add(vc);
+
+      const addEdge = (u: THREE.Vector3, v: THREE.Vector3, colorHex: number, opacity = 0.85) => {
+        const g = new THREE.BufferGeometry().setFromPoints([u, v]);
+        const m = new THREE.LineBasicMaterial({ color: colorHex, transparent: opacity < 1, opacity });
+        group.add(new THREE.Line(g, m));
+      };
+      // Crystallographic basis axes at origin
+      addEdge(p000, p100, 0xef4444, 1.0); // a (red)
+      addEdge(p000, p010, 0x22c55e, 1.0); // b (green)
+      addEdge(p000, p001, 0x3b82f6, 1.0); // c (blue)
+      // Remaining 9 parallelepiped edges
+      addEdge(p100, p110, 0x38bdf8, 0.65);
+      addEdge(p100, p101, 0x38bdf8, 0.65);
+      addEdge(p010, p110, 0x38bdf8, 0.65);
+      addEdge(p010, p011, 0x38bdf8, 0.65);
+      addEdge(p001, p101, 0x38bdf8, 0.65);
+      addEdge(p001, p011, 0x38bdf8, 0.65);
+      addEdge(p110, p111, 0x38bdf8, 0.65);
+      addEdge(p101, p111, 0x38bdf8, 0.65);
+      addEdge(p011, p111, 0x38bdf8, 0.65);
+    }
+
     scene.add(group);
 
     // Auto-center and fit camera squarely whenever molecule changes or loads
@@ -1580,6 +1622,7 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
     atomDeviations,
     planeEquation,
     planarityStyle,
+    unitCell,
     criticalPoints,
     showSymbols,
     showIndices,

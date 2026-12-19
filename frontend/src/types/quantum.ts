@@ -101,6 +101,18 @@ export interface BondLink {
   order: number;
 }
 
+export interface UnitCell {
+  a: number;
+  b: number;
+  c: number;
+  alpha: number;
+  beta: number;
+  gamma: number;
+  vectors: [[number, number, number], [number, number, number], [number, number, number]];
+  space_group?: string | null;
+  source: string;
+}
+
 export interface WavefunctionSummary {
   formula?: string | null;
   total_energy_hartree?: number | null;
@@ -125,6 +137,7 @@ export interface WavefunctionSummary {
   lumo_energy_ev?: number | null;
   homo_lumo_gap_ev?: number | null;
   title?: string | null;
+  unit_cell?: UnitCell | null;
 }
 
 export interface OrbitalInfo {

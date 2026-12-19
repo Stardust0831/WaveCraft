@@ -86,6 +86,8 @@ fn format_family_for(ext: &str) -> &'static str {
         "json" => "ORCA JSON 波函数 (.json)",
         "xyz" => "XYZ 几何坐标 (.xyz)",
         "pdb" => "PDB 结构文件 (.pdb)",
+        "cif" => "CIF 晶体结构 (.cif)",
+        "vasp" => "VASP 晶体结构 (POSCAR/CONTCAR)",
         "gjf" | "com" => "Gaussian 输入文件 (.gjf/.com)",
         "cub" | "cube" => "Gaussian cube 三维格点 (.cube)",
         "out" | "log" => "Gaussian / ORCA 文本输出日志 (.log/.out)",
@@ -165,6 +167,11 @@ pub fn build_format_capabilities(
                 );
                 remediation.push(
                     "Gaussian：在含 chk 的任务结束后运行 `formchk job.chk job.fchk`（或在 Multiwfn 的 settings.ini 配置 formchkpath=）；ORCA：运行 `orca_2mkl job -molden` 生成 job.molden.input。随后载入生成的 .fchk / .molden.input 即可解锁全部波函数分析。".to_string(),
+                );
+            }
+            "cif" | "vasp" => {
+                limitations.push(
+                    "周期性晶体结构（含晶胞参数）：已支持 3D 晶胞框与结构预览；PBC 能带、态密度与周期性波函数分析正在本地开发中。".to_string(),
                 );
             }
             "xyz" | "pdb" | "mol" | "cml" => {
