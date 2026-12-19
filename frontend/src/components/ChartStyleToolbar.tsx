@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, Download, Palette } from 'lucide-react';
+import { ColorSwatchButton } from './ColorPickerDialog';
 import {
   applyPreset,
   CHART_COLOR_PALETTES,
@@ -179,30 +180,24 @@ export const ChartStyleToolbar: React.FC<ChartStyleToolbarProps> = ({
                   </button>
                 );
               })}
-              <label
-                className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900 text-slate-300 cursor-pointer hover:border-slate-500"
-                title="任意自定义底色"
-              >
-                <input
-                  type="color"
-                  value={style.bgColor.startsWith('#') ? style.bgColor : '#ffffff'}
-                  onChange={(e) => {
-                    const hex = e.target.value;
-                    const dark = hexLuminance(hex) < 0.45;
-                    onChange({
-                      presetId: 'custom',
-                      bgKind: 'solid',
-                      bgColor: hex,
-                      textColor: dark ? '#f8fafc' : '#000000',
-                      subTextColor: dark ? '#cbd5e1' : '#1e293b',
-                      borderColor: dark ? '#94a3b8' : '#000000',
-                      gridColor: dark ? 'rgba(148, 163, 184, 0.18)' : 'rgba(15, 23, 42, 0.14)',
-                    });
-                  }}
-                  className="w-3.5 h-3.5 bg-transparent border-0 p-0 cursor-pointer"
-                />
-                <span>自选</span>
-              </label>
+              <ColorSwatchButton
+                value={style.bgColor.startsWith('#') ? style.bgColor : '#ffffff'}
+                title="打开专业调色板自定义图表背景底色"
+                label="自选调色板"
+                className="text-[10px] py-0.5 px-1.5"
+                onChange={(hex) => {
+                  const dark = hexLuminance(hex) < 0.45;
+                  onChange({
+                    presetId: 'custom',
+                    bgKind: 'solid',
+                    bgColor: hex,
+                    textColor: dark ? '#f8fafc' : '#000000',
+                    subTextColor: dark ? '#cbd5e1' : '#1e293b',
+                    borderColor: dark ? '#94a3b8' : '#000000',
+                    gridColor: dark ? 'rgba(148, 163, 184, 0.18)' : 'rgba(15, 23, 42, 0.14)',
+                  });
+                }}
+              />
               <button
                 type="button"
                 onClick={() => {

@@ -64,14 +64,63 @@ export const Sidebar: React.FC<SidebarProps> = ({
   collapsed = false,
   onToggleCollapse,
 }) => {
+  const [sidebarWidth, setSidebarWidth] = React.useState<number>(() => {
+    try {
+      const saved = localStorage.getItem('wavecraft_sidebar_width_v1');
+      if (saved) {
+        const n = parseInt(saved, 10);
+        if (!isNaN(n) && n >= 180 && n <= 360) return n;
+      }
+    } catch {
+      // ignore
+    }
+    return typeof window !== 'undefined' && window.innerWidth < 1360 ? 210 : 240;
+  });
+  const [resizing, setResizing] = React.useState(false);
+
+  const startResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    setResizing(true);
+    const startX = e.clientX;
+    const startW = sidebarWidth;
+    const onMove = (ev: MouseEvent) => {
+      const next = Math.max(180, Math.min(360, startW + (ev.clientX - startX)));
+      setSidebarWidth(next);
+      try {
+        localStorage.setItem('wavecraft_sidebar_width_v1', String(next));
+      } catch {
+        // ignore
+      }
+    };
+    const onUp = () => {
+      setResizing(false);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
   return (
     <aside
-      className={`shrink-0 border-r border-slate-800/80 bg-[#080c14]/95 flex flex-col justify-between py-3 overflow-y-auto transition-all duration-300 relative z-20 ${
+      style={collapsed ? undefined : { width: `${sidebarWidth}px` }}
+      className={`shrink-0 border-r border-slate-800/80 bg-[#080c14]/95 flex flex-col justify-between py-3 overflow-y-auto relative z-20 ${
+        resizing ? '' : 'transition-all duration-200'
+      } ${
         collapsed
           ? 'w-0 opacity-0 overflow-hidden p-0 border-r-0 pointer-events-none'
-          : 'w-60 px-2.5 opacity-100'
+          : 'px-2.5 opacity-100'
       }`}
     >
+      {!collapsed && (
+        <div
+          onMouseDown={startResize}
+          title="左右拖拽自由调节侧边栏宽度"
+          className={`absolute top-0 right-0 bottom-0 w-1.5 cursor-col-resize z-30 transition-colors ${
+            resizing ? 'bg-sky-400/70' : 'hover:bg-sky-400/40'
+          }`}
+        />
+      )}
       <div className="space-y-1">
         <div className="px-2 pb-2 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-slate-500 border-b border-slate-800/60 mb-1">
           <span className="flex items-center gap-1.5 text-slate-400">

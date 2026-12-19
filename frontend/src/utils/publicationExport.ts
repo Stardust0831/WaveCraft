@@ -103,10 +103,10 @@ export function drawPublicationColorbar(
     grad.addColorStop(0.5, '#ffffff');
     grad.addColorStop(1.0, '#ff1a1a');
   } else {
-    // Multiwfn/VMD BGR for NCI/IGMH sign(lambda2)rho
-    grad.addColorStop(0.0, '#0d40f2');
-    grad.addColorStop(0.5, '#0dd926');
-    grad.addColorStop(1.0, '#f21f1f');
+    // Official Multiwfn/VMD BGR for NCI/IGMH sign(lambda2)rho (IGM_inter.vmd)
+    grad.addColorStop(0.0, '#0000ff');
+    grad.addColorStop(0.5, '#00ff00');
+    grad.addColorStop(1.0, '#ff0000');
   }
 
   ctx.fillStyle = grad;

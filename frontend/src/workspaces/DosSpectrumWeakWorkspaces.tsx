@@ -15,7 +15,7 @@ import {
   NciScatterChart,
   SpectrumChart,
 } from '../components/ScientificChart';
-import { Molecule3DCanvas } from '../components/Molecule3DCanvas';
+import { Molecule3DCanvas, type CustomColorScaleConfig } from '../components/Molecule3DCanvas';
 import { ExportToolbar } from '../components/ExportToolbar';
 import { Tooltip } from '../components/Tooltip';
 import { ResizableSplitPane } from '../components/ResizableSplitPane';
@@ -437,6 +437,15 @@ export const WeakInteractionWorkspace: React.FC<{
   const [isIntraScatter, setIsIntraScatter] = useState<boolean>(false);
   const [lastTaskId, setLastTaskId] = useState<string>('');
   const [isosurface, setIsosurface] = useState<DualIsosurfaceResult | null>(null);
+  const [weakCubeId, setWeakCubeId] = useState<string | null>(null);
+  const [weakColorCubeId, setWeakColorCubeId] = useState<string | null>(null);
+  const [bgrColorScale, setBgrColorScale] = useState<CustomColorScaleConfig>({
+    min: -0.05,
+    max: 0.05,
+    low: '#0000ff',
+    mid: '#00ff00',
+    high: '#ff0000',
+  });
   const [isoOpacity, setIsoOpacity] = useState(0.65);
   const [stdout, setStdout] = useState('');
   const [busy, setBusy] = useState(false);
@@ -531,12 +540,33 @@ export const WeakInteractionWorkspace: React.FC<{
       setRawScatterCount(res.scatter_raw_count || res.scatter_points.length);
       setIsIntraScatter(Boolean(res.scatter_is_intra));
       setLastTaskId(res.task_id || '');
+      setWeakCubeId(res.cube_id || null);
+      setWeakColorCubeId(res.color_cube_id || null);
       setIsosurface(res.isosurface || null);
       setStdout(res.stdout);
     } catch (e: any) {
       setError(e.message || '弱相互作用计算失败');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleWeakColorScaleChange = async (cfg: CustomColorScaleConfig) => {
+    setBgrColorScale(cfg);
+    if (!weakCubeId || !weakColorCubeId) return;
+    try {
+      const updated = await api.getCubeIsosurface(weakCubeId, isovalue, {
+        color_cube_id: weakColorCubeId,
+        color_mode: 'bgr',
+        color_min: cfg.min,
+        color_max: cfg.max,
+        color_low: cfg.low,
+        color_mid: cfg.mid,
+        color_high: cfg.high,
+      });
+      setIsosurface(updated);
+    } catch {
+      // keep previous mesh if cache expired
     }
   };
 
@@ -883,7 +913,9 @@ export const WeakInteractionWorkspace: React.FC<{
                   isoOpacity={isoOpacity}
                   onIsoOpacityChange={setIsoOpacity}
                   onSelectFragmentAtoms={setFragmentAtoms}
-                  title={`3D ${method} 相互作用等值面 (BGR 色彩映射)`}
+                  customColorScale={bgrColorScale}
+                  onColorScaleChange={handleWeakColorScaleChange}
+                  title={`3D ${method} 相互作用等值面 (VMD BGR 色彩映射)`}
                   defaultHeight={580}
                   resizable={true}
                 />
@@ -959,7 +991,9 @@ export const WeakInteractionWorkspace: React.FC<{
               isoOpacity={isoOpacity}
               onIsoOpacityChange={setIsoOpacity}
               onSelectFragmentAtoms={setFragmentAtoms}
-              title={`3D ${method} 相互作用等值面 (BGR 色彩映射)`}
+              customColorScale={bgrColorScale}
+              onColorScaleChange={handleWeakColorScaleChange}
+              title={`3D ${method} 相互作用等值面 (VMD BGR 色彩映射)`}
               defaultHeight={520}
               resizable={true}
             />
@@ -1000,6 +1034,8 @@ export const WeakInteractionWorkspace: React.FC<{
               isoOpacity={isoOpacity}
               onIsoOpacityChange={setIsoOpacity}
               onSelectFragmentAtoms={setFragmentAtoms}
+              customColorScale={bgrColorScale}
+              onColorScaleChange={handleWeakColorScaleChange}
               title={`3D ${method} 相互作用等值面 (沉浸巨幕)`}
               defaultHeight={680}
               resizable={true}

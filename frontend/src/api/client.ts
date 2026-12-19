@@ -250,6 +250,9 @@ export const api = {
     color_min_au?: number;
     color_max_au?: number;
     auto_range?: boolean;
+    color_low?: string;
+    color_mid?: string;
+    color_high?: string;
   }) =>
     reqJson<{
       task_id: string;
@@ -281,6 +284,9 @@ export const api = {
       color_mode?: string;
       color_min?: number;
       color_max?: number;
+      color_low?: string;
+      color_mid?: string;
+      color_high?: string;
     }
   ) => {
     const q = new URLSearchParams({ isovalue: String(isovalue) });
@@ -288,8 +294,34 @@ export const api = {
     if (opts?.color_mode) q.set('color_mode', opts.color_mode);
     if (opts?.color_min !== undefined) q.set('color_min', String(opts.color_min));
     if (opts?.color_max !== undefined) q.set('color_max', String(opts.color_max));
+    if (opts?.color_low) q.set('color_low', opts.color_low);
+    if (opts?.color_mid) q.set('color_mid', opts.color_mid);
+    if (opts?.color_high) q.set('color_high', opts.color_high);
     return reqJson<DualIsosurfaceResult>(`/cube/${cube_id}/isosurface?${q.toString()}`);
   },
+
+  getManualInfo: () =>
+    reqJson<{
+      official_links: {
+        manual_pdf: string;
+        manual_page: string;
+        homepage: string;
+        forum_zh: string;
+        forum_en: string;
+        sobereva_blog: string;
+      };
+      local_manual_detected: boolean;
+      local_manual_path?: string | null;
+      sobko_kb_detected: boolean;
+      sobko_kb_path?: string | null;
+      chapters: Array<{
+        section: string;
+        title: string;
+        menu_path: string;
+        summary: string;
+        url: string;
+      }>;
+    }>('/manual/info'),
 
   calculateDos: (params: {
     file_path: string;

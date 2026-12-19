@@ -926,7 +926,7 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
       {/* Main Conversational Area */}
       <div
         className={`glass-panel rounded-2xl flex flex-col overflow-hidden border border-slate-800/80 ${
-          isMaximized ? 'flex-1 min-h-0' : 'h-[620px]'
+          isMaximized ? 'flex-1 min-h-0' : 'h-[clamp(440px,68vh,780px)] resize-y overflow-hidden'
         }`}
       >
         {/* Messages Stream */}

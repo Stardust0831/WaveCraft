@@ -156,26 +156,54 @@ pub struct CubeData {
     pub max_value: f64,
 }
 
-pub fn bgr_color_map(val: f64) -> [f32; 3] {
-    // Multiwfn & VMD BGR colormap for sign(lambda2)rho
-    // Blue (attractive, <= -0.04) -> Green (van der Waals, ~0.0) -> Red (steric, >= 0.02)
-    if val <= -0.04 {
-        [0.05, 0.25, 0.95]
-    } else if val < 0.0 {
-        let t = ((val + 0.04) / 0.04) as f32; // 0.0 at -0.04, 1.0 at 0.0
-        let r = 0.05 * (1.0 - t) + 0.05 * t;
-        let g = 0.25 * (1.0 - t) + 0.85 * t;
-        let b = 0.95 * (1.0 - t) + 0.15 * t;
-        [r, g, b]
-    } else if val < 0.02 {
-        let t = (val / 0.02) as f32; // 0.0 at 0.0, 1.0 at 0.02
-        let r = 0.05 * (1.0 - t) + 0.95 * t;
-        let g = 0.85 * (1.0 - t) + 0.15 * t;
-        let b = 0.15 * (1.0 - t) + 0.12 * t;
-        [r, g, b]
-    } else {
-        [0.95, 0.12, 0.12]
+/// Parse a `#RRGGBB` or `RRGGBB` hex string into linear `[0.0..1.0; 3]` RGB.
+pub fn parse_hex_rgb(hex: &str) -> Option<[f32; 3]> {
+    let s = hex.trim().strip_prefix('#').unwrap_or(hex.trim());
+    if s.len() != 6 {
+        return None;
     }
+    let r = u8::from_str_radix(&s[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&s[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&s[4..6], 16).ok()?;
+    Some([r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0])
+}
+
+/// Generic 3-stop piecewise-linear colormap over `[min_val, max_val]`.
+pub fn three_stop_color_map(
+    val: f64,
+    min_val: f64,
+    max_val: f64,
+    stops: [[f32; 3]; 3],
+) -> [f32; 3] {
+    let span = (max_val - min_val).max(1e-9);
+    let t = ((val - min_val) / span).clamp(0.0, 1.0) as f32;
+    let (c0, c1, u) = if t < 0.5 {
+        (stops[0], stops[1], t * 2.0)
+    } else {
+        (stops[1], stops[2], (t - 0.5) * 2.0)
+    };
+    [
+        c0[0] * (1.0 - u) + c1[0] * u,
+        c0[1] * (1.0 - u) + c1[1] * u,
+        c0[2] * (1.0 - u) + c1[2] * u,
+    ]
+}
+
+/// VMD-standard Blue-Green-Red (BGR) colormap for `sign(lambda2)rho` (IGMH / RDG / NCI).
+/// Matches Multiwfn's official `IGM_inter.vmd` (`color scale method BGR`, `scaleminmax -0.05 0.05`):
+/// Blue `(0.0, 0.0, 1.0)` at `<= min_val` -> Green `(0.0, 1.0, 0.0)` at midpoint -> Red `(1.0, 0.0, 0.0)` at `>= max_val`.
+pub fn bgr_color_map_range(val: f64, min_val: f64, max_val: f64) -> [f32; 3] {
+    three_stop_color_map(
+        val,
+        min_val,
+        max_val,
+        [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]],
+    )
+}
+
+pub fn bgr_color_map(val: f64) -> [f32; 3] {
+    // Default VMD IGMH/RDG symmetric range [-0.05, +0.05] a.u.
+    bgr_color_map_range(val, -0.05, 0.05)
 }
 
 /// VMD-standard Blue-White-Red (BWR) colormap for Electrostatic Potential (ESP) in a.u.
@@ -749,6 +777,23 @@ impl CubeData {
         color_mode: &str,
         custom_range: Option<[f64; 2]>,
     ) -> DualIsosurfaceResult {
+        self.extract_mapped_isosurface_with_palette(
+            isovalue,
+            color_cube,
+            color_mode,
+            custom_range,
+            None,
+        )
+    }
+
+    pub fn extract_mapped_isosurface_with_palette(
+        &self,
+        isovalue: f64,
+        color_cube: Option<&CubeData>,
+        color_mode: &str,
+        custom_range: Option<[f64; 2]>,
+        custom_stops: Option<[[f32; 3]; 3]>,
+    ) -> DualIsosurfaceResult {
         let iso = if isovalue.is_finite() {
             isovalue.abs().max(1e-6)
         } else {
@@ -760,11 +805,18 @@ impl CubeData {
             None
         };
 
-        let (positive, surface_value_range, applied_range) =
-            self.marching_cubes_with_stats(iso, false, color_cube, Some(color_mode), explicit_range);
+        let (positive, surface_value_range, applied_range) = self.marching_cubes_with_stats(
+            iso,
+            false,
+            color_cube,
+            Some(color_mode),
+            explicit_range,
+            custom_stops,
+        );
         let has_negative = color_cube.is_none() && self.min_value <= -iso;
         let negative = if has_negative {
-            let (neg_mesh, _, _) = self.marching_cubes_with_stats(iso, true, None, None, None);
+            let (neg_mesh, _, _) =
+                self.marching_cubes_with_stats(iso, true, None, None, None, None);
             if neg_mesh.triangle_count > 0 {
                 Some(neg_mesh)
             } else {
@@ -846,6 +898,7 @@ impl CubeData {
         color_cube: Option<&CubeData>,
         color_mode: Option<&str>,
         color_range: Option<[f64; 2]>,
+        custom_stops: Option<[[f32; 3]; 3]>,
     ) -> (IsosurfaceMesh, Option<[f64; 2]>, Option<[f64; 2]>) {
         let [nx, ny, nz] = self.dims;
         if nx < 2 || ny < 2 || nz < 2 {
@@ -1064,21 +1117,23 @@ impl CubeData {
                     Some([-0.04, 0.04])
                 }
             } else {
-                Some([-0.04, 0.02])
+                Some([-0.05, 0.05])
             }
         } else {
             None
         };
 
         let colors = if color_cube.is_some() {
-            let bwr_bounds = applied_range.unwrap_or([-0.04, 0.04]);
             let is_bwr = color_mode.is_some_and(|m| m.eq_ignore_ascii_case("bwr"));
+            let bounds = applied_range.unwrap_or(if is_bwr { [-0.04, 0.04] } else { [-0.05, 0.05] });
             let mut rgb_buf = Vec::with_capacity(sampled_vals.len() * 3);
             for val in sampled_vals {
-                let rgb = if is_bwr {
-                    bwr_color_map_range(val, bwr_bounds[0], bwr_bounds[1])
+                let rgb = if let Some(stops) = custom_stops {
+                    three_stop_color_map(val, bounds[0], bounds[1], stops)
+                } else if is_bwr {
+                    bwr_color_map_range(val, bounds[0], bounds[1])
                 } else {
-                    bgr_color_map(val)
+                    bgr_color_map_range(val, bounds[0], bounds[1])
                 };
                 rgb_buf.extend_from_slice(&rgb);
             }
@@ -1496,5 +1551,20 @@ mod tests {
             }
         }
         assert!(has_blue && has_red, "Cation ESP auto-range should span blue to red, not solid red");
+    }
+
+    #[test]
+    fn test_vmd_bgr_default_range_and_custom_stops() {
+        // VMD IGM_inter.vmd default: [-0.05, 0.05], pure Blue -> Green -> Red
+        assert_eq!(bgr_color_map(-0.05), [0.0, 0.0, 1.0]);
+        assert_eq!(bgr_color_map(0.0), [0.0, 1.0, 0.0]);
+        assert_eq!(bgr_color_map(0.05), [1.0, 0.0, 0.0]);
+        // Custom 3-stop hex parsing & interpolation
+        let lo = parse_hex_rgb("#112233").unwrap();
+        let mid = parse_hex_rgb("#ffffff").unwrap();
+        let hi = parse_hex_rgb("#ff0000").unwrap();
+        assert_eq!(three_stop_color_map(-1.0, -1.0, 1.0, [lo, mid, hi]), lo);
+        assert_eq!(three_stop_color_map(0.0, -1.0, 1.0, [lo, mid, hi]), mid);
+        assert_eq!(three_stop_color_map(1.0, -1.0, 1.0, [lo, mid, hi]), hi);
     }
 }

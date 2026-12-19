@@ -414,6 +414,9 @@ struct IsoQuery {
     color_mode: Option<String>,
     color_min: Option<f64>,
     color_max: Option<f64>,
+    color_low: Option<String>,
+    color_mid: Option<String>,
+    color_high: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -424,6 +427,9 @@ struct EspMappedReq {
     color_min_au: Option<f64>,
     color_max_au: Option<f64>,
     auto_range: Option<bool>,
+    color_low: Option<String>,
+    color_mid: Option<String>,
+    color_high: Option<String>,
     timeout_secs: Option<u64>,
 }
 
@@ -1272,6 +1278,17 @@ async fn cube_slice_handler(
     Ok(Json(cube.extract_slice(&plane, q.index)))
 }
 
+fn parse_custom_stops(
+    low: Option<&str>,
+    mid: Option<&str>,
+    high: Option<&str>,
+) -> Option<[[f32; 3]; 3]> {
+    let l = wavecraft_core::cube::parse_hex_rgb(low?)?;
+    let m = wavecraft_core::cube::parse_hex_rgb(mid?)?;
+    let h = wavecraft_core::cube::parse_hex_rgb(high?)?;
+    Some([l, m, h])
+}
+
 async fn cube_isosurface_handler(
     State(state): State<AppState>,
     AxumPath(cube_id): AxumPath<String>,
@@ -1293,11 +1310,17 @@ async fn cube_isosurface_handler(
         (Some(lo), Some(hi)) if hi > lo => Some([lo, hi]),
         _ => None,
     };
-    Ok(Json(cube.extract_mapped_isosurface_with_range(
+    let custom_stops = parse_custom_stops(
+        q.color_low.as_deref(),
+        q.color_mid.as_deref(),
+        q.color_high.as_deref(),
+    );
+    Ok(Json(cube.extract_mapped_isosurface_with_palette(
         iso,
         color_cube.as_deref(),
         &mode,
         custom_range,
+        custom_stops,
     )))
 }
 
@@ -1374,11 +1397,17 @@ async fn esp_mapped_surface_handler(
             } else {
                 slice_2d = Some(density_cube.extract_slice("xy", None));
             }
-            let iso_res = density_cube.extract_mapped_isosurface_with_range(
+            let custom_stops = parse_custom_stops(
+                req.color_low.as_deref(),
+                req.color_mid.as_deref(),
+                req.color_high.as_deref(),
+            );
+            let iso_res = density_cube.extract_mapped_isosurface_with_palette(
                 iso,
                 esp_cube.as_deref(),
                 "bwr",
                 custom_range,
+                custom_stops,
             );
             if let Some(r) = iso_res.color_range {
                 applied_range = r;
@@ -3623,6 +3652,190 @@ struct SobkoSnippet {
     canonical_url: Option<String>,
 }
 
+struct MultiwfnManualEntry {
+    section: &'static str,
+    title: &'static str,
+    keywords: &'static [&'static str],
+    summary: &'static str,
+    menu_path: &'static str,
+    url: &'static str,
+}
+
+const MULTIWFN_MANUAL_ENTRIES: &[MultiwfnManualEntry] = &[
+    MultiwfnManualEntry {
+        section: "Manual §3.23.10 / §4.20.11",
+        title: "IGMH (Independent Gradient Model based on Hirshfeld partition)",
+        keywords: &["igmh", "igm", "弱相互作用", "氢键", "pi-pi", "π-π", "范德华", "sign", "lambda2", "vmd", "色阶", "dg_inter"],
+        summary: "IGMH 基于 Hirshfeld 原子密度划分定义 δg_inter 与 δg_intra，较原 IGM（前分子近似）更物理准确。官方 IGM_inter.vmd 与 IGMscatter.gnu 默认将 sign(λ2)ρ 颜色范围设为 [-0.05, +0.05] a.u.，采用 BGR 色阶（蓝=-0.05 强吸引/氢键/卤键，绿=0.00 范德华/π-π 堆积，红=+0.05 位阻排斥）。推荐等值面 δg_inter = 0.005~0.01 a.u.。",
+        menu_path: "Main 20 -> 11 (IGMH)",
+        url: "http://sobereva.com/multiwfn/misc/Multiwfn_3.8_dev.pdf",
+    },
+    MultiwfnManualEntry {
+        section: "Manual §3.23.1 / §4.20.1",
+        title: "NCI / RDG (Reduced Density Gradient) 非共价相互作用分析",
+        keywords: &["nci", "rdg", "约化密度梯度", "弱相互作用", "散点图", "等值面"],
+        summary: "RDG = |∇ρ| / [2(3π²)^(1/3) ρ^(4/3)]。在低电子密度与低 RDG 区域结合 sign(λ2)ρ 区分吸引与排斥作用。常用等值面 RDG = 0.5 a.u.，颜色映射 sign(λ2)ρ 范围 [-0.05, +0.05] 或 [-0.04, +0.02] a.u.。",
+        menu_path: "Main 20 -> 1 (NCI/RDG)",
+        url: "http://sobereva.com/multiwfn/misc/Multiwfn_3.8_dev.pdf",
+    },
+    MultiwfnManualEntry {
+        section: "Manual §3.15 / §4.12",
+        title: "定量分子表面静电势 (ESP) 分析与表面极值",
+        keywords: &["esp", "静电势", "分子表面", "vdw", "mpi", "极性", "0.001", "cubegen", "esprhoiso"],
+        summary: "默认在 ρ = 0.001 a.u. 电子密度等值面（范德华表面）上定量分析 ESP，输出表面积、体积、最小/最大 ESP、正负表面积、平均偏差 Π、总方差 σ²_tot、电荷平衡参数 ν 与分子极性指数 MPI。WaveCraft 对默认 ρ=0.001 映射表面启用 Multiwfn 原生 ESPrhoiso=0.001 壳层加速。",
+        menu_path: "Main 12 -> 0 (定量分子表面分析) / Main 5 -> 12 (ESP 网格)",
+        url: "http://sobereva.com/multiwfn/misc/Multiwfn_3.8_dev.pdf",
+    },
+    MultiwfnManualEntry {
+        section: "Manual §3.9.18 / §4.7.7",
+        title: "RESP (Restrained ElectroStatic Potential) 原子电荷拟合",
+        keywords: &["resp", "电荷", "charge", "力场", "amber", "gaff", "mk", "chelpg", "adch", "hirshfeld", "cm5"],
+        summary: "RESP 通过两步双曲约束拟合分子表面格点上的静电势，是 AMBER/GAFF/GAFF2 分子动力学力场标准电荷。常规有机体系推荐 B3LYP/def2-TZVP 或 HF/6-31G* 波函数；大体系调用外部 cubegen 时建议控制线程数（<=4）防止内存溢出。",
+        menu_path: "Main 7 -> 18 -> 1 (标准两步 RESP)",
+        url: "http://sobereva.com/multiwfn/misc/Multiwfn_3.8_dev.pdf",
+    },
+    MultiwfnManualEntry {
+        section: "Manual §3.11 / §4.9",
+        title: "键级分析 (Mayer / Wiberg / Fuzzy / Laplacian / IBSI)",
+        keywords: &["键级", "bond", "mayer", "wiberg", "laplacian", "lbo", "ibsi", "fuzzy", "双键", "三键"],
+        summary: "Mayer 键级在中小基组（如 def2-SVP/6-31G*）下与经典单/双/三键高度一致；含弥散函数大基组推荐改用 Fuzzy 键级 (FBO) 或 Laplacian 键级 (LBO)；IBSI (Intrinsic Bond Strength Index) 适合衡量共价键与弱相互作用相对强弱。",
+        menu_path: "Main 9 -> 1 (Mayer) / 3 (Wiberg) / 7 (Fuzzy) / 8 (LBO) / 10 (IBSI)",
+        url: "http://sobereva.com/multiwfn/misc/Multiwfn_3.8_dev.pdf",
+    },
+    MultiwfnManualEntry {
+        section: "Manual §3.21 / §4.18",
+        title: "电子激发分析 (空穴-电子、NTO、Δr、Λ 指数、TDM)",
+        keywords: &["激发态", "td-dft", "tddft", "空穴", "电子", "hole", "electron", "nto", "sr", "d指数", "ct", "le", "uv"],
+        summary: "主功能 18 结合 .fchk 与 TD-DFT 输出文件（.log/.out）定量刻画激发态特征：D 指数（质心距离）、Sr 指数（空穴-电子重叠）、H 指数与 t 指数，用于区分局域激发 (LE) 与电荷转移激发 (CT)。",
+        menu_path: "Main 18 -> 1 (Hole-Electron) / 6 (NTO) / 4 (Δr) / 14 (Λ)",
+        url: "http://sobereva.com/multiwfn/misc/Multiwfn_3.8_dev.pdf",
+    },
+    MultiwfnManualEntry {
+        section: "Manual §3.14 / §4.2",
+        title: "QTAIM 拓扑分析 (BCP / RCP / CCP 与电子密度拉普拉斯)",
+        keywords: &["aim", "qtaim", "拓扑", "临界点", "bcp", "rcp", "ccp", "拉普拉斯", "laplacian", "elf", "lol"],
+        summary: "主功能 2 搜索电子密度临界点：(3,-3) 核临界点 NCP、(3,-1) 键临界点 BCP、(3,+1) 环临界点 RCP、(3,+3) 笼临界点 CCP。BCP 处 ρ(r)、∇²ρ(r)、能量密度 H(r) 与 ELF/LOL 可用于判别共价键、闭壳层相互作用与氢键强弱。",
+        menu_path: "Main 2 -> 2/3/4 (搜索临界点) -> 7 (查看性质)",
+        url: "http://sobereva.com/multiwfn/misc/Multiwfn_3.8_dev.pdf",
+    },
+    MultiwfnManualEntry {
+        section: "Manual §3.29.3 / §4.26.3",
+        title: "分子平面性 (MPP / SDP) 与几何结构分析",
+        keywords: &["平面性", "mpp", "sdp", "二面角", "键长", "键角", "芳香性", "homa", "av1245", "flu"],
+        summary: "MPP (Molecular Planarity Parameter) 衡量整体偏离拟合平面的均方根距离，SDP (Span of Deviation from Plane) 衡量最大正负偏离跨度；有机光电共轭骨架常联合 MPP、HOMA、FLU 评估分子共面性与离域程度。",
+        menu_path: "Main 26 -> 3 (MPP/SDP) / Main 25 (芳香性)",
+        url: "http://sobereva.com/multiwfn/misc/Multiwfn_3.8_dev.pdf",
+    },
+    MultiwfnManualEntry {
+        section: "Manual §3.12 / §4.10 & §4.11",
+        title: "态密度 (TDOS / PDOS / OPDOS) 与光谱模拟 (IR / Raman / UV-Vis / ECD / NMR)",
+        keywords: &["dos", "tdos", "pdos", "opdos", "光谱", "ir", "红外", "raman", "拉曼", "uv", "ecd", "nmr", "homo", "lumo"],
+        summary: "主功能 10 绘制全电子/分波/重叠态密度（TDOS/PDOS/OPDOS）；主功能 11 支持 Gaussian/ORCA 输出文件的 IR、Raman、UV-Vis、ECD、VCD、ROA 与 NMR 展宽光谱模拟，默认 Gaussian/Lorentzian 展宽。",
+        menu_path: "Main 10 (DOS) / Main 11 (光谱模拟)",
+        url: "http://sobereva.com/multiwfn/misc/Multiwfn_3.8_dev.pdf",
+    },
+    MultiwfnManualEntry {
+        section: "Manual §3.19 / §3.26 / §4.16 / §4.23",
+        title: "片段相互作用分析 (CDA / ETS-NOCV / EDA-FF)",
+        keywords: &["cda", "ets", "nocv", "eda", "片段", "电荷分解", "能量分解", "轨道相互作用"],
+        summary: "CDA (主功能 16) 分析给体-受体片段间电子给予 (d)、反馈 (b) 与极化 (r)；ETS-NOCV (主功能 23) 将轨道相互作用能分解为自然化学价轨道对贡献；EDA-FF (主功能 21->1) 基于分子力场快速分解静电与范德华相互作用能。",
+        menu_path: "Main 16 (CDA) / Main 23 (ETS-NOCV) / Main 21 (EDA)",
+        url: "http://sobereva.com/multiwfn/misc/Multiwfn_3.8_dev.pdf",
+    },
+];
+
+fn search_builtin_manual_snippets(query: &str, top_k: usize) -> Vec<SobkoSnippet> {
+    let q_lower = query.to_lowercase();
+    let tokens: Vec<&str> = q_lower.split_whitespace().collect();
+    let mut scored: Vec<(i32, &MultiwfnManualEntry)> = Vec::new();
+    for entry in MULTIWFN_MANUAL_ENTRIES {
+        let mut score = 0i32;
+        let title_l = entry.title.to_lowercase();
+        let sum_l = entry.summary.to_lowercase();
+        for kw in entry.keywords {
+            if q_lower.contains(kw) {
+                score += 25;
+            }
+        }
+        for tok in &tokens {
+            if tok.len() >= 2 {
+                if title_l.contains(tok) {
+                    score += 20;
+                }
+                if sum_l.contains(tok) {
+                    score += 10;
+                }
+            }
+        }
+        if score > 0 {
+            scored.push((score, entry));
+        }
+    }
+    scored.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
+    scored
+        .into_iter()
+        .take(top_k)
+        .map(|(_, e)| SobkoSnippet {
+            chunk_id: format!("multiwfn-manual:{}", e.section),
+            title: format!("[Multiwfn 3.8 官方手册 · {}] {}", e.section, e.title),
+            text: format!("{}（入口：{}）", e.summary, e.menu_path),
+            canonical_url: Some(e.url.to_string()),
+        })
+        .collect()
+}
+
+fn discover_local_manual_pdf(mwfn_path: &str) -> Option<PathBuf> {
+    let dir = Path::new(mwfn_path).parent()?;
+    let entries = fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_file() {
+            if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                let lower = name.to_ascii_lowercase();
+                if lower.starts_with("multiwfn") && lower.ends_with(".pdf") {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+async fn manual_info_handler(
+    State(state): State<AppState>,
+) -> Json<serde_json::Value> {
+    let cfg = state.engine.get_config().await;
+    let local_pdf = cfg.multiwfn_path.as_deref().and_then(discover_local_manual_pdf);
+    let sobko_path = discover_sobko_chunks_path(None);
+    let chapters: Vec<serde_json::Value> = MULTIWFN_MANUAL_ENTRIES
+        .iter()
+        .map(|e| {
+            serde_json::json!({
+                "section": e.section,
+                "title": e.title,
+                "menu_path": e.menu_path,
+                "summary": e.summary,
+                "url": e.url,
+            })
+        })
+        .collect();
+    Json(serde_json::json!({
+        "official_links": {
+            "manual_pdf": "http://sobereva.com/multiwfn/misc/Multiwfn_3.8_dev.pdf",
+            "manual_page": "http://sobereva.com/multiwfn/manual.html",
+            "homepage": "http://sobereva.com/multiwfn/",
+            "forum_zh": "http://bbs.keinsci.com/wfn",
+            "forum_en": "http://sobereva.com/wfnbbs",
+            "sobereva_blog": "http://sobereva.com/",
+        },
+        "local_manual_detected": local_pdf.is_some(),
+        "local_manual_path": local_pdf.map(|p| p.to_string_lossy().to_string()),
+        "sobko_kb_detected": sobko_path.is_some(),
+        "sobko_kb_path": sobko_path.map(|p| p.to_string_lossy().to_string()),
+        "chapters": chapters,
+    }))
+}
+
 async fn sobko_search_handler(
     Json(req): Json<SobkoSearchReq>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
@@ -3686,17 +3899,26 @@ async fn sobko_search_handler(
         }
     }
 
+    // Always blend authoritative Multiwfn 3.8 Official Manual entries alongside Sobko KB hits
+    let manual_hits = search_builtin_manual_snippets(q, top_k);
+    for mh in manual_hits {
+        if results.len() >= top_k {
+            break;
+        }
+        results.push(mh);
+    }
+
     if results.is_empty() {
         results.push(SobkoSnippet {
-            chunk_id: "sobko:multiwfn:igmh".into(),
-            title: "IGMH (Hirshfeld独立梯度模型) 深入分析弱相互作用指南".into(),
-            text: "IGMH (Independent Gradient Model based on Hirshfeld partition) 由卢天老师开发，用于精确分析分子间弱相互作用。δg_inter 函数定义为由各单体自由状态贡献的电子密度梯度之和减去真实复合物的电子密度梯度。在散点图中以 sign(λ2)ρ 为横轴，δg_inter 为纵轴，能够以极高对比度揭示分子间范德华力、π-π 堆积（绿-青色区域）与位阻排斥（黄色-红色区域）。".into(),
-            canonical_url: Some("http://sobereva.com/520".into()),
+            chunk_id: "multiwfn-manual:overview".into(),
+            title: "[Multiwfn 3.8 官方手册] 综合波函数分析指南".into(),
+            text: "Multiwfn 3.8 官方手册覆盖全部主功能 0~300：包括 3D 轨道可视化 (0/5)、拓扑分析 (2)、电荷与 RESP (7)、键级 (9)、DOS/光谱 (10/11)、分子表面 ESP (12)、弱相互作用 NCI/IGMH (20)、激发态空穴-电子 (18) 与芳香性/平面性 (25/26)。在线手册：http://sobereva.com/multiwfn/misc/Multiwfn_3.8_dev.pdf".into(),
+            canonical_url: Some("http://sobereva.com/multiwfn/misc/Multiwfn_3.8_dev.pdf".into()),
         });
         results.push(SobkoSnippet {
             chunk_id: "sobko:multiwfn:criteria".into(),
-            title: "Multiwfn 弱相互作用色彩映射与判据标准".into(),
-            text: "在 3D 等值面上，通常以 sign(λ2)ρ 作为颜色映射函数。蓝色 (sign(λ2)ρ < -0.015 a.u.) 代表强吸引作用（如经典氢键、卤键）；绿色 (-0.015 ~ 0.015 a.u.) 代表典型范德华吸引与芳香环 π-π 堆积夹心；红色 (sign(λ2)ρ > 0.015 a.u.) 代表空间位阻排斥与环张力。".into(),
+            title: "Multiwfn 弱相互作用色彩映射与 VMD 默认判据标准".into(),
+            text: "官方 IGM_inter.vmd 与 IGMscatter.gnu 默认采用 BGR 色阶，sign(λ2)ρ 范围 [-0.05, +0.05] a.u.：纯蓝 (≤ -0.05) 代表强吸引作用（氢键/卤键），纯绿 (0.00) 代表范德华/π-π 堆积，纯红 (≥ +0.05) 代表空间位阻排斥。".into(),
             canonical_url: Some("http://sobereva.com/494".into()),
         });
     }
@@ -4701,21 +4923,36 @@ async fn agent_chat_handler(
 
     let mut sobko_context = String::new();
     let mut weak_findings = String::new();
+
+    // Always ground AI answers with authoritative Multiwfn 3.8 Official Manual sections matching the user's prompt
+    let manual_refs = search_builtin_manual_snippets(&req.prompt, 3);
+    if !manual_refs.is_empty() {
+        let mut lines = vec!["【Multiwfn 3.8 官方手册权威依据 (sobereva.com/multiwfn)】:".to_string()];
+        for (idx, item) in manual_refs.iter().enumerate() {
+            lines.push(format!("{}. {} — {}", idx + 1, item.title, item.text));
+        }
+        sobko_context.push_str(&lines.join("\n"));
+    }
+
     if wants_weak_interaction {
         steps.push(serde_json::json!({
             "type": "tool_call",
-            "title": "检索弱相互作用判据参考",
-            "detail": "检索关键词: NCI / IGMH 弱相互作用与 sign(λ2)ρ 判据"
+            "title": "检索 Multiwfn 官方手册 & Sobko 知识库",
+            "detail": "检索关键词: NCI / IGMH 弱相互作用与 VMD 默认 BGR [-0.05, +0.05] 判据"
         }));
 
         let kb_found = discover_sobko_chunks_path(req.sobko_chunks_path.as_deref());
-        sobko_context = format!(
-            "【弱相互作用判据参考{}】：\n1. δg / RDG 散点图以 sign(λ2)ρ 为横轴。\n2. 常见色阶对应：蓝色(<-0.015 a.u.)对应较强吸引（氢键/卤键等）；绿色(-0.015~+0.015 a.u.)对应范德华或 π-π 弱吸引接触；红色(>+0.015 a.u.)对应空间位阻与环张力排斥。",
+        let extra_ctx = format!(
+            "【弱相互作用与 VMD 色阶标准{}】：\n1. δg / RDG 散点图以 sign(λ2)ρ 为横轴。\n2. Multiwfn 官方 IGM_inter.vmd / IGMscatter.gnu 默认采用 BGR 色阶 [-0.05, +0.05] a.u.：纯蓝 (≤ -0.05) 对应强吸引（氢键/卤键），纯绿 (0.00) 对应范德华/π-π 堆积，纯红 (≥ +0.05) 对应空间位阻排斥。",
             kb_found
                 .as_ref()
-                .map(|p| format!(" · 已检索本地知识库 {}", p.display()))
+                .map(|p| format!(" · 已检索本地 Sobko 知识库 {}", p.display()))
                 .unwrap_or_default()
         );
+        if !sobko_context.is_empty() {
+            sobko_context.push_str("\n\n");
+        }
+        sobko_context.push_str(&extra_ctx);
 
         if let Some(fp) = &req.file_path {
             if atoms_count > 1 {
@@ -5299,6 +5536,7 @@ async fn main() {
         .route("/archive/history", get(archive_history_handler))
         .route("/archive/rollback/{snapshot_id}", post(archive_rollback_handler))
         .route("/sobko/search", post(sobko_search_handler))
+        .route("/manual/info", get(manual_info_handler))
         .route("/agent/chat", post(agent_chat_handler))
         .route("/agent/models", post(agent_models_handler))
         .route("/agent/bridges", get(agent_bridges_handler))

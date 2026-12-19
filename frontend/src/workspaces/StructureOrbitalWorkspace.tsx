@@ -5,6 +5,7 @@ import type { DualIsosurfaceResult, MoleculeInspection } from '../types/quantum'
 import { Molecule3DCanvas } from '../components/Molecule3DCanvas';
 import { ExportToolbar } from '../components/ExportToolbar';
 import { ResizableSplitPane } from '../components/ResizableSplitPane';
+import { ColorSwatchButton } from '../components/ColorPickerDialog';
 
 const ORBITAL_COLOR_PRESETS: Array<{ id: string; label: string; pos: string; neg: string }> = [
   { id: 'blue-red', label: '经典蓝/红', pos: '#0ea5e9', neg: '#f43f5e' },
@@ -351,6 +352,23 @@ export const StructureOrbitalWorkspace: React.FC<Props> = ({ inspection }) => {
                     </button>
                   );
                 })}
+              </div>
+              <div className="flex items-center gap-2 mt-2 pt-2 border-t border-slate-800/70">
+                <span className="text-[10px] text-slate-400 shrink-0">自定义调色板:</span>
+                <ColorSwatchButton
+                  value={isoPosColor}
+                  onChange={setIsoPosColor}
+                  title="自定义正相位 (+) 轨道颜色"
+                  label="正相位 (+)"
+                  className="flex-1 justify-center"
+                />
+                <ColorSwatchButton
+                  value={isoNegColor}
+                  onChange={setIsoNegColor}
+                  title="自定义负相位 (−) 轨道颜色"
+                  label="负相位 (−)"
+                  className="flex-1 justify-center"
+                />
               </div>
             </div>
 

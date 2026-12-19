@@ -18,7 +18,19 @@ All notable changes to **WaveCraft** are documented in this file.
   - In shell-optimized mode the returned `slice_2d` is taken from the full-grid density cube (the shell-only ESP cube is zero outside the rho=0.001 shell), and plane/index slice changes use the density cube while the ESP color cube is still used for isosurface coloring.
 - **Kill the Multiwfn process tree on cancel/timeout (`engine.rs`)**:
   - Cancellation, timeout, and interactive session termination now use `taskkill /F /T /PID` on Windows so spawned `cubegen` children do not keep running.
-- **Tests**: config serde default/round-trip for `multiwfn_timeout_secs`, settings override patching, `resolve_timeout_value`, and linux-bridge optional timeout parsing.
+- **VMD-Matched Default IGMH/RDG Color Scale + Professional Color Picker Dialog (`cube.rs`, `Molecule3DCanvas.tsx`, `ColorPickerDialog.tsx`, `DosSpectrumWeakWorkspaces.tsx`, `StructureOrbitalWorkspace.tsx`, `ChartStyleToolbar.tsx`)**:
+  - Aligned default BGR `sign(λ₂)ρ` mapping to Multiwfn's official `IGM_inter.vmd` / `IGMscatter.gnu` standard: symmetric `[-0.05, +0.05] a.u.` (`#0000ff` → `#00ff00` → `#ff0000`).
+  - Added a full-featured professional `ColorPickerDialog` (48 basic colors, 2D HSV spectrum + value bar, HSV/RGB/Alpha/Hex inputs, persistent custom colors, and EyeDropper screen color picker) integrated into 3D background color, custom BGR/ESP color scales, orbital positive/negative phase colors, and 2D chart backgrounds.
+  - Restored always-visible 3D viewport background color controls (dark/white/light-gray presets + custom palette) directly in the 3D toolbar.
+- **Single / Double / Triple / Aromatic (1.5) Bond Rendering & Synchronized Geometry Highlighting (`parser.rs`, `Molecule3DCanvas.tsx`, `ChargeBondOrbitalsWorkspaces.tsx`)**:
+  - Upgraded `compute_bonds` to infer single, double, triple, and 5/6-membered aromatic (1.5) bonds; `Molecule3DCanvas` renders parallel double/triple cylinders and solid+dashed aromatic bonds with a toolbar toggle.
+  - Added tabbed Bond Length / Bond Angle / Dihedral / Bond Order tables in `BondOrderWorkspace`: clicking any row highlights the exact 2 / 3 / 4 atoms, connecting tubes, angle arc, or dihedral planes directly in the 3D viewport with a live measurement HUD.
+- **Responsive & Resizable Panels (`Sidebar.tsx`, `Molecule3DCanvas.tsx`, `AiAgentWorkspace.tsx`, `RealSpaceWorkspace.tsx`)**:
+  - Added drag-resizable sidebar width (persisted to `localStorage`) and viewport-adaptive heights (`clamp(...)`) across workspaces so layouts adapt cleanly across different monitor sizes.
+- **Multiwfn 3.8 Official Manual & AI Knowledge Base Integration (`main.rs`, `ManualDrawer.tsx`, `TopBar.tsx`)**:
+  - Added `/api/manual/info` and a top-bar Official Manual drawer with direct online links, local PDF detection, searchable chapter index, and automatic authoritative Multiwfn 3.8 manual grounding in `sobko_search_handler` and `agent_chat_handler`.
+  - Fixed Menu `18_15` command sequence for TD-DFT `.out`/`.log` transition printing (121/121 built-in Multiwfn menu audit pass).
+- **Tests**: config serde default/round-trip for `multiwfn_timeout_secs`, settings override patching, `resolve_timeout_value`, `test_vmd_bgr_default_range_and_custom_stops`, `test_compute_bonds_single_double_triple_and_aromatic`, and linux-bridge optional timeout parsing.
 
 ## [v4.0.23] - 2026-12-18
 

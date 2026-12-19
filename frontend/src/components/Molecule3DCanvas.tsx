@@ -21,6 +21,7 @@ import {
   Minimize2,
   MousePointer2,
   Move,
+  Palette,
   PenTool,
   Redo2,
   RotateCw,
@@ -52,6 +53,17 @@ import type {
   IsosurfaceMesh,
 } from '../types/quantum';
 import { Tooltip } from './Tooltip';
+import { ColorPickerDialog, ColorSwatchButton } from './ColorPickerDialog';
+
+export interface CustomColorScaleConfig {
+  min: number;
+  max: number;
+  low: string;
+  mid: string;
+  high: string;
+}
+
+const CANVAS_BG_STORAGE_KEY = 'wavecraft_3d_canvas_bg_v1';
 
 function createAtomLabelSprite(
   symbol: string,
@@ -215,6 +227,14 @@ interface Molecule3DCanvasProps {
   isoNegColor?: string;
   onIsoOpacityChange?: (v: number) => void;
   onSelectFragmentAtoms?: (rangeExpr: string) => void;
+  /** Synchronized atom indices (1-based) to highlight from bond/angle/dihedral tables (2=bond, 3=angle, 4=dihedral) */
+  highlightedAtoms?: number[];
+  /** Optional HUD label for the currently highlighted geometry element */
+  highlightLabel?: string;
+  /** Optional custom color scale (range + 3 stops) for BGR/BWR mapped surfaces */
+  customColorScale?: CustomColorScaleConfig;
+  /** Callback when user edits the colorbar range or stop colors */
+  onColorScaleChange?: (cfg: CustomColorScaleConfig) => void;
   title?: string;
   heightClass?: string;
   defaultHeight?: number;
@@ -290,6 +310,10 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
   isoNegColor = '#f43f5e',
   onIsoOpacityChange,
   onSelectFragmentAtoms,
+  highlightedAtoms,
+  highlightLabel,
+  customColorScale,
+  onColorScaleChange,
   title = '3D 量子分子视口',
   heightClass = 'h-[500px]',
   defaultHeight,
@@ -305,11 +329,19 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
   const lastMoleculeKeyRef = useRef<string>('');
   const hasFittedVisibleRef = useRef<boolean>(false);
 
-  // Dynamic Viewport Height & Fullscreen Maximize state
+  // Dynamic Viewport Height & Fullscreen Maximize state (responsive to screen height)
   const initialHeight = useMemo(() => {
-    if (defaultHeight) return defaultHeight;
-    const match = heightClass.match(/h-\[(\d+)px\]/);
-    return match ? parseInt(match[1], 10) : 480;
+    const base = defaultHeight
+      ? defaultHeight
+      : (() => {
+          const match = heightClass.match(/h-\[(\d+)px\]/);
+          return match ? parseInt(match[1], 10) : 480;
+        })();
+    if (typeof window !== 'undefined' && window.innerHeight > 0) {
+      const cap = Math.max(360, Math.round(window.innerHeight * 0.62));
+      return Math.min(base, cap);
+    }
+    return base;
   }, [defaultHeight, heightClass]);
 
   const [viewportHeight, setViewportHeight] = useState<number>(initialHeight);
@@ -317,6 +349,42 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
   const [isDraggingHeight, setIsDraggingHeight] = useState(false);
   const dragStartYRef = useRef(0);
   const dragStartHeightRef = useRef(0);
+
+  // 3D Viewport Background Color (persisted across sessions)
+  const [canvasBg, setCanvasBg] = useState<string>(() => {
+    try {
+      const saved = localStorage.getItem(CANVAS_BG_STORAGE_KEY);
+      if (saved && /^#[0-9a-fA-F]{6}$/.test(saved)) return saved;
+    } catch {
+      // ignore
+    }
+    return '#070b12';
+  });
+  const [bgPickerOpen, setBgPickerOpen] = useState(false);
+  const [showBondOrders, setShowBondOrders] = useState(true);
+  const [bgrEditOpen, setBgrEditOpen] = useState(false);
+  const [bgrDraft, setBgrDraft] = useState<CustomColorScaleConfig>(() => ({
+    min: customColorScale?.min ?? -0.05,
+    max: customColorScale?.max ?? 0.05,
+    low: customColorScale?.low ?? '#0000ff',
+    mid: customColorScale?.mid ?? '#00ff00',
+    high: customColorScale?.high ?? '#ff0000',
+  }));
+
+  useEffect(() => {
+    if (customColorScale) {
+      setBgrDraft(customColorScale);
+    }
+  }, [customColorScale]);
+
+  const updateCanvasBg = (hex: string) => {
+    setCanvasBg(hex);
+    try {
+      localStorage.setItem(CANVAS_BG_STORAGE_KEY, hex);
+    } catch {
+      // ignore
+    }
+  };
 
   // Rotation control mode: trackball (unconstrained 360° tumbling with no polar lock) vs orbit
   // 3D Rotation control mode: 'free' = 360° unconstrained molecular trackball tumbling ("上下翻转"); 'horizon' = locked world-Y up
@@ -616,7 +684,7 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
     if (!el) return;
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#070b12');
+    scene.background = new THREE.Color(canvasBg);
     sceneRef.current = scene;
 
     const width = Math.max(el.clientWidth, 320);
@@ -904,25 +972,167 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
             : `${bond.atom2}-${bond.atom1}`;
         const realOrder = bondOrderMap.get(key) ?? bond.order;
 
-        const bondRadius =
+        const unitDir = dir.clone().normalize();
+        const quat = new THREE.Quaternion().setFromUnitVectors(up, unitDir);
+
+        // Build a stable perpendicular vector in the local molecular plane (if neighbor exists)
+        const refAxis = Math.abs(unitDir.z) < 0.9 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0);
+        const perp = new THREE.Vector3().crossVectors(unitDir, refAxis).normalize();
+
+        const baseRadius =
           style === 'wireframe'
             ? 0.045
             : style === 'licorice'
               ? 0.16
-              : Math.min(0.16, 0.075 + Math.max(0, realOrder - 0.5) * 0.035);
+              : 0.092;
 
-        const quat = new THREE.Quaternion().setFromUnitVectors(up, dir.clone().normalize());
         const mat = new THREE.MeshStandardMaterial({
           color: realOrder >= 1.4 ? 0x38bdf8 : 0x64748b,
           roughness: 0.35,
           metalness: 0.2,
         });
 
-        const cyl = new THREE.Mesh(cylGeo, mat);
-        cyl.position.copy(mid);
-        cyl.quaternion.copy(quat);
-        cyl.scale.set(bondRadius, len, bondRadius);
-        group.add(cyl);
+        const addCyl = (offsetVec: THREE.Vector3, radius: number, segLen: number, centerPos: THREE.Vector3 = mid) => {
+          const cyl = new THREE.Mesh(cylGeo, mat);
+          cyl.position.copy(centerPos).add(offsetVec);
+          cyl.quaternion.copy(quat);
+          cyl.scale.set(radius, segLen, radius);
+          group.add(cyl);
+        };
+
+        if (showBondOrders && style !== 'licorice' && realOrder >= 2.5) {
+          // Triple bond: 3 parallel cylinders
+          const r = baseRadius * 0.58;
+          const sep = r * 2.25;
+          addCyl(new THREE.Vector3(0, 0, 0), r, len);
+          addCyl(perp.clone().multiplyScalar(sep), r, len * 0.92);
+          addCyl(perp.clone().multiplyScalar(-sep), r, len * 0.92);
+        } else if (showBondOrders && style !== 'licorice' && realOrder >= 1.75) {
+          // Double bond: 2 parallel cylinders
+          const r = baseRadius * 0.68;
+          const sep = r * 1.45;
+          addCyl(perp.clone().multiplyScalar(sep), r, len * 0.95);
+          addCyl(perp.clone().multiplyScalar(-sep), r, len * 0.95);
+        } else if (showBondOrders && style !== 'licorice' && realOrder >= 1.25) {
+          // Aromatic / conjugated 1.5 bond: 1 solid + 1 dashed parallel cylinder
+          const r = baseRadius * 0.68;
+          const sep = r * 1.4;
+          addCyl(perp.clone().multiplyScalar(sep), r, len);
+          const dashCount = 4;
+          const dashLen = (len * 0.78) / (dashCount * 2 - 1);
+          for (let d = 0; d < dashCount; d++) {
+            const frac = -0.39 + (d / Math.max(1, dashCount - 1)) * 0.78;
+            const dashCenter = mid.clone().addScaledVector(unitDir, frac * len);
+            addCyl(perp.clone().multiplyScalar(-sep), r * 0.78, dashLen, dashCenter);
+          }
+        } else {
+          // Single bond
+          const bondRadius =
+            style === 'wireframe'
+              ? 0.045
+              : style === 'licorice'
+                ? 0.16
+                : Math.min(0.16, 0.075 + Math.max(0, realOrder - 0.5) * 0.035);
+          addCyl(new THREE.Vector3(0, 0, 0), bondRadius, len);
+        }
+      }
+    }
+
+    // Synchronized Table -> 3D Geometry Highlight (Bond = 2 atoms, Angle = 3 atoms, Dihedral = 4 atoms)
+    if (highlightedAtoms && highlightedAtoms.length >= 2) {
+      const hAtomMap = new Map<number, Atom3D>();
+      for (const a of atoms) hAtomMap.set(a.index, a);
+      const hUp = new THREE.Vector3(0, 1, 0);
+      const hCylGeo = new THREE.CylinderGeometry(1, 1, 1, 16);
+      const hPts: { atom: Atom3D; pos: THREE.Vector3 }[] = [];
+      for (const idx of highlightedAtoms) {
+        const a = hAtomMap.get(idx);
+        if (a) {
+          hPts.push({
+            atom: a,
+            pos: new THREE.Vector3(a.x - center.x, a.y - center.y, a.z - center.z),
+          });
+        }
+      }
+      if (hPts.length >= 2) {
+        const haloMat = new THREE.MeshBasicMaterial({
+          color: 0xf59e0b,
+          transparent: true,
+          opacity: 0.42,
+          depthWrite: false,
+        });
+        for (const hp of hPts) {
+          const halo = new THREE.Mesh(
+            new THREE.SphereGeometry(Math.max(0.42, hp.atom.covalent_radius * 0.68), 20, 16),
+            haloMat
+          );
+          halo.position.copy(hp.pos);
+          group.add(halo);
+        }
+        const tubeMat = new THREE.MeshStandardMaterial({
+          color: 0xfbbf24,
+          emissive: 0xf59e0b,
+          emissiveIntensity: 0.55,
+          roughness: 0.25,
+        });
+        for (let k = 0; k < hPts.length - 1; k++) {
+          const pA = hPts[k].pos;
+          const pB = hPts[k + 1].pos;
+          const seg = new THREE.Vector3().subVectors(pB, pA);
+          const segLen = seg.length();
+          if (segLen > 1e-4) {
+            const cyl = new THREE.Mesh(hCylGeo, tubeMat);
+            cyl.position.copy(pA).add(pB).multiplyScalar(0.5);
+            cyl.quaternion.setFromUnitVectors(hUp, seg.clone().normalize());
+            cyl.scale.set(0.145, segLen, 0.145);
+            group.add(cyl);
+          }
+        }
+        // Angle arc for 3 highlighted atoms (a - b - c)
+        if (hPts.length === 3) {
+          const v1 = new THREE.Vector3().subVectors(hPts[0].pos, hPts[1].pos).normalize();
+          const v2 = new THREE.Vector3().subVectors(hPts[2].pos, hPts[1].pos).normalize();
+          const arcR = 0.72;
+          const arcPts: THREE.Vector3[] = [];
+          for (let s = 0; s <= 18; s++) {
+            const t = s / 18;
+            const dirVec = new THREE.Vector3().copy(v1).lerp(v2, t).normalize().multiplyScalar(arcR);
+            arcPts.push(hPts[1].pos.clone().add(dirVec));
+          }
+          const arcGeom = new THREE.BufferGeometry().setFromPoints(arcPts);
+          const arcLine = new THREE.Line(
+            arcGeom,
+            new THREE.LineBasicMaterial({ color: 0x38bdf8, linewidth: 2 })
+          );
+          group.add(arcLine);
+        }
+        // Translucent dihedral wing triangles for 4 highlighted atoms (a - b - c - d)
+        if (hPts.length === 4) {
+          const wingGeom = new THREE.BufferGeometry();
+          const p0 = hPts[0].pos;
+          const p1 = hPts[1].pos;
+          const p2 = hPts[2].pos;
+          const p3 = hPts[3].pos;
+          wingGeom.setAttribute(
+            'position',
+            new THREE.Float32BufferAttribute(
+              [
+                p0.x, p0.y, p0.z, p1.x, p1.y, p1.z, p2.x, p2.y, p2.z,
+                p1.x, p1.y, p1.z, p2.x, p2.y, p2.z, p3.x, p3.y, p3.z,
+              ],
+              3
+            )
+          );
+          wingGeom.computeVertexNormals();
+          const wingMat = new THREE.MeshBasicMaterial({
+            color: 0x38bdf8,
+            transparent: true,
+            opacity: 0.24,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          });
+          group.add(new THREE.Mesh(wingGeom, wingMat));
+        }
       }
     }
 
@@ -1129,7 +1339,15 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
     showIndices,
     labelScope,
     antiClip,
+    showBondOrders,
+    highlightedAtoms,
   ]);
+
+  useEffect(() => {
+    if (sceneRef.current) {
+      sceneRef.current.background = new THREE.Color(canvasBg);
+    }
+  }, [canvasBg]);
 
   useEffect(() => {
     if (controlsRef.current) {
@@ -1396,7 +1614,7 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
         const barH = Math.round(22 * effectiveScale);
         const barY = renderH + Math.round((footerH - barH) / 2);
         const [minAu, maxAu] = isosurface?.color_range ??
-          (isosurface?.color_scale === 'bwr' ? [-0.042, 0.028] : [-0.04, 0.02]);
+          (isosurface?.color_scale === 'bwr' ? [-0.042, 0.028] : [-0.05, 0.05]);
         drawPublicationColorbar(ctx, {
           x: barX,
           y: barY,
@@ -1655,6 +1873,62 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
               </button>
             </Tooltip>
           )}
+
+          <Tooltip
+            content={
+              showBondOrders
+                ? '当前已开启自动单/双/三键与芳香键(1.5)渲染；点击切换为统一单键'
+                : '当前为统一单键模式；点击开启单/双/三键与芳香键识别渲染'
+            }
+            title="单/双/三键显示"
+          >
+            <button
+              onClick={() => setShowBondOrders((v) => !v)}
+              className={`flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium transition cursor-pointer ${
+                showBondOrders
+                  ? 'bg-sky-500/20 text-sky-200 border border-sky-400/40'
+                  : 'bg-slate-900 text-slate-400 border border-slate-800 hover:text-slate-200'
+              }`}
+            >
+              <span className="font-mono text-[10px]">≡</span>
+              <span>{showBondOrders ? '单/双/三键' : '仅单键'}</span>
+            </button>
+          </Tooltip>
+
+          {/* Always-visible 3D Canvas Background Color Selector (Presets + Professional Color Picker) */}
+          <div className="flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-lg px-1.5 py-0.5">
+            <span className="text-[10px] text-slate-400 hidden md:inline">底色:</span>
+            {(
+              [
+                ['#070b12', '深空暗底'],
+                ['#ffffff', '纯白底'],
+                ['#f1f5f9', '论文浅灰'],
+              ] as const
+            ).map(([hex, tip]) => (
+              <button
+                key={hex}
+                type="button"
+                onClick={() => updateCanvasBg(hex)}
+                title={tip}
+                className={`w-4 h-4 rounded-sm border cursor-pointer transition ${
+                  canvasBg.toLowerCase() === hex
+                    ? 'border-sky-400 ring-1 ring-sky-400 scale-110'
+                    : 'border-slate-600 hover:border-slate-400'
+                }`}
+                style={{ backgroundColor: hex }}
+              />
+            ))}
+            <Tooltip content="打开专业调色板自定义任意 3D 画布背景底色" title="自定义底色">
+              <button
+                type="button"
+                onClick={() => setBgPickerOpen(true)}
+                className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-200 cursor-pointer transition"
+              >
+                <Palette className="w-3 h-3 text-sky-400" />
+                <span className="hidden xl:inline">调色板</span>
+              </button>
+            </Tooltip>
+          </div>
 
           <Tooltip content="围绕分子质心轴平滑自动旋转" title="自动旋转">
             <button
@@ -1983,32 +2257,155 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
           </div>
         )}
 
-        {/* Floating Scientific BGR Colorbar (for mapped NCI / IGMH) */}
-        {isosurface?.color_scale === 'bgr' && (
-          <div className="absolute top-3 right-3 pointer-events-auto bg-[#0a101e]/96 border border-slate-700/85 rounded-xl p-2.5 shadow-xl flex flex-col gap-1.5 w-48">
-            <div className="flex items-center justify-between text-[11px] font-semibold text-slate-100">
-              <span>sign(λ₂)ρ 映射色阶</span>
-              <span className="font-mono text-cyan-300 text-[10px]">a.u.</span>
-            </div>
-            <div
-              className="h-3 rounded-full w-full border border-slate-700/60 shadow-inner"
-              style={{
-                background:
-                  'linear-gradient(to right, #2563eb 0%, #06b6d4 30%, #22c55e 50%, #eab308 75%, #ef4444 100%)',
-              }}
-            />
-            <div className="flex justify-between text-[10px] font-mono text-slate-300">
-              <span className="text-blue-300">&le; -0.04</span>
-              <span className="text-emerald-300">0.00</span>
-              <span className="text-rose-300">&ge; +0.02</span>
-            </div>
-            <div className="flex justify-between text-[10px] text-slate-300 leading-tight pt-0.5 border-t border-slate-800">
-              <span className="text-blue-300">强吸引</span>
-              <span className="text-emerald-300">范德华/π-π</span>
-              <span className="text-rose-300">位阻排斥</span>
-            </div>
+        {/* Synchronized Table Highlight HUD Banner */}
+        {highlightLabel && highlightedAtoms && highlightedAtoms.length >= 2 && (
+          <div className="absolute bottom-3 left-3 z-30 pointer-events-none bg-[#0a101e]/95 border border-amber-400/60 text-amber-200 px-3 py-1.5 rounded-xl shadow-xl text-xs font-mono flex items-center gap-2">
+            <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
+            <span>{highlightLabel}</span>
           </div>
         )}
+
+        {/* Floating Scientific BGR Colorbar (for mapped NCI / IGMH — defaults to VMD IGM_inter.vmd [-0.05, +0.05] BGR) */}
+        {isosurface?.color_scale === 'bgr' && !pubPanelOpen && (() => {
+          const activeMin = customColorScale?.min ?? isosurface.color_range?.[0] ?? -0.05;
+          const activeMax = customColorScale?.max ?? isosurface.color_range?.[1] ?? 0.05;
+          const activeLow = customColorScale?.low ?? '#0000ff';
+          const activeMid = customColorScale?.mid ?? '#00ff00';
+          const activeHigh = customColorScale?.high ?? '#ff0000';
+          const midVal = (activeMin + activeMax) * 0.5;
+          return (
+            <div className="absolute top-3 right-3 z-20 pointer-events-auto bg-[#0a101e]/96 border border-slate-700/85 rounded-xl p-2.5 shadow-xl flex flex-col gap-1.5 w-56">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-slate-100">
+                <span>sign(λ₂)ρ 映射色阶</span>
+                <div className="flex items-center gap-1.5">
+                  <span className="font-mono text-cyan-300 text-[10px]">a.u.</span>
+                  {onColorScaleChange && (
+                    <button
+                      type="button"
+                      onClick={() => setBgrEditOpen((v) => !v)}
+                      title="自定义色阶范围与停靠颜色 (支持专业调色板)"
+                      className={`p-0.5 rounded border text-[10px] flex items-center gap-0.5 cursor-pointer transition ${
+                        bgrEditOpen
+                          ? 'bg-sky-500/25 border-sky-400/50 text-sky-200'
+                          : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      <Palette className="w-3 h-3" />
+                      <span>调色</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div
+                className="h-3 rounded-full w-full border border-slate-700/60 shadow-inner"
+                style={{
+                  background: `linear-gradient(to right, ${activeLow} 0%, ${activeMid} 50%, ${activeHigh} 100%)`,
+                }}
+              />
+              <div className="flex justify-between text-[10px] font-mono text-slate-300">
+                <span style={{ color: activeLow === '#0000ff' ? '#60a5fa' : activeLow }}>
+                  &le; {activeMin.toFixed(2)}
+                </span>
+                <span style={{ color: activeMid === '#00ff00' ? '#4ade80' : activeMid }}>
+                  {midVal.toFixed(2)}
+                </span>
+                <span style={{ color: activeHigh === '#ff0000' ? '#f87171' : activeHigh }}>
+                  &ge; {activeMax >= 0 ? `+${activeMax.toFixed(2)}` : activeMax.toFixed(2)}
+                </span>
+              </div>
+              <div className="flex justify-between text-[10px] text-slate-300 leading-tight pt-0.5 border-t border-slate-800">
+                <span className="text-blue-300">强吸引</span>
+                <span className="text-emerald-300">范德华/π-π</span>
+                <span className="text-rose-300">位阻排斥</span>
+              </div>
+
+              {bgrEditOpen && onColorScaleChange && (
+                <div className="mt-1 pt-2 border-t border-slate-800 space-y-2 text-[10px]">
+                  <div className="flex flex-wrap gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cfg = { min: -0.05, max: 0.05, low: '#0000ff', mid: '#00ff00', high: '#ff0000' };
+                        setBgrDraft(cfg);
+                        onColorScaleChange(cfg);
+                      }}
+                      className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-400/40 text-sky-200 hover:bg-sky-500/25 cursor-pointer"
+                    >
+                      VMD默认 (-0.05~+0.05)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cfg = { min: -0.04, max: 0.02, low: '#0d40f2', mid: '#0dd926', high: '#f21f1f' };
+                        setBgrDraft(cfg);
+                        onColorScaleChange(cfg);
+                      }}
+                      className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 hover:text-white cursor-pointer"
+                    >
+                      经典 (-0.04~+0.02)
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <label className="flex flex-col gap-0.5 text-slate-400">
+                      <span>下限 (a.u.)</span>
+                      <input
+                        type="number"
+                        step="0.005"
+                        value={bgrDraft.min}
+                        onChange={(e) => setBgrDraft((d) => ({ ...d, min: Number(e.target.value) }))}
+                        className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 font-mono text-slate-100"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5 text-slate-400">
+                      <span>上限 (a.u.)</span>
+                      <input
+                        type="number"
+                        step="0.005"
+                        value={bgrDraft.max}
+                        onChange={(e) => setBgrDraft((d) => ({ ...d, max: Number(e.target.value) }))}
+                        className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 font-mono text-slate-100"
+                      />
+                    </label>
+                  </div>
+                  <div className="flex items-center justify-between gap-1">
+                    <ColorSwatchButton
+                      value={bgrDraft.low}
+                      onChange={(low) => setBgrDraft((d) => ({ ...d, low }))}
+                      title="选择色阶下限颜色 (吸引)"
+                      label="低"
+                      className="flex-1 justify-center py-0.5 px-1"
+                    />
+                    <ColorSwatchButton
+                      value={bgrDraft.mid}
+                      onChange={(mid) => setBgrDraft((d) => ({ ...d, mid }))}
+                      title="选择色阶中值颜色 (范德华)"
+                      label="中"
+                      className="flex-1 justify-center py-0.5 px-1"
+                    />
+                    <ColorSwatchButton
+                      value={bgrDraft.high}
+                      onChange={(high) => setBgrDraft((d) => ({ ...d, high }))}
+                      title="选择色阶上限颜色 (排斥)"
+                      label="高"
+                      className="flex-1 justify-center py-0.5 px-1"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (bgrDraft.max > bgrDraft.min) {
+                        onColorScaleChange(bgrDraft);
+                      }
+                    }}
+                    className="w-full py-1 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold cursor-pointer transition"
+                  >
+                    应用自定义色阶
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Publication-Grade High-DPI Export Popover */}
         {pubPanelOpen && (
@@ -2332,6 +2729,16 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
           </div>
         </div>
       )}
+      <ColorPickerDialog
+        open={bgPickerOpen}
+        value={canvasBg}
+        title="自定义 3D 画布背景底色 / Select 3D Background Color"
+        onConfirm={(hex) => {
+          updateCanvasBg(hex);
+          setBgPickerOpen(false);
+        }}
+        onCancel={() => setBgPickerOpen(false)}
+      />
     </div>
   );
 };

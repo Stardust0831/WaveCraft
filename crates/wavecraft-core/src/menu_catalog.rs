@@ -313,7 +313,7 @@ pub fn build_full_menu_catalog() -> Vec<MenuCategory> {
             description: "多中心化学键与离域成键模式识别 (需含 NBO .47/.out)".into(),
             icon: "Hexagon".into(),
             items: vec![
-                fn_item("14", "1", "启动 AdNDP 多中心键搜索", "在 NBO 基下自动搜索 1c-2e / 2c-2e / nc-2e 键", "text", vec![], vec!["14", "0", "q"]),
+                fn_item("14", "1", "启动 AdNDP 多中心键搜索", "在 NBO 基下自动搜索 1c-2e / 2c-2e / nc-2e 键", "text", vec![], vec!["14", "2", "-10", "q"]),
             ],
         },
         MenuCategory {
@@ -355,7 +355,7 @@ pub fn build_full_menu_catalog() -> Vec<MenuCategory> {
             icon: "Sparkles".into(),
             items: vec![
                 fn_item("18", "1", "空穴-电子分布与激子指标分析", "定量计算 D/S/t/HDI/EDI 等空穴-电子分布指标 (需基态波函数 + TDDFT .out/.log)", "text", vec![param_text("excitation_file", "TDDFT 输出文件", "", "对应的 Gaussian/ORCA 激发态输出文件路径 (.out/.log)"), param_text("state", "激发态编号", "1", "目标激发态序号"), param_grid()], vec!["18", "1", "{excitation_file}", "1", "{state}", "{grid}", "0", "0", "0", "0", "q"]),
-                fn_item("18", "15", "打印所有激发态主要 MO 跃迁贡献", "解析 TDDFT 激发态主要轨道跃迁成分 (需基态波函数 + TDDFT .out/.log)", "text", vec![param_text("excitation_file", "TDDFT 输出文件", "", "对应的激发态输出文件路径 (.out/.log)")], vec!["18", "15", "{excitation_file}", "0", "q"]),
+                fn_item("18", "15", "打印所有激发态主要 MO 跃迁贡献", "解析 TDDFT 输出文件 (.out/.log) 中所有激发态主要轨道跃迁成分", "text", vec![], vec!["18", "15", "", "n", "0", "q"]),
                 fn_item("18", "4", "计算 Δr 电荷转移长度指数", "区分局域激发 (LE) 与电荷转移激发 (CT)", "text", vec![param_text("excitation_file", "TDDFT 输出文件", "", "对应的激发态输出文件路径 (.out/.log)"), param_text("states", "激发态范围", "1-3", "激发态序号或范围，如 1-3")], vec!["18", "4", "{excitation_file}", "{states}", "0", "q"]),
                 fn_item("18", "14", "计算 Λ 轨道重叠指数", "定量表征激发态空穴-电子空间重叠", "text", vec![param_text("excitation_file", "TDDFT 输出文件", "", "对应的激发态输出文件路径 (.out/.log)"), param_text("state", "激发态序号", "1", "激发态序号")], vec!["18", "14", "{excitation_file}", "{state}", "n", "n", "0", "q"]),
             ],

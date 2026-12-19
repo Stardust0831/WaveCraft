@@ -16,6 +16,7 @@ import { TopBar } from './components/TopBar';
 import { Sidebar } from './components/Sidebar';
 import { Loader2, PanelLeftOpen, Square } from 'lucide-react';
 import { CommandPalette } from './components/CommandPalette';
+import { ManualDrawer } from './components/ManualDrawer';
 import { FileHubWorkspace } from './workspaces/FileHubWorkspace';
 import { StructureOrbitalWorkspace } from './workspaces/StructureOrbitalWorkspace';
 import { RealSpaceWorkspace } from './workspaces/RealSpaceWorkspace';
@@ -61,6 +62,7 @@ export function App() {
   const [loading, setLoading] = useState(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [manualOpen, setManualOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [liveTasks, setLiveTasks] = useState<ActiveTaskProgress[]>([]);
   const [selectedMenuTemplate, setSelectedMenuTemplate] =
@@ -203,6 +205,7 @@ export function App() {
         onSelectFile={loadFile}
         onUploadFile={handleUploadFile}
         onOpenPalette={() => setPaletteOpen(true)}
+        onOpenManual={() => setManualOpen(true)}
         onJumpToFileHub={() => setActiveWorkspace('file-hub')}
       />
 
@@ -229,7 +232,7 @@ export function App() {
 
         <main
           ref={mainRef}
-          className={`flex-1 min-w-0 overflow-y-auto p-5 transition-all ${sidebarCollapsed ? 'pt-14' : ''}`}
+          className={`flex-1 min-w-0 overflow-y-auto p-3 sm:p-4 lg:p-5 transition-all ${sidebarCollapsed ? 'pt-14' : ''}`}
         >
           {/* Live Multiwfn Computation Status & Progress Banner (Zero "Is It Frozen?" Anxiety!) */}
           {liveTasks.length > 0 && (
@@ -436,6 +439,7 @@ export function App() {
           setActiveWorkspace('menu-explorer');
         }}
       />
+      <ManualDrawer open={manualOpen} onClose={() => setManualOpen(false)} />
     </div>
   );
 }

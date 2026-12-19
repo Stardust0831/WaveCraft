@@ -485,7 +485,7 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
                 </div>
               </>
             ) : (
-              <div className="h-[460px] rounded-xl border border-dashed border-slate-800 flex flex-col items-center justify-center text-slate-500">
+              <div className="h-[clamp(320px,50vh,540px)] resize-y overflow-auto rounded-xl border border-dashed border-slate-800 flex flex-col items-center justify-center text-slate-500">
                 <Box className="w-8 h-8 mb-2 text-slate-600" />
                 <p className="text-xs">点击「计算 2D/3D 实空间场」生成交互式热图</p>
               </div>

@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   Atom,
+  BookOpen,
   CheckCircle2,
   Cpu,
   FileUp,
@@ -21,6 +22,7 @@ interface TopBarProps {
   onSelectFile: (path: string) => void;
   onUploadFile: (file: File) => void;
   onOpenPalette: () => void;
+  onOpenManual?: () => void;
   onJumpToFileHub: () => void;
 }
 
@@ -32,6 +34,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onSelectFile,
   onUploadFile,
   onOpenPalette,
+  onOpenManual,
   onJumpToFileHub,
 }) => {
   const fileInputRef = React.useRef<HTMLInputElement>(null);
@@ -154,6 +157,19 @@ export const TopBar: React.FC<TopBarProps> = ({
           <FolderOpen className="w-3.5 h-3.5" />
           <span>打开文件</span>
         </button>
+
+        {/* Multiwfn Official Manual & KB Drawer Trigger */}
+        {onOpenManual && (
+          <Tooltip content="查看 Multiwfn 3.8 官方在线手册、章节索引与 AI 知识库状态" title="Multiwfn 官方手册" position="bottom">
+            <button
+              onClick={onOpenManual}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs text-sky-200 bg-sky-500/10 hover:bg-sky-500/20 border border-sky-400/30 transition cursor-pointer"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-sky-400" />
+              <span className="hidden md:inline">官方手册</span>
+            </button>
+          </Tooltip>
+        )}
 
         {/* Ctrl+K Command Palette Trigger */}
         <Tooltip content="快速检索 Multiwfn 全部主菜单与子功能模块" title="全局命令调色板" shortcut="Ctrl+K" position="bottom">

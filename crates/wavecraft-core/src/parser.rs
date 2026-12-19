@@ -350,6 +350,121 @@ pub fn make_atom(index: usize, symbol_or_z: &str, x: f64, y: f64, z: f64) -> Ato
     }
 }
 
+fn is_monovalent_terminal(z: u8) -> bool {
+    matches!(z, 1 | 9 | 17 | 35 | 53) // H, F, Cl, Br, I
+}
+
+fn infer_pair_bond_order(z1: u8, z2: u8, dist: f64, sum_rcov: f64) -> f64 {
+    if is_monovalent_terminal(z1) || is_monovalent_terminal(z2) {
+        return 1.0;
+    }
+    let (lo, hi) = if z1 <= z2 { (z1, z2) } else { (z2, z1) };
+    match (lo, hi) {
+        // C-C: triple <= 1.24, double <= 1.36, aromatic/conjugated 1.36..1.43, single > 1.43
+        (6, 6) => {
+            if dist <= 1.24 {
+                3.0
+            } else if dist <= 1.36 {
+                2.0
+            } else {
+                1.0
+            }
+        }
+        // C-N: triple <= 1.19, double <= 1.32, single > 1.32
+        (6, 7) => {
+            if dist <= 1.19 {
+                3.0
+            } else if dist <= 1.32 {
+                2.0
+            } else {
+                1.0
+            }
+        }
+        // C-O: triple (CO) <= 1.16, double (C=O) <= 1.27, single > 1.27
+        (6, 8) => {
+            if dist <= 1.16 {
+                3.0
+            } else if dist <= 1.27 {
+                2.0
+            } else {
+                1.0
+            }
+        }
+        // N-N: triple <= 1.14, double <= 1.29
+        (7, 7) => {
+            if dist <= 1.14 {
+                3.0
+            } else if dist <= 1.29 {
+                2.0
+            } else {
+                1.0
+            }
+        }
+        // N-O: double <= 1.25
+        (7, 8) => {
+            if dist <= 1.25 {
+                2.0
+            } else {
+                1.0
+            }
+        }
+        // O-O: double (O2) <= 1.26
+        (8, 8) => {
+            if dist <= 1.26 {
+                2.0
+            } else {
+                1.0
+            }
+        }
+        // C-S: double (C=S) <= 1.66
+        (6, 16) => {
+            if dist <= 1.66 {
+                2.0
+            } else {
+                1.0
+            }
+        }
+        // O-S (S=O) <= 1.52, O-P (P=O) <= 1.54
+        (8, 16) => {
+            if dist <= 1.52 {
+                2.0
+            } else {
+                1.0
+            }
+        }
+        (8, 15) => {
+            if dist <= 1.54 {
+                2.0
+            } else {
+                1.0
+            }
+        }
+        // General heuristic for other p-block multiple bonds
+        _ => {
+            if dist < 0.78 * sum_rcov {
+                3.0
+            } else if dist < 0.87 * sum_rcov {
+                2.0
+            } else {
+                1.0
+            }
+        }
+    }
+}
+
+fn is_aromatic_bond_length(z1: u8, z2: u8, dist: f64) -> bool {
+    let (lo, hi) = if z1 <= z2 { (z1, z2) } else { (z2, z1) };
+    match (lo, hi) {
+        (6, 6) => (1.35..=1.445).contains(&dist),
+        (6, 7) => (1.30..=1.41).contains(&dist),
+        (7, 7) => (1.27..=1.39).contains(&dist),
+        (6, 8) => (1.31..=1.40).contains(&dist),
+        (6, 16) => (1.67..=1.77).contains(&dist),
+        (7, 8) => (1.30..=1.42).contains(&dist),
+        _ => false,
+    }
+}
+
 pub fn compute_bonds(atoms: &[Atom3D]) -> Vec<BondLink> {
     let mut bonds = Vec::new();
     let n = atoms.len();
@@ -361,13 +476,10 @@ pub fn compute_bonds(atoms: &[Atom3D]) -> Vec<BondLink> {
             let dy = a.y - b.y;
             let dz = a.z - b.z;
             let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-            let threshold = 1.25 * (a.covalent_radius + b.covalent_radius);
+            let sum_rcov = a.covalent_radius + b.covalent_radius;
+            let threshold = 1.25 * sum_rcov;
             if dist > 0.35 && dist <= threshold {
-                let order = if dist < 0.85 * (a.covalent_radius + b.covalent_radius) {
-                    2.0
-                } else {
-                    1.0
-                };
+                let order = infer_pair_bond_order(a.atomic_number, b.atomic_number, dist, sum_rcov);
                 bonds.push(BondLink {
                     atom1: a.index,
                     atom2: b.index,
@@ -379,6 +491,75 @@ pub fn compute_bonds(atoms: &[Atom3D]) -> Vec<BondLink> {
             }
         }
     }
+
+    // Detect 5- and 6-membered conjugated/aromatic rings and mark their ring bonds as order 1.5
+    if !bonds.is_empty() && n <= 2500 {
+        let mut idx_by_atom: std::collections::HashMap<usize, usize> =
+            std::collections::HashMap::with_capacity(n);
+        for (pos, a) in atoms.iter().enumerate() {
+            idx_by_atom.insert(a.index, pos);
+        }
+        let mut adj: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
+        for (bi, b) in bonds.iter().enumerate() {
+            if let (Some(&u), Some(&v)) = (idx_by_atom.get(&b.atom1), idx_by_atom.get(&b.atom2)) {
+                adj[u].push((v, bi));
+                adj[v].push((u, bi));
+            }
+        }
+        let mut aromatic_bond_flags = vec![false; bonds.len()];
+        for (bi, b) in bonds.iter().enumerate() {
+            let (Some(&u), Some(&v)) = (idx_by_atom.get(&b.atom1), idx_by_atom.get(&b.atom2)) else {
+                continue;
+            };
+            if !is_aromatic_bond_length(atoms[u].atomic_number, atoms[v].atomic_number, b.length) {
+                continue;
+            }
+            // BFS for shortest alternate path between u and v using only aromatic-eligible edges of length 4 or 5 (5- or 6-membered ring)
+            let mut visited = vec![false; n];
+            let mut queue = std::collections::VecDeque::new();
+            visited[u] = true;
+            queue.push_back((u, 0usize));
+            let mut in_arom_ring = false;
+            while let Some((cur, depth)) = queue.pop_front() {
+                if depth >= 5 {
+                    continue;
+                }
+                for &(nxt, eidx) in &adj[cur] {
+                    if eidx == bi {
+                        continue;
+                    }
+                    let eb = &bonds[eidx];
+                    if !is_aromatic_bond_length(
+                        atoms[cur].atomic_number,
+                        atoms[nxt].atomic_number,
+                        eb.length,
+                    ) {
+                        continue;
+                    }
+                    if nxt == v && (depth == 3 || depth == 4) {
+                        in_arom_ring = true;
+                        break;
+                    }
+                    if !visited[nxt] && nxt != v {
+                        visited[nxt] = true;
+                        queue.push_back((nxt, depth + 1));
+                    }
+                }
+                if in_arom_ring {
+                    break;
+                }
+            }
+            if in_arom_ring {
+                aromatic_bond_flags[bi] = true;
+            }
+        }
+        for (bi, is_arom) in aromatic_bond_flags.into_iter().enumerate() {
+            if is_arom {
+                bonds[bi].order = 1.5;
+            }
+        }
+    }
+
     bonds
 }
 
@@ -3096,5 +3277,34 @@ mod tests {
         assert_eq!(ibsi_entries.len(), 2);
         assert!((ibsi_entries[0].bond_order - 0.66878).abs() < 1e-6);
         assert!((ibsi_entries[1].bond_order - 0.31974).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_compute_bonds_single_double_triple_and_aromatic() {
+        let mk = |idx: usize, sym: &str, x: f64, y: f64, z: f64| make_atom(idx, sym, x, y, z);
+        // C-C single (1.53 A)
+        let b_single = compute_bonds(&[mk(1, "C", 0.0, 0.0, 0.0), mk(2, "C", 1.53, 0.0, 0.0)]);
+        assert_eq!(b_single.len(), 1);
+        assert!((b_single[0].order - 1.0).abs() < 1e-6);
+
+        // C=C double (1.33 A)
+        let b_double = compute_bonds(&[mk(1, "C", 0.0, 0.0, 0.0), mk(2, "C", 1.33, 0.0, 0.0)]);
+        assert_eq!(b_double.len(), 1);
+        assert!((b_double[0].order - 2.0).abs() < 1e-6);
+
+        // C#C triple (1.20 A)
+        let b_triple = compute_bonds(&[mk(1, "C", 0.0, 0.0, 0.0), mk(2, "C", 1.20, 0.0, 0.0)]);
+        assert_eq!(b_triple.len(), 1);
+        assert!((b_triple[0].order - 3.0).abs() < 1e-6);
+
+        // Benzene 6-membered aromatic ring (R = 1.395 A => C-C = 1.395 A => order 1.5)
+        let mut ring = Vec::new();
+        for k in 0..6 {
+            let ang = (k as f64) * std::f64::consts::PI / 3.0;
+            ring.push(mk(k + 1, "C", 1.395 * ang.cos(), 1.395 * ang.sin(), 0.0));
+        }
+        let b_arom = compute_bonds(&ring);
+        assert_eq!(b_arom.len(), 6);
+        assert!(b_arom.iter().all(|b| (b.order - 1.5).abs() < 1e-6));
     }
 }
