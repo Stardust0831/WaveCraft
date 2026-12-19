@@ -168,7 +168,7 @@ export const ResizableSplitPane: React.FC<ResizableSplitPaneProps> = ({
       {/* Main Split Container */}
       <div
         ref={containerRef}
-        className={`relative w-full min-w-0 flex flex-col lg:flex-row gap-4 lg:gap-0 items-stretch select-none ${
+        className={`relative w-full min-w-0 flex flex-col lg:flex-row gap-4 lg:gap-0 items-start select-none ${
           isDragging ? 'select-none pointer-events-none' : ''
         }`}
       >

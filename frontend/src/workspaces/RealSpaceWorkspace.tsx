@@ -146,8 +146,9 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
     if (!cubeId || !colorCubeId || !Number.isFinite(newMinAu) || !Number.isFinite(newMaxAu) || newMaxAu <= newMinAu) {
       return;
     }
+    const activeIso = espShellOptimized ? 0.001 : isovalue;
     try {
-      const iso = await api.getCubeIsosurface(cubeId, isovalue, {
+      const iso = await api.getCubeIsosurface(cubeId, activeIso, {
         color_cube_id: colorCubeId,
         color_mode: 'bwr',
         color_min: newMinAu,
@@ -168,8 +169,9 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
       await handleEspRangeUpdate(espSurfaceRangeAu[0], espSurfaceRangeAu[1]);
       return;
     }
+    const activeIso = espShellOptimized ? 0.001 : isovalue;
     try {
-      const iso = await api.getCubeIsosurface(cubeId, isovalue, {
+      const iso = await api.getCubeIsosurface(cubeId, activeIso, {
         color_cube_id: colorCubeId,
         color_mode: 'bwr',
       });
@@ -204,9 +206,10 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
     const nextMax = which === 'max' ? valAu : espMaxAu;
     setEspMinAu(nextMin);
     setEspMaxAu(nextMax);
+    const activeIso = espShellOptimized ? 0.001 : isovalue;
     if (cubeId && colorCubeId && nextMax > nextMin) {
       api
-        .getCubeIsosurface(cubeId, isovalue, {
+        .getCubeIsosurface(cubeId, activeIso, {
           color_cube_id: colorCubeId,
           color_mode: 'bwr',
           color_min: nextMin,
@@ -232,51 +235,66 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
     }
   };
 
-  const handleIsoSlider = async (val: number) => {
+  const isoTimerRef = React.useRef<number | null>(null);
+
+  const handleRecomputeFullEsp = async (targetIso: number) => {
+    if (!inspection || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.computeEspMappedSurface({
+        file_path: inspection.file_path,
+        grid_quality: gridQuality,
+        isovalue: targetIso,
+        auto_range: true,
+      });
+      setCubeId(res.cube_id);
+      setColorCubeId(res.color_cube_id);
+      setSlice(res.slice_2d);
+      setIsosurface(res.isosurface);
+      setIsovalue(targetIso);
+      setEspShellOptimized(res.shell_optimized === true);
+      setDurationMs(res.duration_ms);
+      setEspSurfaceRangeAu(res.surface_range_au ?? res.isosurface?.surface_value_range ?? null);
+      const applied = res.color_range_au ?? res.isosurface?.color_range ?? [-0.042, 0.028];
+      syncEspInputs(applied[0], applied[1], espUnit);
+    } catch (e: any) {
+      setError(e?.message || '全网格 ESP 重算失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleIsoSlider = (val: number) => {
     setIsovalue(val);
     if (!cubeId) return;
-    // The shell-optimized ESP cube is only valid for the isovalue it was computed with
-    // (default ρ=0.001). For any other isovalue, recompute the full-grid ESP mapped surface.
-    if (colorCubeId && Math.abs(val - 0.001) > 1e-9) {
-      if (!inspection) return;
+    // Never auto-spawn Multiwfn on slider drag when the current ESP cube is shell-optimized for rho=0.001!
+    // User can explicitly click the "重算全网格 ESP" button below if they want a different isovalue.
+    if (colorCubeId && espShellOptimized && Math.abs(val - 0.001) > 1e-9) {
+      return;
+    }
+    if (isoTimerRef.current !== null) {
+      window.clearTimeout(isoTimerRef.current);
+    }
+    isoTimerRef.current = window.setTimeout(async () => {
       try {
-        const res = await api.computeEspMappedSurface({
-          file_path: inspection.file_path,
-          grid_quality: gridQuality,
-          isovalue: val,
-          auto_range: true,
-        });
-        setCubeId(res.cube_id);
-        setColorCubeId(res.color_cube_id);
-        setSlice(res.slice_2d);
-        setIsosurface(res.isosurface);
-        setIsovalue(val);
-        setEspShellOptimized(res.shell_optimized === true);
-        setEspSurfaceRangeAu(res.surface_range_au ?? res.isosurface?.surface_value_range ?? null);
-        const applied = res.color_range_au ?? res.isosurface?.color_range ?? [-0.042, 0.028];
-        syncEspInputs(applied[0], applied[1], espUnit);
+        const iso = await api.getCubeIsosurface(
+          cubeId,
+          val,
+          colorCubeId
+            ? {
+                color_cube_id: colorCubeId,
+                color_mode: 'bwr',
+                color_min: espMinAu,
+                color_max: espMaxAu,
+              }
+            : undefined
+        );
+        setIsosurface(iso);
       } catch {
         // ignore
       }
-      return;
-    }
-    try {
-      const iso = await api.getCubeIsosurface(
-        cubeId,
-        val,
-        colorCubeId
-          ? {
-              color_cube_id: colorCubeId,
-              color_mode: 'bwr',
-              color_min: espMinAu,
-              color_max: espMaxAu,
-            }
-          : undefined
-      );
-      setIsosurface(iso);
-    } catch {
-      // ignore
-    }
+    }, 80);
   };
 
   return (
@@ -533,6 +551,16 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
                 />
                 <span className="font-mono text-slate-400">a.u.</span>
               </div>
+              {colorCubeId && espShellOptimized && Math.abs(isovalue - 0.001) > 1e-9 && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => handleRecomputeFullEsp(isovalue)}
+                  className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 font-semibold text-[11px] cursor-pointer disabled:opacity-50 transition"
+                >
+                  {busy ? '正在重算全网格 ESP...' : `重算全网格 ESP (ρ=${isovalue.toFixed(4)})`}
+                </button>
+              )}
             </div>
 
             {colorCubeId && (

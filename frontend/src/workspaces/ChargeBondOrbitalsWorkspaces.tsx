@@ -15,6 +15,7 @@ import {
 } from '../components/ScientificChart';
 import { ExportToolbar } from '../components/ExportToolbar';
 import { ResizableSplitPane } from '../components/ResizableSplitPane';
+import { ResizablePanel } from '../components/ResizablePanel';
 
 const CHARGE_METHODS: { id: string; desc: string }[] = [
   { id: 'ADCH', desc: '原子偶极矩校正 Hirshfeld（物理意义与 ESP 重现极佳，综合推荐）' },
@@ -47,6 +48,8 @@ export const ChargeAnalysisWorkspace: React.FC<{
   const [stdout, setStdout] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [durationMs, setDurationMs] = useState<number | null>(null);
+  const [highlightedChargeAtom, setHighlightedChargeAtom] = useState<number[]>([]);
+  const [highlightedChargeLabel, setHighlightedChargeLabel] = useState<string>('');
 
   const methodMeta = CHARGE_METHODS.find((m) => m.id === method);
 
@@ -163,6 +166,8 @@ export const ChargeAnalysisWorkspace: React.FC<{
               atoms={inspection?.atoms || []}
               bonds={inspection?.bonds || []}
               charges={charges}
+              highlightedAtoms={highlightedChargeAtom}
+              highlightLabel={highlightedChargeLabel}
               title={`3D 静电电荷着色模型 (${method})`}
               heightClass="h-[460px]"
             />
@@ -180,70 +185,102 @@ export const ChargeAnalysisWorkspace: React.FC<{
               )}
             </div>
 
-            {/* Data Table */}
-            <div className="glass-panel rounded-2xl p-4 space-y-2.5">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <h3 className="text-xs font-bold text-slate-200 uppercase tracking-wider">
-                  原子净电荷数据表 ({charges.length})
-                </h3>
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  {charges.length > 0 && inspection && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const lines = charges.map((c) => {
-                          const a = inspection.atoms.find((x) => x.index === c.index);
-                          return `${c.element.padEnd(4, ' ')} ${(a?.x ?? 0).toFixed(6).padStart(12, ' ')} ${(a?.y ?? 0).toFixed(6).padStart(12, ' ')} ${(a?.z ?? 0).toFixed(6).padStart(12, ' ')} ${c.charge.toFixed(6).padStart(12, ' ')}`;
-                        });
-                        const blob = new Blob([lines.join('\n') + '\n'], { type: 'text/plain;charset=utf-8' });
-                        const url = URL.createObjectURL(blob);
-                        const link = document.createElement('a');
-                        link.href = url;
-                        link.download = `${(inspection.file_name || 'mol').replace(/\.[^.]+$/, '')}_${method}.chg`;
-                        link.click();
-                        URL.revokeObjectURL(url);
-                      }}
-                      title="导出标准 Multiwfn / Sobtop / GROMACS .chg 电荷坐标文件"
-                      className="px-2 py-1 rounded-lg text-[11px] bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 border border-sky-400/40 font-semibold transition cursor-pointer"
-                    >
-                      .chg
-                    </button>
-                  )}
-                  <ExportToolbar
-                    title={`${inspection?.file_name || 'mol'}_${method}_charge_table`}
-                    rows={charges.map((c) => {
-                      const row: Record<string, any> = {
-                        序号: c.index,
-                        元素: c.element,
-                        [`${method}_e`]: Number(c.charge.toFixed(5)),
-                      };
-                      for (const s of compareSeries.filter((x) => x.method !== method)) {
-                        const m = s.charges.find((x) => x.index === c.index);
-                        row[`${s.method}_e`] = m ? Number(m.charge.toFixed(5)) : '';
-                      }
-                      return row;
-                    })}
-                  />
+            {/* Data Table (Freely Resizable Vertically + Click Row to Highlight Atom in 3D) */}
+            <ResizablePanel
+              storageKey="charge_data_table"
+              defaultHeight={320}
+              minHeight={180}
+              header={
+                <div className="flex items-center justify-between gap-2 w-full flex-wrap">
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-xs font-bold text-slate-200 uppercase tracking-wider">
+                      原子净电荷数据表 ({charges.length})
+                    </h3>
+                    {highlightedChargeAtom.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHighlightedChargeAtom([]);
+                          setHighlightedChargeLabel('');
+                        }}
+                        className="px-2 py-0.5 rounded-lg text-[10px] bg-amber-500/15 border border-amber-400/40 text-amber-200 cursor-pointer"
+                      >
+                        清除高亮
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {charges.length > 0 && inspection && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const lines = charges.map((c) => {
+                            const a = inspection.atoms.find((x) => x.index === c.index);
+                            return `${c.element.padEnd(4, ' ')} ${(a?.x ?? 0).toFixed(6).padStart(12, ' ')} ${(a?.y ?? 0).toFixed(6).padStart(12, ' ')} ${(a?.z ?? 0).toFixed(6).padStart(12, ' ')} ${c.charge.toFixed(6).padStart(12, ' ')}`;
+                          });
+                          const blob = new Blob([lines.join('\n') + '\n'], { type: 'text/plain;charset=utf-8' });
+                          const url = URL.createObjectURL(blob);
+                          const link = document.createElement('a');
+                          link.href = url;
+                          link.download = `${(inspection.file_name || 'mol').replace(/\.[^.]+$/, '')}_${method}.chg`;
+                          link.click();
+                          URL.revokeObjectURL(url);
+                        }}
+                        title="导出标准 Multiwfn / Sobtop / GROMACS .chg 电荷坐标文件"
+                        className="px-2 py-1 rounded-lg text-[11px] bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 border border-sky-400/40 font-semibold transition cursor-pointer"
+                      >
+                        .chg
+                      </button>
+                    )}
+                    <ExportToolbar
+                      title={`${inspection?.file_name || 'mol'}_${method}_charge_table`}
+                      rows={charges.map((c) => {
+                        const row: Record<string, any> = {
+                          序号: c.index,
+                          元素: c.element,
+                          [`${method}_e`]: Number(c.charge.toFixed(5)),
+                        };
+                        for (const s of compareSeries.filter((x) => x.method !== method)) {
+                          const m = s.charges.find((x) => x.index === c.index);
+                          row[`${s.method}_e`] = m ? Number(m.charge.toFixed(5)) : '';
+                        }
+                        return row;
+                      })}
+                    />
+                  </div>
                 </div>
-              </div>
-              <div className="min-h-[140px] max-h-[70vh] resize-y overflow-y-auto rounded-xl border border-slate-800">
-                <table className="w-full text-xs font-mono">
-                  <thead className="bg-slate-900 text-slate-400 sticky top-0">
-                    <tr>
-                      <th className="py-2 px-3 text-left">原子</th>
-                      <th className="py-2 px-3 text-right">{method} 电荷 (e)</th>
-                      {compareSeries
-                        .filter((s) => s.method !== method)
-                        .map((s) => (
-                          <th key={s.method} className="py-2 px-3 text-right">
-                            {s.method}
-                          </th>
-                        ))}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/60">
-                    {charges.map((c) => (
-                      <tr key={c.index} className="hover:bg-slate-800/40">
+              }
+            >
+              <table className="w-full text-xs font-mono">
+                <thead className="bg-slate-900 text-slate-400 sticky top-0 z-10">
+                  <tr>
+                    <th className="py-2 px-3 text-left">原子</th>
+                    <th className="py-2 px-3 text-right">{method} 电荷 (e)</th>
+                    {compareSeries
+                      .filter((s) => s.method !== method)
+                      .map((s) => (
+                        <th key={s.method} className="py-2 px-3 text-right">
+                          {s.method}
+                        </th>
+                      ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60">
+                  {charges.map((c) => {
+                    const isSel = highlightedChargeAtom.length === 1 && highlightedChargeAtom[0] === c.index;
+                    return (
+                      <tr
+                        key={c.index}
+                        onClick={() => {
+                          setHighlightedChargeAtom([c.index]);
+                          setHighlightedChargeLabel(
+                            `原子 #${c.index} (${c.element}) ${method} 电荷 = ${c.charge >= 0 ? '+' : ''}${c.charge.toFixed(5)} e`
+                          );
+                        }}
+                        className={`cursor-pointer transition ${
+                          isSel ? 'bg-amber-500/20 text-amber-100' : 'hover:bg-slate-800/50'
+                        }`}
+                      >
                         <td className="py-1.5 px-3 text-slate-200">
                           {c.index} ({c.element})
                         </td>
@@ -266,11 +303,11 @@ export const ChargeAnalysisWorkspace: React.FC<{
                             );
                           })}
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </ResizablePanel>
           </div>
         }
       />

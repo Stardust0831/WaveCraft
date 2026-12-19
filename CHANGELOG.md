@@ -2,6 +2,19 @@
 
 All notable changes to **WaveCraft** are documented in this file.
 
+## [v4.0.25] - 2026-12-18
+
+- **Critical Fix: Prevent ESP Isovalue Slider from Spawning Concurrent `Multiwfn.exe` Processes (`RealSpaceWorkspace.tsx`)**:
+  - Removed automatic `computeEspMappedSurface` calls on every slider `onChange` tick when a shell-optimized ESP cube (`ρ=0.001`) is active; dragging the slider now shows an explicit single-flight **「重算全网格 ESP」** button, while regular cubes debounce `/api/cube/{id}/isosurface` cleanly.
+  - Fixed ESP colorbar preset buttons (`自动识别表面极值`, `常用有机`, `对称`) and min/max inputs so they always recolor the active cached ESP surface instantaneously.
+- **Universal Vertically & Horizontally Resizable Panels (`ResizablePanel.tsx`, `ResizableSplitPane.tsx`, `FileHubWorkspace.tsx`, `StructureOrbitalWorkspace.tsx`, `ChargeBondOrbitalsWorkspaces.tsx`)**:
+  - Added `ResizablePanel` (matching the 3D molecule viewport UX: bottom drag-height handle with persistence, full-screen maximize/restore, and `flex-1 min-h-0` dynamic inner content filling with zero dead whitespace).
+  - Fixed `ResizableSplitPane` from `items-stretch` to `items-start` so shorter panels never stretch into awkward blank gaps.
+  - Converted FileHub (entry panel, built-in example library, recent files), Structure & Orbital (geometry table, Cartesian coordinates table), and Charge data tables to freely resizable panels.
+- **Uniform Single-Bond Color & Full Table-to-3D Atom/Bond/Angle/Dihedral Sync (`Molecule3DCanvas.tsx`, `StructureOrbitalWorkspace.tsx`, `ChargeBondOrbitalsWorkspaces.tsx`)**:
+  - Fixed bond colors in **仅单键** mode (and default geometry view) to be uniform neutral slate (`#64748b`) instead of tinting aromatic/double bonds cyan unless explicit quantum bond-order results are loaded.
+  - Added click-to-highlight synchronization in **3D 结构与轨道** (Bond Length / Bond Angle / Dihedral tabs + Cartesian Atom Coordinates table) and **原子电荷** table, supporting 1-atom, 2-atom (bond), 3-atom (angle + arc), and 4-atom (dihedral + planes) 3D highlights with live HUD measurement banners.
+
 ## [v4.0.24] - 2026-12-18
 
 - **Unlimited Multiwfn Timeout by Default + Per-Request Overrides (`config.rs`, `engine.rs`, `main.rs`, frontend, `scripts/linux_bridge.py`)**:

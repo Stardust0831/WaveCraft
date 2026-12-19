@@ -986,8 +986,9 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
               ? 0.16
               : 0.092;
 
+        const hasExplicitOrder = bondOrderMap.has(key);
         const mat = new THREE.MeshStandardMaterial({
-          color: realOrder >= 1.4 ? 0x38bdf8 : 0x64748b,
+          color: hasExplicitOrder && realOrder >= 1.4 ? 0x38bdf8 : 0x64748b,
           roughness: 0.35,
           metalness: 0.2,
         });
@@ -1026,20 +1027,22 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
             addCyl(perp.clone().multiplyScalar(-sep), r * 0.78, dashLen, dashCenter);
           }
         } else {
-          // Single bond
+          // Single bond (uniform radius unless explicit quantum bondOrders overlay is active)
           const bondRadius =
             style === 'wireframe'
               ? 0.045
               : style === 'licorice'
                 ? 0.16
-                : Math.min(0.16, 0.075 + Math.max(0, realOrder - 0.5) * 0.035);
+                : hasExplicitOrder
+                  ? Math.min(0.16, 0.075 + Math.max(0, realOrder - 0.5) * 0.035)
+                  : 0.092;
           addCyl(new THREE.Vector3(0, 0, 0), bondRadius, len);
         }
       }
     }
 
-    // Synchronized Table -> 3D Geometry Highlight (Bond = 2 atoms, Angle = 3 atoms, Dihedral = 4 atoms)
-    if (highlightedAtoms && highlightedAtoms.length >= 2) {
+    // Synchronized Table -> 3D Geometry Highlight (1=atom, 2=bond, 3=angle, 4=dihedral)
+    if (highlightedAtoms && highlightedAtoms.length >= 1) {
       const hAtomMap = new Map<number, Atom3D>();
       for (const a of atoms) hAtomMap.set(a.index, a);
       const hUp = new THREE.Vector3(0, 1, 0);
@@ -1054,7 +1057,7 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
           });
         }
       }
-      if (hPts.length >= 2) {
+      if (hPts.length >= 1) {
         const haloMat = new THREE.MeshBasicMaterial({
           color: 0xf59e0b,
           transparent: true,
@@ -2258,8 +2261,8 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
         )}
 
         {/* Synchronized Table Highlight HUD Banner */}
-        {highlightLabel && highlightedAtoms && highlightedAtoms.length >= 2 && (
-          <div className="absolute bottom-3 left-3 z-30 pointer-events-none bg-[#0a101e]/95 border border-amber-400/60 text-amber-200 px-3 py-1.5 rounded-xl shadow-xl text-xs font-mono flex items-center gap-2">
+        {highlightLabel && highlightedAtoms && highlightedAtoms.length >= 1 && (
+          <div className="absolute bottom-12 left-3 z-30 pointer-events-none bg-[#0a101e]/95 border border-amber-400/60 text-amber-200 px-3 py-1.5 rounded-xl shadow-xl text-xs font-mono flex items-center gap-2">
             <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
             <span>{highlightLabel}</span>
           </div>
