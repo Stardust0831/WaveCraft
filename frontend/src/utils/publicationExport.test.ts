@@ -2,11 +2,22 @@ import { describe, expect, it } from 'vitest';
 import {
   auToEv,
   auToKcal,
+  buildBgrColorbarTicks,
   buildDualUnitTicks,
   formatSigned,
   HARTREE_TO_EV,
   HARTREE_TO_KCAL,
 } from './publicationExport';
+
+describe('BGR colorbar ticks', () => {
+  it.each([
+    [-0.05, 0.05, ['-0.05', '0.00', '+0.05']],
+    [-0.04, 0.02, ['-0.04', '-0.01', '+0.02']],
+    [-0.05, -0.01, ['-0.05', '-0.03', '-0.01']],
+  ] as const)('labels the range %f to %f', (min, max, labels) => {
+    expect(buildBgrColorbarTicks(min, max).map(tick => tick.label)).toEqual(labels);
+  });
+});
 
 describe('publicationExport dual-unit BWR colorbar math', () => {
   it('converts Hartree (a.u.) to kcal/mol and eV accurately per CODATA', () => {
@@ -19,6 +30,7 @@ describe('publicationExport dual-unit BWR colorbar math', () => {
 
   it('formats signed numbers cleanly without -0.0 artifacts', () => {
     expect(formatSigned(-0.00001, 2)).toBe('0.00');
+    expect(formatSigned(-0.004, 2)).toBe('0.00');
     expect(formatSigned(0, 3)).toBe('0.000');
     expect(formatSigned(17.57, 1)).toBe('+17.6');
     expect(formatSigned(-26.355, 1)).toBe('-26.4');

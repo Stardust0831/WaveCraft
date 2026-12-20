@@ -301,7 +301,7 @@ interface Molecule3DCanvasProps {
   resizable?: boolean;
 }
 
-function deviationToBwrHex(ds: number, limit: number, overflowBlack = false): number {
+export function deviationToBwrHex(ds: number, limit: number, overflowBlack = false): number {
   const safeLim = Math.max(0.05, limit);
   if (overflowBlack && Math.abs(ds) > safeLim) {
     return 0x111827;
@@ -310,10 +310,10 @@ function deviationToBwrHex(ds: number, limit: number, overflowBlack = false): nu
   const c = new THREE.Color();
   if (norm < 0) {
     const t = -norm;
-    c.setRGB(1.0 - 0.88 * t, 1.0 - 0.88 * t, 1.0);
+    c.setRGB(1.0 - 0.88 * t, 1.0 - 0.88 * t, 1.0, THREE.SRGBColorSpace);
   } else {
     const t = norm;
-    c.setRGB(1.0, 1.0 - 0.88 * t, 1.0 - 0.88 * t);
+    c.setRGB(1.0, 1.0 - 0.88 * t, 1.0 - 0.88 * t, THREE.SRGBColorSpace);
   }
   return c.getHex();
 }
@@ -349,16 +349,16 @@ function makeTextBadgeSprite(text: string, bgHex: string, fgHex = '#ffffff'): TH
 
 type RenderStyle = 'ball-stick' | 'spacefill' | 'wireframe' | 'licorice';
 
-function chargeToHexColor(q: number): number {
+export function chargeToHexColor(q: number): number {
   // Negative -> warm red/amber, Neutral -> slate-white, Positive -> sky/indigo blue
   const clamped = Math.max(-1.0, Math.min(1.0, q));
   const c = new THREE.Color();
   if (clamped < 0) {
     const t = Math.abs(clamped);
-    c.setRGB(0.92, 0.92 - 0.62 * t, 0.94 - 0.68 * t);
+    c.setRGB(0.92, 0.92 - 0.62 * t, 0.94 - 0.68 * t, THREE.SRGBColorSpace);
   } else {
     const t = clamped;
-    c.setRGB(0.92 - 0.68 * t, 0.92 - 0.36 * t, 0.95);
+    c.setRGB(0.92 - 0.68 * t, 0.92 - 0.36 * t, 0.95, THREE.SRGBColorSpace);
   }
   return c.getHex();
 }

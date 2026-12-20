@@ -33,9 +33,17 @@ export function auToEv(valAu: number): number {
 }
 
 export function formatSigned(val: number, decimals: number): string {
-  const rounded = Math.abs(val) < Math.pow(10, -decimals - 1) ? 0 : val;
-  const prefix = rounded > 0 ? '+' : '';
-  return `${prefix}${rounded.toFixed(decimals)}`;
+  const label = val.toFixed(decimals);
+  if (Number(label) === 0) return (0).toFixed(decimals);
+  return val > 0 ? `+${label}` : label;
+}
+
+export function buildBgrColorbarTicks(minAu: number, maxAu: number) {
+  return [
+    { frac: 0, label: formatSigned(minAu, 2) },
+    { frac: 0.5, label: formatSigned((minAu + maxAu) / 2, 2) },
+    { frac: 1, label: formatSigned(maxAu, 2) },
+  ];
 }
 
 /**
@@ -170,11 +178,7 @@ export function drawPublicationColorbar(
     }
   } else {
     // BGR colorbar for NCI / IGMH
-    const bgrTicks = [
-      { frac: 0.0, label: opts.minAu.toFixed(2) },
-      { frac: 0.5, label: '0.00' },
-      { frac: 1.0, label: `+${opts.maxAu.toFixed(2)}` },
-    ];
+    const bgrTicks = buildBgrColorbarTicks(opts.minAu, opts.maxAu);
     ctx.font = `700 ${titleFontSize}px "Segoe UI", Arial, sans-serif`;
     ctx.fillStyle = textColor;
     ctx.textBaseline = 'bottom';
