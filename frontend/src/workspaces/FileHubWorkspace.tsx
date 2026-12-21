@@ -115,6 +115,17 @@ export const FileHubWorkspace: React.FC<FileHubWorkspaceProps> = ({
     if (f) onUploadFile(f);
   };
 
+  const handleBrowseMultiwfn = async () => {
+    try {
+      const res = await api.openNativeFileDialog();
+      if (!res.cancelled && res.file_path) {
+        setMwfnPathInput(res.file_path);
+      }
+    } catch (e: any) {
+      setAutoDetectError(e?.message || '打开系统文件选择框失败，请手动输入 Multiwfn 路径');
+    }
+  };
+
   const handleSaveSettings = async () => {
     if (!config) return;
     await onSaveConfig({
@@ -484,6 +495,15 @@ export const FileHubWorkspace: React.FC<FileHubWorkspaceProps> = ({
                     placeholder="Multiwfn.exe 完整路径"
                     className="flex-1 min-w-[160px] bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-200 focus:outline-none focus:border-sky-500"
                   />
+                  <button
+                    type="button"
+                    onClick={handleBrowseMultiwfn}
+                    title="打开系统窗口直接选择 Multiwfn.exe / Multiwfn_noGUI 可执行文件（支持任意嵌套目录）"
+                    className="shrink-0 whitespace-nowrap px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 text-xs font-medium flex items-center gap-1 cursor-pointer"
+                  >
+                    <FileCode2 className="w-3.5 h-3.5 text-sky-400" />
+                    <span>浏览</span>
+                  </button>
                   <div className="flex items-center gap-1 shrink-0" title="并发线程数">
                     <span className="text-[10px] text-slate-500">线程</span>
                     <input

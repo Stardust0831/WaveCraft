@@ -29,6 +29,7 @@ const DEFAULT_FRAG_COLORS = [
   '#e879f9',
 ];
 import { ExportToolbar } from '../components/ExportToolbar';
+import { MultiMolSpectrumCompare } from '../components/MultiMolSpectrumCompare';
 import { Tooltip } from '../components/Tooltip';
 import { ResizableSplitPane } from '../components/ResizableSplitPane';
 import { ExpandableConsole } from '../components/ExpandableConsole';
@@ -207,6 +208,7 @@ export const SpectrumWorkspace: React.FC<{
   examples: ExampleFileInfo[];
   onSelectFile: (path: string) => void;
 }> = ({ inspection, examples, onSelectFile }) => {
+  const [specTab, setSpecTab] = useState<'single' | 'compare'>('single');
   const [specType, setSpecType] = useState(() => inferSpecTypeFromName(inspection?.file_name));
   const [broadening, setBroadening] = useState<'Gaussian' | 'Lorentzian'>('Gaussian');
   const [fwhm, setFwhm] = useState(20);
@@ -337,6 +339,40 @@ export const SpectrumWorkspace: React.FC<{
 
   return (
     <div className="space-y-4">
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setSpecTab('single')}
+          className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer ${
+            specTab === 'single'
+              ? 'bg-violet-500/20 border-violet-400/50 text-violet-200'
+              : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          单分子光谱与 3D 振动联动
+        </button>
+        <button
+          type="button"
+          onClick={() => setSpecTab('compare')}
+          className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer ${
+            specTab === 'compare'
+              ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+              : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          多分子光谱叠加对比（UV-Vis / IR / Raman）
+        </button>
+      </div>
+
+      {specTab === 'compare' ? (
+        <MultiMolSpectrumCompare
+          currentInspection={inspection}
+          defaultSpecType={specType}
+          defaultBroadening={broadening}
+          defaultFwhm={fwhm}
+        />
+      ) : (
+      <>
       <CapabilityNotice
         inspection={inspection}
         needs={spectrumNeeds}
@@ -707,6 +743,8 @@ export const SpectrumWorkspace: React.FC<{
           </div>
         }
       />
+      </>
+      )}
     </div>
   );
 };

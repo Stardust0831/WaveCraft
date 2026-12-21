@@ -45,8 +45,6 @@ def main() -> int:
         return 0
 
     binary = _find_binary()
-    pkg_dir = Path(__file__).resolve().parent
-    assets_dir = pkg_dir / "assets"
 
     if binary is None:
         if shutil.which("cargo") and (Path.cwd() / "Cargo.toml").exists():

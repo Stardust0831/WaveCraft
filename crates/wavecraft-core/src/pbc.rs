@@ -687,4 +687,63 @@ mod tests {
         assert!((cpdos.energies_rel_ev[0] - (-0.1 * HA_TO_EV)).abs() < 1e-4);
         assert!((cpdos.dos_up[0] - 1.0).abs() < 1e-6);
     }
+
+    #[test]
+    fn test_pbc_doscar_spin_polarized_and_errors() {
+        let spin_dos = "\
+  2  2  1  0
+ 0.100E+01 0.500E-09 0.500E-09 0.500E-09 0.500E-15
+ 1.000E+01
+ CAR
+ Fe spin test
+   10.000  -10.000    3    1.500    1.000
+   -1.500   0.200   0.150   0.200   0.350
+    1.500   0.800   0.400   1.000   0.750
+    3.500   0.300   0.250   1.300   1.000
+";
+        let dos = parse_vasp_doscar(spin_dos).expect("spin DOSCAR must parse");
+        assert!(dos.spin_polarized);
+        assert_eq!(dos.energies_rel_ev.len(), 3);
+        assert!((dos.dos_up[1] - 0.8).abs() < 1e-6);
+        assert!((dos.dos_down[1] - 0.4).abs() < 1e-6);
+
+        // Truncated/invalid DOSCAR must fail closed
+        assert!(parse_vasp_doscar("not a doscar").is_err());
+        assert!(parse_vasp_eigenval("not an eigenval", None).is_err());
+        assert!(parse_cp2k_pdos("# empty header only\n").is_err());
+    }
+
+    #[test]
+    fn test_pbc_singular_cell_and_bad_symop() {
+        let flat = UnitCell {
+            a: 4.0,
+            b: 4.0,
+            c: 4.0,
+            alpha: 90.0,
+            beta: 90.0,
+            gamma: 90.0,
+            vectors: [[4.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 0.0, 4.0]],
+            space_group: None,
+            source: "test".into(),
+        };
+        let atom = Atom3D {
+            index: 1,
+            symbol: "Si".into(),
+            atomic_number: 14,
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            color: "#94a3b8".into(),
+            covalent_radius: 1.11,
+            vdw_radius: 2.1,
+            charge: None,
+        };
+        assert!(build_supercell(std::slice::from_ref(&atom), &flat, 1, 1, 1).is_err());
+        let valid_cell = UnitCell {
+            vectors: [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+            ..flat
+        };
+        assert!(build_supercell(&[atom], &valid_cell, 0, 1, 1).is_err());
+        assert!(parse_cif_symop("x, y").is_err());
+    }
 }

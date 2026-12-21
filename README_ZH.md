@@ -95,7 +95,7 @@ cargo run --release --bin wavecraft-app -- --port 18420
 
 - **Multiwfn 菜单版本契约**：自动化指令流已基于 **Multiwfn `2026.12.11`**（并兼容 `3.8 / 2026-Jan-7`）实测校准；若使用旧版 3.7 且子菜单编号不同，可通过「全功能菜单 / 自定义指令」工作台直接运行。
 - **超大网格降采样**：当网格任一维超过 160（如超精细 `200³`）时，WebGL 实时等值面会按步长 2 抽稀以保证交互帧率；定量分子表面描述符请始终以 Multiwfn Menu 12 输出为准。
-- **周期性体系**：暂不覆盖固体周期性边界条件（PBC）波函数与倒空间能带结构。
+- **周期性体系（实验性）**：仓库内 `crates/wavecraft-core/src/pbc.rs` 已提供 `.cif`、VASP `POSCAR`/`DOSCAR`/`EIGENVAL`、CP2K `.pdos` 解析及超胞扩展（含 `|det| > 1e-8` 奇异晶胞防护），但目前仅属 **Experimental / 尚未纳入外部基准验证矩阵**；周期性波函数分析仍不在当前核心范围内。
 - **外部引擎依赖**：WaveCraft 不内置分发 Multiwfn 本体，请从 [Multiwfn 官网](http://sobereva.com/multiwfn/) 下载后配置 `PATH` 或 `Multiwfnpath`。
 
 ## 发布地址

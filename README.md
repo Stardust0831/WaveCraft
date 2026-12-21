@@ -105,7 +105,7 @@ Within this computational chemistry suite, each repository has a clear single re
 
 - **Multiwfn Menu Contract**: Automated command scripts are calibrated against **Multiwfn `2026.12.11`** (and backward-compatible with `3.8 / 2026-Jan-7`); older 3.7 builds with different submenu indices should use the *Function Menu / Raw Command* runner.
 - **Large Grid Striding**: Volumetric cubes with `max(nx, ny, nz) > 160` stride by 2 during real-time WebGL Marching Cubes rendering; use Multiwfn Menu 12 outputs for exact quantitative surface descriptors.
-- **Periodic Systems**: Solid-state PBC wavefunctions and reciprocal-space band structures are outside the current scope.
+- **Periodic Systems (`Experimental`)**: `crates/wavecraft-core/src/pbc.rs` provides experimental parsing for `.cif`, VASP `POSCAR`/`DOSCAR`/`EIGENVAL`, and CP2K `.pdos` plus supercell expansion (with singular-cell `|det| > 1e-8` guards); periodic wavefunctions and external solid-state benchmark parity are not yet validated.
 - **External Binary**: WaveCraft does not bundle Multiwfn; install [Multiwfn 3.8](http://sobereva.com/multiwfn/) separately and place it on `PATH` or set `Multiwfnpath`.
 
 ## Links

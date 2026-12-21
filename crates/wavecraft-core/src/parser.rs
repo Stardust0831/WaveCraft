@@ -4027,8 +4027,8 @@ pub fn build_dos_curve(
             .filter(|&e| e > -45.0 && e < 35.0)
             .collect();
         if let (Some(&lo), Some(&hi)) = (
-            window.iter().min_by(|a, b| a.partial_cmp(b).unwrap()),
-            window.iter().max_by(|a, b| a.partial_cmp(b).unwrap()),
+            window.iter().min_by(|a, b| a.total_cmp(b)),
+            window.iter().max_by(|a, b| a.total_cmp(b)),
         ) {
             min_e = (lo - 4.0).max(-45.0);
             max_e = (hi + 4.0).min(35.0);

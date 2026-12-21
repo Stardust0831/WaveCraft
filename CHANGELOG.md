@@ -2,6 +2,26 @@
 
 All notable changes to **WaveCraft** are documented in this file.
 
+## [v4.0.36] - 2026-12-21
+
+- **Community PR #1 Merged (`@Stardust0831`)**:
+  - Preserved sRGB midtones in `deviationToBwrHex()` and `chargeToHexColor()` (`THREE.SRGBColorSpace`), eliminating washed-out atom coloring under Three.js r152+ `ColorManagement`.
+  - Fixed BGR colorbar midpoint/sign labeling for asymmetric (`[-0.04, 0.02]`) and negative-only ranges via `buildBgrColorbarTicks()` and `formatSigned()`.
+  - Aligned default ESP 2D slice colormap polarity from `'rdbu'` to `'bwr'`.
+  - Added unit tests in `Molecule3DCanvas.test.ts` and `publicationExport.test.ts`.
+- **Multi-Molecule Publication Figures & UX Fixes**:
+  - Added **Multi-Molecule HOMO/LUMO Comparison Diagram** (`MultiMolEnergyDiagram.tsx`) supporting hollow bars, filled bars, and level lines with adaptive column spacing, per-molecule colors, file deduplication, optional orbital thumbnail uploads (`60–280 px` slider, default `148 px`), reference level dashed lines, draggable/resizable `FloatingPlotCard`, and 4× PNG / SVG / Word / LaTeX export.
+  - Added **Multi-Molecule Spectrum Overlay Comparison** (`MultiMolSpectrumCompare.tsx`) supporting normalized (`0–1`) UV-Vis / IR / Raman / ECD / VCD overlays with per-curve visibility, colors, labels, `FloatingPlotCard` controls, and 4× PNG / SVG export.
+  - Fixed `自动二分` to use **BFS covalent-bond connected-component detection** (`自动分片`, e.g., `C2H4_HF.wfn` → `1-6; 7-8`), added one-click dipole label toggle (`隐藏角标 / 显示角标`), and added **per-fragment dipole styling** (visibility, color, label, length, shaft, head).
+  - Fixed `FloatingPlotCard` inner responsiveness (`grid-cols-[repeat(auto-fit,minmax(190px,1fr))]` + bottom clearance) and added a native `浏览` button for Multiwfn executable selection.
+  - Fixed `orbital_cube_handler` / `realspace_handler` silently masking `CubeData::from_file` / memory-budget errors behind `"Multiwfn 未生成轨道 Cube 文件"`.
+- **Security, Hygiene & Cross-Platform Hardening**:
+  - Scoped Vite dev-server port `5173` Host/Origin/CORS allowance to `#[cfg(debug_assertions)]` only.
+  - Eliminated `partial_cmp().unwrap()` potential panic in DOS window min/max calculation (`f64::total_cmp`).
+  - Added PEP 668 externally-managed Python detection to `npm/bin/wavecraft.js` (auto-routes to `pipx` when present or prints clean `pipx`/`uv` instructions instead of mutating system Python).
+  - Removed unused `assets_dir` variable in `wavecraft_gui/cli.py`.
+  - Aligned `README.md`, `README_ZH.md`, and `docs/VALIDATION.md` to accurately mark `pbc.rs` as `Experimental` and added unit tests for spin-polarized `DOSCAR`, invalid inputs, and singular periodic cells.
+
 ## [v4.0.35] - 2026-12-20
 
 - **GaussView-Style Synchronized 3D Vibrational Mode Animation (`parser.rs`, `lib.rs`, `main.rs`, `Molecule3DCanvas.tsx`, `DosSpectrumWeakWorkspaces.tsx`)**:

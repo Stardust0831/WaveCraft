@@ -14,6 +14,7 @@ import {
   OrbitalLadderChart,
 } from '../components/ScientificChart';
 import { ExportToolbar } from '../components/ExportToolbar';
+import { MultiMolEnergyDiagram } from '../components/MultiMolEnergyDiagram';
 import { ResizableSplitPane } from '../components/ResizableSplitPane';
 import { ResizablePanel } from '../components/ResizablePanel';
 import { CapabilityNotice } from '../components/CapabilityNotice';
@@ -783,6 +784,7 @@ export const BondOrderWorkspace: React.FC<{
 export const OrbitalAnalysisWorkspace: React.FC<{
   inspection: MoleculeInspection | null;
 }> = ({ inspection }) => {
+  const [orbTab, setOrbTab] = useState<'single' | 'compare'>('single');
   const [orbitalIdx, setOrbitalIdx] = useState<number>(
     inspection?.summary?.homo_index || 1
   );
@@ -821,6 +823,35 @@ export const OrbitalAnalysisWorkspace: React.FC<{
 
   return (
     <div className="space-y-4">
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setOrbTab('single')}
+          className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer ${
+            orbTab === 'single'
+              ? 'bg-violet-500/20 border-violet-400/50 text-violet-200'
+              : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          单分子轨道成分与能级阶梯
+        </button>
+        <button
+          type="button"
+          onClick={() => setOrbTab('compare')}
+          className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer ${
+            orbTab === 'compare'
+              ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+              : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          多分子 HOMO/LUMO 能级对比图
+        </button>
+      </div>
+
+      {orbTab === 'compare' ? (
+        <MultiMolEnergyDiagram currentInspection={inspection} />
+      ) : (
+      <>
       <CapabilityNotice
         inspection={inspection}
         needs={['orbital_levels', 'orbital_surface']}
@@ -929,6 +960,8 @@ export const OrbitalAnalysisWorkspace: React.FC<{
           </div>
         }
       />
+      </>
+      )}
     </div>
   );
 };

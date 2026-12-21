@@ -106,7 +106,7 @@ In accordance with open-source scientific transparency:
 1. **Multiwfn Menu Version Contract**: Automated CLI command sequences (`crates/wavecraft-core/src/commands.rs`) are verified against **Multiwfn `2026.12.11`** (and `3.8 / 2026-Jan-7`). Earlier 3.7 or future builds that renumber interactive submenus may require using the *Function Menu / Raw Command Runner* workspace.
 2. **Large Volumetric Grid Striding**: For WebGL responsiveness, `CubeData::marching_cubes` currently strides voxel grids by `2` whenever `max(nx, ny, nz) > 160` (e.g., Ultra-fine `200³` grids). Exact quantitative surface descriptors (`Vs,min`, `Vs,max`, `MPI`, `σ²`, `ν`, `Π`) should always be read from Multiwfn Menu 12 rather than strided visual meshes.
 3. **Unrestricted Orbitals in `.wfn`**: Standard `.wfn` files do not tag `Alpha` vs `Beta` explicitly; WaveCraft detects UHF splits via orbital energy resets (`occ <= 1.05`), and always defers to Multiwfn's authoritative orbital listing when Multiwfn is available.
-4. **Periodic / Solid-State Systems**: Periodic boundary condition (PBC) wavefunctions and reciprocal-space band structures are outside the current scope of WaveCraft's molecular viewer.
+4. **Periodic / Solid-State Systems (`Experimental`)**: WaveCraft includes experimental parsers (`crates/wavecraft-core/src/pbc.rs`) for `.cif` symmetry expansion, supercell tiling (`|det(lattice)| > 1e-8` guard), VASP `DOSCAR`/`EIGENVAL`, and CP2K `.pdos`, covered by unit tests — however, they have **not yet** been cross-validated against external solid-state benchmark suites, and periodic wavefunctions remain outside current scope.
 
 ---
 

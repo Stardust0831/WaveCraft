@@ -95,6 +95,21 @@ export const AdvancedToolsWorkspace: React.FC<{
   const [dipoleStyleOpen, setDipoleStyleOpen] = useState(false);
   const [planarityStyleOpen, setPlanarityStyleOpen] = useState(false);
   const [dipoleStyle, setDipoleStyle] = useState<DipoleArrowStyleConfig>(DEFAULT_DIPOLE_STYLE);
+  const [fragDipoleOverrides, setFragDipoleOverrides] = useState<
+    Record<
+      string,
+      {
+        visible?: boolean;
+        color?: string;
+        scale?: number;
+        shaftRadius?: number;
+        headRadius?: number;
+        headLengthRatio?: number;
+        showLabel?: boolean;
+      }
+    >
+  >({});
+  const FRAG_DIPOLE_PALETTE = ['#06b6d4', '#ec4899', '#8b5cf6', '#10b981', '#eab308', '#f97316'];
   const [planarityStyle, setPlanarityStyle] = useState<PlanarityVisualConfig>(DEFAULT_PLANARITY_VISUAL);
   const [reuseBanner, setReuseBanner] = useState<string | null>(null);
   const [browsingBatchDir, setBrowsingBatchDir] = useState(false);
@@ -703,9 +718,12 @@ echo "All molecules completed."
               subtitle="拖动标题栏移动 · 实时预览"
               storageKey="dipole_style_card"
               onClose={() => setDipoleStyleOpen(false)}
-              onReset={() => setDipoleStyle(DEFAULT_DIPOLE_STYLE)}
+              onReset={() => {
+                setDipoleStyle(DEFAULT_DIPOLE_STYLE);
+                setFragDipoleOverrides({});
+              }}
             >
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                <div className="grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-3 text-xs">
                   <label className="space-y-1">
                     <span className="text-slate-400 block">总偶极箭头颜色</span>
                     <div className="flex items-center gap-2">
@@ -809,6 +827,113 @@ echo "All molecules completed."
                     <span>显示片段偶极箭头</span>
                   </label>
                 </div>
+                {fragDipoleRes && fragDipoleRes.fragments.length > 0 && (
+                  <div className="pt-3 mt-3 border-t border-slate-800 space-y-2">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-semibold text-cyan-300">各片段独立样式（颜色 / 长度 / 粗细 / 文字）</span>
+                      <button
+                        type="button"
+                        onClick={() => setFragDipoleOverrides({})}
+                        className="text-slate-400 hover:text-slate-200 underline cursor-pointer"
+                      >
+                        重置全部片段
+                      </button>
+                    </div>
+                    <div className="space-y-2 max-h-[240px] overflow-y-auto pr-1">
+                      {fragDipoleRes.fragments.map((f, idx) => {
+                        const ov = fragDipoleOverrides[f.label] || {};
+                        const defaultCol = FRAG_DIPOLE_PALETTE[idx % FRAG_DIPOLE_PALETTE.length];
+                        const effCol = ov.color ?? defaultCol;
+                        const effVisible = ov.visible !== false;
+                        const effLabel = ov.showLabel !== undefined ? ov.showLabel : dipoleStyle.showLabel;
+                        const effScale = ov.scale ?? dipoleStyle.scale;
+                        const effShaft = ov.shaftRadius ?? Number((dipoleStyle.shaftRadius * 0.85).toFixed(2));
+                        const effHead = ov.headRadius ?? Number((dipoleStyle.headRadius * 0.85).toFixed(2));
+                        const updateOv = (patch: Partial<typeof ov>) =>
+                          setFragDipoleOverrides((prev) => ({
+                            ...prev,
+                            [f.label]: { ...(prev[f.label] || {}), ...patch },
+                          }));
+                        return (
+                          <div
+                            key={f.label}
+                            className="rounded-lg bg-slate-950/80 border border-slate-800 p-2 space-y-1.5 text-[11px]"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2">
+                                <input
+                                  type="checkbox"
+                                  checked={effVisible}
+                                  onChange={(e) => updateOv({ visible: e.target.checked })}
+                                  className="accent-cyan-400"
+                                  title="显示/隐藏该片段箭头"
+                                />
+                                <input
+                                  type="color"
+                                  value={effCol}
+                                  onChange={(e) => updateOv({ color: e.target.value })}
+                                  className="w-6 h-5 rounded bg-transparent cursor-pointer border border-slate-700"
+                                  title="该片段箭头颜色"
+                                />
+                                <span className="font-semibold text-slate-200">{f.label}</span>
+                                <span className="text-slate-500 font-mono">
+                                  ({f.atom_expr}) · {(f.dipole_debye ?? 0).toFixed(2)} D
+                                </span>
+                              </div>
+                              <label className="flex items-center gap-1 cursor-pointer text-slate-300">
+                                <input
+                                  type="checkbox"
+                                  checked={effLabel}
+                                  onChange={(e) => updateOv({ showLabel: e.target.checked })}
+                                  className="accent-cyan-400"
+                                />
+                                <span>文字角标</span>
+                              </label>
+                            </div>
+                            <div className="grid grid-cols-[repeat(auto-fit,minmax(120px,1fr))] gap-2">
+                              <label className="space-y-0.5">
+                                <span className="text-slate-400 block">长度 ({effScale.toFixed(2)}×)</span>
+                                <input
+                                  type="range"
+                                  min={0.3}
+                                  max={3.0}
+                                  step={0.05}
+                                  value={effScale}
+                                  onChange={(e) => updateOv({ scale: Number(e.target.value) })}
+                                  className="w-full accent-cyan-400"
+                                />
+                              </label>
+                              <label className="space-y-0.5">
+                                <span className="text-slate-400 block">箭杆 ({effShaft.toFixed(2)})</span>
+                                <input
+                                  type="range"
+                                  min={0.04}
+                                  max={0.28}
+                                  step={0.01}
+                                  value={effShaft}
+                                  onChange={(e) => updateOv({ shaftRadius: Number(e.target.value) })}
+                                  className="w-full accent-cyan-400"
+                                />
+                              </label>
+                              <label className="space-y-0.5">
+                                <span className="text-slate-400 block">箭头 ({effHead.toFixed(2)})</span>
+                                <input
+                                  type="range"
+                                  min={0.12}
+                                  max={0.55}
+                                  step={0.02}
+                                  value={effHead}
+                                  onChange={(e) => updateOv({ headRadius: Number(e.target.value) })}
+                                  className="w-full accent-cyan-400"
+                                />
+                              </label>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </FloatingPlotCard>
 
             <FloatingPlotCard
@@ -920,14 +1045,24 @@ echo "All molecules completed."
                 show3dDipole && fragDipoleRes
                   ? fragDipoleRes.fragments
                       .filter((f) => f.dipole_xyz_debye)
-                      .map((f) => ({
-                        label: f.label,
-                        x: f.dipole_xyz_debye![0],
-                        y: f.dipole_xyz_debye![1],
-                        z: f.dipole_xyz_debye![2],
-                        total: f.dipole_debye ?? undefined,
-                        origin: f.origin_angstrom,
-                      }))
+                      .map((f, idx) => {
+                        const ov = fragDipoleOverrides[f.label] || {};
+                        return {
+                          label: f.label,
+                          x: f.dipole_xyz_debye![0],
+                          y: f.dipole_xyz_debye![1],
+                          z: f.dipole_xyz_debye![2],
+                          total: f.dipole_debye ?? undefined,
+                          origin: f.origin_angstrom,
+                          color: ov.color ?? FRAG_DIPOLE_PALETTE[idx % FRAG_DIPOLE_PALETTE.length],
+                          visible: ov.visible,
+                          scale: ov.scale,
+                          shaftRadius: ov.shaftRadius,
+                          headRadius: ov.headRadius,
+                          headLengthRatio: ov.headLengthRatio,
+                          showLabel: ov.showLabel,
+                        };
+                      })
                   : undefined
               }
               dipoleStyle={dipoleStyle}
@@ -1301,14 +1436,77 @@ echo "All molecules completed."
                     type="button"
                     disabled={!inspection || inspection.atoms.length < 2}
                     onClick={() => {
-                      const n = inspection!.atoms.length;
-                      const half = Math.floor(n / 2);
-                      setFragExpr(`1-${half}; ${half + 1}-${n}`);
+                      const atoms = inspection!.atoms;
+                      const bonds = inspection!.bonds || [];
+                      // BFS connected-component detection so dimers/complexes (e.g. C2H4_HF -> 1-6; 7-8)
+                      // never get split blindly in half across covalent bonds.
+                      const adj = new Map<number, number[]>();
+                      for (const a of atoms) adj.set(a.index, []);
+                      for (const b of bonds) {
+                        if (adj.has(b.atom1) && adj.has(b.atom2)) {
+                          adj.get(b.atom1)!.push(b.atom2);
+                          adj.get(b.atom2)!.push(b.atom1);
+                        }
+                      }
+                      const visited = new Set<number>();
+                      const comps: number[][] = [];
+                      for (const a of atoms) {
+                        if (visited.has(a.index)) continue;
+                        const comp: number[] = [];
+                        const q: number[] = [a.index];
+                        visited.add(a.index);
+                        while (q.length > 0) {
+                          const cur = q.shift()!;
+                          comp.push(cur);
+                          for (const nb of adj.get(cur) || []) {
+                            if (!visited.has(nb)) {
+                              visited.add(nb);
+                              q.push(nb);
+                            }
+                          }
+                        }
+                        comp.sort((x, y) => x - y);
+                        comps.push(comp);
+                      }
+                      const toRanges = (ids: number[]) => {
+                        if (ids.length === 0) return '';
+                        const out: string[] = [];
+                        let s = ids[0];
+                        let e = ids[0];
+                        for (let i = 1; i < ids.length; i++) {
+                          if (ids[i] === e + 1) e = ids[i];
+                          else {
+                            out.push(s === e ? `${s}` : `${s}-${e}`);
+                            s = e = ids[i];
+                          }
+                        }
+                        out.push(s === e ? `${s}` : `${s}-${e}`);
+                        return out.join(',');
+                      };
+                      if (comps.length >= 2) {
+                        setFragExpr(comps.slice(0, 8).map(toRanges).join('; '));
+                      } else {
+                        const n = atoms.length;
+                        const half = Math.floor(n / 2);
+                        setFragExpr(`1-${half}; ${half + 1}-${n}`);
+                      }
                     }}
                     className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300 hover:text-white cursor-pointer disabled:opacity-40"
-                    title="按原子序号前后平均拆分为 2 个片段"
+                    title="优先按共价键连通分子自动识别独立片段（如 C2H4_HF → 1-6; 7-8）；单连通分子则按原子序号对半拆分"
                   >
-                    自动二分
+                    自动分片
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDipoleStyle((s) => ({ ...s, showLabel: !s.showLabel }))}
+                    className={`px-2 py-0.5 rounded border cursor-pointer ${
+                      dipoleStyle.showLabel
+                        ? 'bg-cyan-500/20 border-cyan-400/45 text-cyan-200'
+                        : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'
+                    }`}
+                    title="一键显示或隐藏 3D 偶极矩 Debye 数值文字角标"
+                  >
+                    {dipoleStyle.showLabel ? '隐藏角标' : '显示角标'}
                   </button>
                   <button
                     type="button"

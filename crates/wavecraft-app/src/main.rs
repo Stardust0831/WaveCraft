@@ -206,20 +206,32 @@ fn is_allowed_local_host(host_hdr: &str, port: u16) -> bool {
         return false;
     }
     match port_opt {
-        Some(p) => p == port || p == 5173,
+        Some(p) => {
+            #[cfg(debug_assertions)]
+            {
+                p == port || p == 5173
+            }
+            #[cfg(not(debug_assertions))]
+            {
+                p == port
+            }
+        }
         None => port == 80,
     }
 }
 
 fn is_allowed_local_origin(origin_hdr: &str, port: u16) -> bool {
     let o = origin_hdr.trim().to_ascii_lowercase();
-    let allowed = [
-        format!("http://127.0.0.1:{port}"),
-        format!("http://localhost:{port}"),
-        "http://127.0.0.1:5173".to_string(),
-        "http://localhost:5173".to_string(),
-    ];
-    allowed.iter().any(|a| a == &o)
+    if o == format!("http://127.0.0.1:{port}") || o == format!("http://localhost:{port}") {
+        return true;
+    }
+    #[cfg(debug_assertions)]
+    {
+        if o == "http://127.0.0.1:5173" || o == "http://localhost:5173" {
+            return true;
+        }
+    }
+    false
 }
 
 fn constant_time_eq(a: &str, b: &str) -> bool {
@@ -1520,10 +1532,25 @@ async fn orbital_cube_handler(
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     let Some(cube_id) = res.cube_id.clone() else {
-        return Err(err_resp(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Multiwfn 未生成轨道 Cube 文件",
-        ));
+        let detail = if let Some(ref cpath) = res.cube_path {
+            match wavecraft_core::CubeData::from_file(cpath) {
+                Ok(_) => format!("Cube 文件已生成但未能加入缓存: {cpath}"),
+                Err(e) => format!("Multiwfn 已生成 Cube ({cpath})，但解析失败: {e}"),
+            }
+        } else {
+            let tail: String = res
+                .stdout
+                .lines()
+                .rev()
+                .take(8)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+                .join("\n");
+            format!("Multiwfn 未生成轨道 Cube 文件（可改用较粗网格或检查日志）。\n{tail}")
+        };
+        return Err(err_resp(StatusCode::INTERNAL_SERVER_ERROR, detail));
     };
     let cube = state
         .engine
@@ -1567,10 +1594,25 @@ async fn realspace_handler(
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     let Some(cube_id) = res.cube_id.clone() else {
-        return Err(err_resp(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Multiwfn 未生成实空间 Cube 文件",
-        ));
+        let detail = if let Some(ref cpath) = res.cube_path {
+            match wavecraft_core::CubeData::from_file(cpath) {
+                Ok(_) => format!("Cube 文件已生成但未能加入缓存: {cpath}"),
+                Err(e) => format!("Multiwfn 已生成 Cube ({cpath})，但解析失败: {e}"),
+            }
+        } else {
+            let tail: String = res
+                .stdout
+                .lines()
+                .rev()
+                .take(8)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+                .join("\n");
+            format!("Multiwfn 未生成实空间 Cube 文件（可改用较粗网格或检查日志）。\n{tail}")
+        };
+        return Err(err_resp(StatusCode::INTERNAL_SERVER_ERROR, detail));
     };
     let cube = state
         .engine
@@ -6718,15 +6760,20 @@ async fn main() {
         batch_jobs: Arc::new(tokio::sync::RwLock::new(restored_jobs)),
     };
 
-    let allowed_origins = [
+    #[cfg_attr(not(debug_assertions), allow(unused_mut))]
+    let mut allowed_origin_strings = vec![
         format!("http://127.0.0.1:{port}"),
         format!("http://localhost:{port}"),
-        "http://127.0.0.1:5173".to_string(),
-        "http://localhost:5173".to_string(),
-    ]
-    .into_iter()
-    .filter_map(|o| HeaderValue::from_str(&o).ok())
-    .collect::<Vec<_>>();
+    ];
+    #[cfg(debug_assertions)]
+    {
+        allowed_origin_strings.push("http://127.0.0.1:5173".to_string());
+        allowed_origin_strings.push("http://localhost:5173".to_string());
+    }
+    let allowed_origins = allowed_origin_strings
+        .into_iter()
+        .filter_map(|o| HeaderValue::from_str(&o).ok())
+        .collect::<Vec<_>>();
 
     let cors = CorsLayer::new()
         .allow_origin(AllowOrigin::list(allowed_origins))
@@ -6873,7 +6920,10 @@ mod tests {
         assert!(is_allowed_local_host("127.0.0.1:18420", 18420));
         assert!(is_allowed_local_host("localhost:18420", 18420));
         assert!(is_allowed_local_host("[::1]:18420", 18420));
+        #[cfg(debug_assertions)]
         assert!(is_allowed_local_host("127.0.0.1:5173", 18420));
+        #[cfg(not(debug_assertions))]
+        assert!(!is_allowed_local_host("127.0.0.1:5173", 18420));
         assert!(is_allowed_local_host("127.0.0.1", 80));
         assert!(!is_allowed_local_host("127.0.0.1:9999", 18420));
         assert!(!is_allowed_local_host("127.0.0.1", 18420));
@@ -6884,7 +6934,10 @@ mod tests {
         ));
 
         assert!(is_allowed_local_origin("http://127.0.0.1:18420", 18420));
+        #[cfg(debug_assertions)]
         assert!(is_allowed_local_origin("http://localhost:5173", 18420));
+        #[cfg(not(debug_assertions))]
+        assert!(!is_allowed_local_origin("http://localhost:5173", 18420));
         assert!(!is_allowed_local_origin("null", 18420));
         assert!(!is_allowed_local_origin("file://", 18420));
         assert!(!is_allowed_local_origin("https://evil.example", 18420));

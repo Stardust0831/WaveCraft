@@ -247,6 +247,12 @@ export interface FragmentDipoleVector {
   total?: number;
   origin: [number, number, number];
   color?: string;
+  visible?: boolean;
+  scale?: number;
+  shaftRadius?: number;
+  headRadius?: number;
+  headLengthRatio?: number;
+  showLabel?: boolean;
 }
 
 export interface PlanarityVisualConfig {
@@ -1699,6 +1705,7 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
       );
       const fragPalette = ['#06b6d4', '#ec4899', '#8b5cf6', '#10b981', '#eab308', '#f97316'];
       fragmentDipoles.forEach((fd, idx) => {
+        if (fd.visible === false) return;
         const fv = new THREE.Vector3(fd.x, fd.y, fd.z);
         const fmag = fv.length();
         if (fmag <= 1e-4) return;
@@ -1707,20 +1714,25 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
           fd.origin[1] - center.y,
           fd.origin[2] - center.z
         );
+        const fScale = fd.scale ?? effDipole.scale;
         const flen =
           Math.max(1.4, Math.min(6.0, maxR * 0.55)) *
           Math.max(0.35, Math.min(1.4, fmag / refMag)) *
-          Math.max(0.25, Math.min(3.0, effDipole.scale));
+          Math.max(0.25, Math.min(3.5, fScale));
         const col = fd.color || fragPalette[idx % fragPalette.length];
+        const fShaft = fd.shaftRadius ?? effDipole.shaftRadius * 0.85;
+        const fHead = fd.headRadius ?? effDipole.headRadius * 0.85;
+        const fHeadRatio = fd.headLengthRatio ?? effDipole.headLengthRatio;
+        const fShowLabel = fd.showLabel !== undefined ? fd.showLabel : effDipole.showLabel;
         addDipoleArrow(
           fv,
           originLocal,
           col,
           flen,
-          effDipole.shaftRadius * 0.85,
-          effDipole.headRadius * 0.85,
-          effDipole.headLengthRatio,
-          effDipole.showLabel ? `${fd.label}: ${(fd.total ?? fmag).toFixed(2)} D` : undefined
+          fShaft,
+          fHead,
+          fHeadRatio,
+          fShowLabel ? `${fd.label}: ${(fd.total ?? fmag).toFixed(2)} D` : undefined
         );
       });
     }

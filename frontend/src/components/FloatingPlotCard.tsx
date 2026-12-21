@@ -239,7 +239,7 @@ export const FloatingPlotCard: React.FC<FloatingPlotCardProps> = ({
           </button>
         </div>
       </div>
-      <div className="overflow-y-auto p-3 flex-1 min-h-0">{children}</div>
+      <div className="overflow-y-auto px-3 pt-3 pb-5 flex-1 min-h-0">{children}</div>
       {/* Right edge resize handle */}
       <div
         onPointerDown={startResize('x')}

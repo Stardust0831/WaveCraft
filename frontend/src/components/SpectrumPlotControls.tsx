@@ -164,8 +164,8 @@ export const SpectrumPlotControls: React.FC<SpectrumPlotControlsProps> = ({
       )}
 
       {effectiveOpen && (
-        <div className="px-3 pb-3 space-y-3 border-t border-slate-800/80 pt-2.5">
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+        <div className="px-3 pb-5 space-y-3 border-t border-slate-800/80 pt-2.5">
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(190px,1fr))] gap-3">
             {/* X Axis */}
             <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-2 space-y-2">
               <div className="text-[11px] font-semibold text-sky-300">X 轴（{isIrLike ? '波数 cm⁻¹' : isUvVis ? '波长 nm' : '坐标'}）</div>
@@ -451,7 +451,7 @@ export const SpectrumPlotControls: React.FC<SpectrumPlotControlsProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(190px,1fr))] gap-3">
             {/* Curve Style */}
             <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-2 space-y-2">
               <div className="text-[11px] font-semibold text-sky-300">包络曲线与填充样式</div>
