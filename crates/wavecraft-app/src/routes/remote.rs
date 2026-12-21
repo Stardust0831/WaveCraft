@@ -1,5 +1,5 @@
 use axum::{
-    extract::State,
+    extract::{Path, State},
     http::StatusCode,
     response::IntoResponse,
     Json,
@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::io::AsyncWriteExt;
 use wavecraft_core::config::WaveCraftConfig;
+use wavecraft_core::parser::{atomic_symbol, compute_bonds, make_atom};
 
 use crate::state::{err_resp, ApiError, AppState};
 
@@ -125,6 +126,39 @@ pub(crate) async fn remote_files_handler(
         Ok(res) => Ok(Json(res)),
         Err(e) => Err(err_resp(StatusCode::BAD_REQUEST, e)),
     }
+}
+
+pub(crate) async fn remote_cube_handler(
+    Path(operation): Path<String>,
+    Json(mut req): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
+    if !matches!(operation.as_str(), "meta" | "slice" | "isosurface") {
+        return Err(err_resp(StatusCode::NOT_FOUND, "未知的 Cube 操作"));
+    }
+    let obj = req.as_object_mut().ok_or_else(|| err_resp(StatusCode::BAD_REQUEST, "无效的 Cube 请求"))?;
+    obj.insert("action".into(), format!("remote_cube_{operation}").into());
+    let mut result = call_linux_bridge(&req)
+        .await
+        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
+
+    // Keep element styles and bond perception identical to local imports.
+    if operation == "meta" {
+        let rows: Vec<(u8, f64, f64, f64)> = serde_json::from_value(result["atoms"].take())
+            .map_err(|e| err_resp(StatusCode::BAD_GATEWAY, e.to_string()))?;
+        let atoms: Vec<_> = rows.into_iter().enumerate()
+            .map(|(i, (element, x, y, z))| make_atom(i + 1, &element.to_string(), x, y, z))
+            .collect();
+        result["bonds"] = serde_json::json!(compute_bonds(&atoms));
+        result["atoms"] = serde_json::json!(atoms);
+    }
+    if let Some(projected) = result["projected_atoms"].as_array_mut() {
+        for atom in projected {
+            if let Some(z) = atom["atomic_number"].as_u64() {
+                atom["symbol"] = atomic_symbol(z as u8).into();
+            }
+        }
+    }
+    Ok(Json(result))
 }
 
 pub(crate) async fn remote_fetch_handler(

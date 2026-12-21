@@ -69,3 +69,4 @@ jobs:
           python -m py_compile scripts/linux_bridge.py wavecraft_gui/__init__.py wavecraft_gui/cli.py tests/scientific_validation/generate_fixtures.py tests/scientific_validation/verify_against_multiwfn.py tests/scientific_validation/test_manifest_integrity.py tests/scientific_validation/test_security_redlines.py
           python -m wavecraft_gui.cli --version
           python -m unittest discover -s tests/scientific_validation -p "test_*.py" -v
+          python -m unittest discover -s scripts -p "test_linux_bridge_cube.py" -v

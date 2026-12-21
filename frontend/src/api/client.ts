@@ -28,6 +28,9 @@ import type {
   CliBridgeTestResult,
 } from '../types/quantum';
 
+import { decodeSlice, decodeSurface, type CubeRequest, type PackedSlice, type PackedSurface,
+  type RemoteCubeMeta, type SlicePlane } from './remoteCube';
+
 const BASE = '/api';
 let cachedSessionToken: string | null = null;
 let pendingSessionPromise: Promise<string> | null = null;
@@ -887,6 +890,19 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(params),
     }),
+
+  remoteCubeMeta: (params: CubeRequest) =>
+    reqJson<RemoteCubeMeta>('/remote/cube/meta', { method: 'POST', body: JSON.stringify(params) }),
+
+  remoteCubeSlice: (params: CubeRequest & { plane: SlicePlane; slice_index?: number }) =>
+    reqJson<PackedSlice>('/remote/cube/slice', { method: 'POST', body: JSON.stringify(params) })
+      .then(decodeSlice),
+
+  remoteCubeIsosurface: (params: CubeRequest & {
+    isovalue: number; include_negative?: boolean; color_remote_path?: string;
+  }) =>
+    reqJson<PackedSurface>('/remote/cube/isosurface', { method: 'POST', body: JSON.stringify(params) })
+      .then(decodeSurface),
 
   fetchRemoteFile: (params: {
     host: string;

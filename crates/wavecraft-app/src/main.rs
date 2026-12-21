@@ -27,7 +27,7 @@ use routes::interactive::{
 use routes::pbc::{pbc_parse_electronic_handler, pbc_supercell_handler};
 use routes::remote::{
     custom_templates_get_handler, custom_templates_save_handler, remote_config_get_handler,
-    remote_config_save_handler, remote_exec_cmd_handler, remote_exec_multiwfn_handler,
+    remote_config_save_handler, remote_cube_handler, remote_exec_cmd_handler, remote_exec_multiwfn_handler,
     remote_fetch_handler, remote_files_handler, remote_hpc_gen_job_handler,
     remote_hpc_probe_handler, remote_hpc_profiles_handler, remote_read_file_handler,
     remote_test_handler, remote_upload_file_handler, remote_write_file_handler,
@@ -2780,6 +2780,7 @@ async fn main() {
         .route("/remote/test", post(remote_test_handler))
         .route("/remote/files", post(remote_files_handler))
         .route("/remote/fetch", post(remote_fetch_handler))
+        .route("/remote/cube/{operation}", post(remote_cube_handler))
         .route("/remote/read-file", post(remote_read_file_handler))
         .route("/remote/write-file", post(remote_write_file_handler))
         .route("/remote/upload-file", post(remote_upload_file_handler))

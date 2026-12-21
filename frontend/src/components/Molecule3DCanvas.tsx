@@ -2956,7 +2956,7 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
           const secVal = (v: number) =>
             espSecondaryUnit === 'eV' ? formatSigned(auToEv(v), 2) : formatSigned(v, 3);
           return (
-            <div className="absolute top-3 right-3 pointer-events-auto bg-[#0a101e]/96 border border-slate-700/85 rounded-xl p-2.5 shadow-xl flex flex-col gap-1.5 w-60">
+            <div className="absolute bottom-12 sm:bottom-auto sm:top-3 right-3 pointer-events-auto bg-[#0a101e]/96 border border-slate-700/85 rounded-xl p-2.5 shadow-xl flex flex-col gap-1.5 w-60">
               <div className="flex items-center justify-between text-[11px] font-semibold text-slate-100">
                 <span>ESP 静电势双单位 BWR</span>
                 <button

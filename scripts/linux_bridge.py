@@ -97,7 +97,12 @@ def run_wsl_argv(argv: Sequence[str], distro: str = "Ubuntu", timeout: int = 60,
         stderr=subprocess.PIPE,
         creationflags=_WIN_NO_WINDOW,
     )
-    out, err = p.communicate(input=input_bytes, timeout=timeout)
+    try:
+        out, err = p.communicate(input=input_bytes, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.communicate()
+        raise
     return p.returncode, out, err
 
 
@@ -438,6 +443,49 @@ def handle_list_files(payload: Dict[str, Any]) -> Dict[str, Any]:
             sftp.close()
     finally:
         client.close()
+
+
+def handle_remote_cube(payload: Dict[str, Any]) -> Dict[str, Any]:
+    allowed = payload.get("allowed_workdir") or None
+    keys = ("action", "plane", "slice_index", "isovalue", "include_negative", "max_dim")
+    request = {key: payload[key] for key in keys if key in payload}
+    request["allowed_workdir"] = allowed
+    for key in ("remote_path", "color_remote_path"):
+        if key == "color_remote_path" and not payload.get(key):
+            continue
+        path = validate_remote_path(payload.get(key, ""), allowed)
+        if not path.lower().endswith((".cube", ".cub")):
+            raise ValueError("仅支持 .cub / .cube 文件")
+        request[key] = path
+
+    # Only data fields enter the JSON literal. No filenames or credentials in argv.
+    worker = Path(__file__).with_name("remote_cube.py").read_bytes()
+    program = worker + f"\nrespond(json.loads({json.dumps(request)!r}))\n".encode("ascii")
+    argv = ["env", "OPENBLAS_NUM_THREADS=1", "OMP_NUM_THREADS=1", "python3", "-"]
+    if is_wsl_mode(payload):
+        code, out, err = run_wsl_argv(argv, distro=get_wsl_distro(payload),
+                                      timeout=180, input_bytes=program)
+    else:
+        client = create_ssh_client(payload)
+        try:
+            stdin, stdout, stderr = client.exec_command(" ".join(argv), timeout=180)
+            stdin.write(program)
+            stdin.channel.shutdown_write()
+            out = stdout.read(32 * 1024 * 1024)
+            if len(out) >= 32 * 1024 * 1024:
+                raise ValueError("远程预览超出限制，请降低 max_dim")
+            err = stderr.read(4096)
+            code = stdout.channel.recv_exit_status()
+        finally:
+            client.close()
+    if code or not out:
+        raise ValueError(_decode_bytes(err)[:500] or "远端 Python 3 提取失败")
+    result = json.loads(out)
+    if result.get("ok"):
+        # Exact response bytes on stdout, including JSON, Base64 and the newline.
+        result["wire_bytes"] = len(out)
+        result["compression_ratio"] = result["raw_cube_bytes"] / len(out)
+    return result
 
 
 def handle_fetch_file(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -1437,6 +1485,8 @@ def main():
             res = handle_list_files(data)
         elif action == "fetch_file":
             res = handle_fetch_file(data)
+        elif action in ("remote_cube_meta", "remote_cube_slice", "remote_cube_isosurface"):
+            res = handle_remote_cube(data)
         elif action == "exec_cmd":
             res = handle_exec_cmd(data)
         elif action == "exec_multiwfn":

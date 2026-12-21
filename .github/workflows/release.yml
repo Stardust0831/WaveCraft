@@ -111,6 +111,7 @@ jobs:
 
           shutil.copytree("frontend/dist", stage_dir / "frontend" / "dist")
           shutil.copy2("scripts/linux_bridge.py", stage_dir / "scripts" / "linux_bridge.py")
+          shutil.copy2("scripts/remote_cube.py", stage_dir / "scripts" / "remote_cube.py")
           for doc in ("README.md", "README_ZH.md", "LICENSE"):
               p = pathlib.Path(doc)
               if p.is_file():

@@ -4,6 +4,7 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowUp,
+  Box,
   Check,
   CheckCircle2,
   Copy,
@@ -31,6 +32,8 @@ import {
   Zap,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { RemoteCubePreview, isCube } from './RemoteCubePreview';
+import type { CubeRequest } from '../api/remoteCube';
 import { ExpandableConsole } from '../components/ExpandableConsole';
 import { Tooltip } from '../components/Tooltip';
 import { ResizableSplitPane } from '../components/ResizableSplitPane';
@@ -85,6 +88,7 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
   const [currentRemoteDir, setCurrentRemoteDir] = useState<string>('~');
   const [filterPattern, setFilterPattern] = useState<string>('*.fchk');
   const [remoteFiles, setRemoteFiles] = useState<RemoteFileInfo[]>([]);
+  const [preview, setPreview] = useState<CubeRequest | null>(null);
   const [loadingFiles, setLoadingFiles] = useState(false);
   const [fetchingFile, setFetchingFile] = useState<string | null>(null);
   const [fetchNotice, setFetchNotice] = useState<string | null>(null);
@@ -965,6 +969,9 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
   return (
     <div className="space-y-4">
       {/* Top Banner: Connection Status & Server Profile Picker */}
+      {preview && (
+        <RemoteCubePreview request={preview} files={remoteFiles.filter(isCube)} onClose={() => setPreview(null)} />
+      )}
       <div className="glass-panel rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 bg-gradient-to-r from-slate-950 via-cyan-950/20 to-slate-950 border-cyan-500/20">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-cyan-400 to-blue-600 flex items-center justify-center text-slate-950 font-bold shadow-lg shadow-cyan-500/25">
@@ -1385,7 +1392,7 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
 
               <div className="flex items-center gap-1.5 flex-wrap">
                 <span className="text-[11px] text-slate-400">过滤格式:</span>
-                {(['*.fchk', '*.gjf', '*.log', '*.sh', '*'] as const).map((pat) => (
+                {(['*.fchk', '*.gjf', '*.log', '*.sh', '*.cub*', '*'] as const).map((pat) => (
                   <button
                     key={pat}
                     onClick={() => {
@@ -1480,6 +1487,17 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
 
                       {!file.is_dir && (
                         <div className="flex items-center gap-1 shrink-0">
+                          {isCube(file) && (
+                            <button
+                              onClick={() => setPreview({
+                                ...baseConn, remote_path: file.path,
+                                allowed_workdir: hpcProfiles.find(p => p.id === activeServer.id)?.allowed_workdir,
+                              })}
+                              className="px-2 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-400/30 text-[11px] text-emerald-200 flex items-center gap-1 cursor-pointer"
+                            >
+                              <Box className="w-3 h-3" />远程流式预览
+                            </button>
+                          )}
                           {editable && (
                             <button
                               onClick={() => openRemoteEditor(file.path)}
