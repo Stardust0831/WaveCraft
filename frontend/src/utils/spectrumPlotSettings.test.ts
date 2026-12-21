@@ -9,13 +9,31 @@ import {
 } from './spectrumPlotSettings';
 
 describe('spectrumPlotSettings', () => {
-  it('applies per-type defaults (IR descending, UV-Vis dual axis)', () => {
+  it('applies per-type defaults (IR double-reversed, VCD/NMR reverseX, UV-Vis dual axis)', () => {
     const ir = defaultPlotSettingsForType('IR');
     expect(ir.reverseX).toBe(true);
+    expect(ir.reverseY).toBe(true);
     expect(ir.showRightAxis).toBe(false);
+
+    const vcd = defaultPlotSettingsForType('VCD');
+    expect(vcd.reverseX).toBe(true);
+    expect(vcd.reverseY).toBe(false);
+
+    const raman = defaultPlotSettingsForType('RAMAN');
+    expect(raman.reverseX).toBe(false);
+    expect(raman.reverseY).toBe(false);
+
+    const ecd = defaultPlotSettingsForType('ECD');
+    expect(ecd.reverseX).toBe(false);
+    expect(ecd.reverseY).toBe(false);
+
+    const nmr = defaultPlotSettingsForType('NMR');
+    expect(nmr.reverseX).toBe(true);
+    expect(nmr.reverseY).toBe(false);
 
     const uv = defaultPlotSettingsForType('UV-Vis');
     expect(uv.reverseX).toBe(false);
+    expect(uv.reverseY).toBe(false);
     expect(uv.showRightAxis).toBe(true);
     expect(effectiveReverseX({ ...uv, reverseX: null }, 'IR')).toBe(true);
     expect(effectiveReverseX({ ...uv, reverseX: null }, 'UV-VIS')).toBe(false);

@@ -31,6 +31,13 @@ export const FloatingPlotCard: React.FC<FloatingPlotCardProps> = ({
 }) => {
   const cardRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{ dx: number; dy: number } | null>(null);
+  const resizeRef = useRef<{
+    axis: 'x' | 'y' | 'xy';
+    startX: number;
+    startY: number;
+    startW: number;
+    startH: number;
+  } | null>(null);
 
   const loadInitialPos = () => {
     if (storageKey) {
@@ -56,8 +63,30 @@ export const FloatingPlotCard: React.FC<FloatingPlotCardProps> = ({
     };
   };
 
+  const loadInitialSize = (): { w: number; h: number } | null => {
+    if (!storageKey) return null;
+    try {
+      const raw = localStorage.getItem(`wc_float_size_${storageKey}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Number.isFinite(parsed?.w) && Number.isFinite(parsed?.h)) {
+          return {
+            w: Math.max(320, Math.min(window.innerWidth - 16, parsed.w)),
+            h: Math.max(200, Math.min(window.innerHeight - 16, parsed.h)),
+          };
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return null;
+  };
+
   const [pos, setPos] = useState<{ x: number; y: number }>(() =>
     typeof window !== 'undefined' ? loadInitialPos() : { x: 100, y: 100 }
+  );
+  const [size, setSize] = useState<{ w: number; h: number } | null>(() =>
+    typeof window !== 'undefined' ? loadInitialSize() : null
   );
 
   useEffect(() => {
@@ -66,17 +95,56 @@ export const FloatingPlotCard: React.FC<FloatingPlotCardProps> = ({
       x: Math.max(8, Math.min(window.innerWidth - 260, prev.x)),
       y: Math.max(8, Math.min(window.innerHeight - 120, prev.y)),
     }));
+    setSize((prev) =>
+      prev
+        ? {
+            w: Math.max(320, Math.min(window.innerWidth - 16, prev.w)),
+            h: Math.max(200, Math.min(window.innerHeight - 16, prev.h)),
+          }
+        : null
+    );
   }, [open]);
 
   useEffect(() => {
     if (!open) return;
     const onMove = (e: PointerEvent) => {
+      if (resizeRef.current) {
+        const { axis, startX, startY, startW, startH } = resizeRef.current;
+        const maxW = Math.max(320, window.innerWidth - pos.x - 8);
+        const maxH = Math.max(200, window.innerHeight - pos.y - 8);
+        const nextW =
+          axis === 'x' || axis === 'xy'
+            ? Math.max(320, Math.min(maxW, startW + (e.clientX - startX)))
+            : startW;
+        const nextH =
+          axis === 'y' || axis === 'xy'
+            ? Math.max(200, Math.min(maxH, startH + (e.clientY - startY)))
+            : startH;
+        setSize({ w: Math.round(nextW), h: Math.round(nextH) });
+        return;
+      }
       if (!dragRef.current) return;
       const nx = Math.max(8, Math.min(window.innerWidth - 180, e.clientX - dragRef.current.dx));
       const ny = Math.max(8, Math.min(window.innerHeight - 60, e.clientY - dragRef.current.dy));
       setPos({ x: nx, y: ny });
     };
     const onUp = () => {
+      if (resizeRef.current) {
+        resizeRef.current = null;
+        if (storageKey) {
+          setSize((latest) => {
+            if (latest) {
+              try {
+                localStorage.setItem(`wc_float_size_${storageKey}`, JSON.stringify(latest));
+              } catch {
+                // ignore
+              }
+            }
+            return latest;
+          });
+        }
+        return;
+      }
       if (!dragRef.current) return;
       dragRef.current = null;
       if (storageKey) {
@@ -96,7 +164,7 @@ export const FloatingPlotCard: React.FC<FloatingPlotCardProps> = ({
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
     };
-  }, [open, storageKey]);
+  }, [open, storageKey, pos.x, pos.y]);
 
   useEffect(() => {
     if (!open) return;
@@ -107,13 +175,31 @@ export const FloatingPlotCard: React.FC<FloatingPlotCardProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onClose]);
 
+  const startResize = (axis: 'x' | 'y' | 'xy') => (e: React.PointerEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const rect = cardRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    resizeRef.current = {
+      axis,
+      startX: e.clientX,
+      startY: e.clientY,
+      startW: rect.width,
+      startH: rect.height,
+    };
+  };
+
   if (!open) return null;
 
   return (
     <div
       ref={cardRef}
-      style={{ left: pos.x, top: pos.y }}
-      className={`fixed z-50 ${widthClass} max-h-[82vh] flex flex-col rounded-2xl border border-sky-500/40 bg-[#080f1d]/95 backdrop-blur-md shadow-2xl shadow-black/60`}
+      style={
+        size
+          ? { left: pos.x, top: pos.y, width: size.w, height: size.h }
+          : { left: pos.x, top: pos.y }
+      }
+      className={`fixed z-50 ${size ? 'max-w-[96vw] max-h-[92vh]' : `${widthClass} max-h-[82vh]`} flex flex-col rounded-2xl border border-sky-500/40 bg-[#080f1d]/95 backdrop-blur-md shadow-2xl shadow-black/60`}
     >
       <div
         onPointerDown={(e) => {
@@ -154,6 +240,38 @@ export const FloatingPlotCard: React.FC<FloatingPlotCardProps> = ({
         </div>
       </div>
       <div className="overflow-y-auto p-3 flex-1 min-h-0">{children}</div>
+      {/* Right edge resize handle */}
+      <div
+        onPointerDown={startResize('x')}
+        className="absolute top-10 right-0 bottom-4 w-1.5 cursor-ew-resize hover:bg-sky-400/40 transition-colors"
+        title="拖动调整宽度"
+      />
+      {/* Bottom edge resize handle */}
+      <div
+        onPointerDown={startResize('y')}
+        className="absolute left-4 right-4 bottom-0 h-1.5 cursor-ns-resize hover:bg-sky-400/40 transition-colors"
+        title="拖动调整高度"
+      />
+      {/* Bottom-right corner resize handle (double-click to reset size) */}
+      <div
+        onPointerDown={startResize('xy')}
+        onDoubleClick={() => {
+          setSize(null);
+          if (storageKey) {
+            try {
+              localStorage.removeItem(`wc_float_size_${storageKey}`);
+            } catch {
+              // ignore
+            }
+          }
+        }}
+        className="absolute right-0 bottom-0 w-4 h-4 cursor-nwse-resize rounded-br-2xl flex items-end justify-end p-0.5 text-slate-500 hover:text-sky-300"
+        title="拖动调节浮窗大小（双击恢复默认尺寸）"
+      >
+        <svg viewBox="0 0 10 10" className="w-2.5 h-2.5" aria-hidden="true">
+          <path d="M9 1L1 9M9 5L5 9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+        </svg>
+      </div>
     </div>
   );
 };

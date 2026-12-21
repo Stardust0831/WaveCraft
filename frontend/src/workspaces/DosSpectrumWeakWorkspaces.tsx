@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Activity, AlertTriangle, Columns, LayoutGrid, Loader2, Play, Rows, Sparkles, Waves } from 'lucide-react';
 import { api } from '../api/client';
 import type {
@@ -15,7 +15,18 @@ import {
   NciScatterChart,
   SpectrumChart,
 } from '../components/ScientificChart';
-import { Molecule3DCanvas, type CustomColorScaleConfig } from '../components/Molecule3DCanvas';
+import { Molecule3DCanvas, type CustomColorScaleConfig, type FragmentStyleSpec } from '../components/Molecule3DCanvas';
+
+const DEFAULT_FRAG_COLORS = [
+  '#38bdf8',
+  '#fb7185',
+  '#34d399',
+  '#fbbf24',
+  '#a78bfa',
+  '#f97316',
+  '#22d3ee',
+  '#e879f9',
+];
 import { ExportToolbar } from '../components/ExportToolbar';
 import { Tooltip } from '../components/Tooltip';
 import { ResizableSplitPane } from '../components/ResizableSplitPane';
@@ -202,6 +213,23 @@ export const SpectrumWorkspace: React.FC<{
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Clear stale spectrum data and auto-match vibrational/electronic mode when switching files
+  useEffect(() => {
+    setCurve(null);
+    setError(null);
+    if (!inspection) return;
+    const caps = inspection.capabilities;
+    if (caps?.has_vibrational_frequencies && !caps?.has_excited_states) {
+      setSpecType((prev) =>
+        prev === 'IR' || prev === 'Raman' || prev === 'VCD' ? prev : 'IR'
+      );
+    } else if (caps?.has_excited_states && !caps?.has_vibrational_frequencies) {
+      setSpecType((prev) =>
+        prev === 'UV-Vis' || prev === 'ECD' ? prev : inferSpecTypeFromName(inspection.file_name)
+      );
+    }
+  }, [inspection?.file_path]);
+
   const spectralExamples = examples
     .filter((e) => {
       const rel = e.relative_path.toLowerCase();
@@ -244,7 +272,7 @@ export const SpectrumWorkspace: React.FC<{
       setCurve(res.curve);
       if (res.peak_count === 0) {
         setError(
-          '当前文件未检测到振动频率或激发态跃迁数据。请从下方推荐的 Gaussian .out 光谱示例一键切换测试！'
+          '当前文件未检测到可用的振动频率（Gaussian IR Inten / ORCA IR SPECTRUM / RAMAN SPECTRUM）或激发态跃迁数据。请确认计算任务已包含 # freq 或 ! Freq / ! NumFreq，或从上方推荐示例一键切换测试。'
         );
       }
     } catch (e: any) {
@@ -419,8 +447,8 @@ export const SpectrumWorkspace: React.FC<{
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60">
-                  {(curve?.peaks || []).map((p) => (
-                    <tr key={p.index} className="hover:bg-slate-800/40">
+                  {(curve?.peaks || []).map((p, idx) => (
+                    <tr key={`${p.index}-${idx}`} className="hover:bg-slate-800/40">
                       <td className="py-1 px-2 text-slate-400">{p.index}</td>
                       <td className="py-1 px-2 text-right text-violet-300">
                         {p.x_value.toFixed(2)}
@@ -448,6 +476,9 @@ export const WeakInteractionWorkspace: React.FC<{
   const [outputMode, setOutputMode] = useState<'scatter' | 'cube' | 'both'>('both');
   const [fragmentAtoms, setFragmentAtoms] = useState('');
   const [fragmentList, setFragmentList] = useState<string[]>(['']);
+  const [fragStyles, setFragStyles] = useState<{ color: string; tint: boolean; opacity: number }[]>([
+    { color: DEFAULT_FRAG_COLORS[0], tint: false, opacity: 1.0 },
+  ]);
   const [multiFragOpen, setMultiFragOpen] = useState(false);
   const [isovalue, setIsovalue] = useState(0.005);
   const [layoutMode, setLayoutMode] = useState<'side-by-side' | 'stacked' | '3d-focus' | 'scatter-focus'>('side-by-side');
@@ -534,6 +565,9 @@ export const WeakInteractionWorkspace: React.FC<{
 
   const syncFragmentList = (nextList: string[]) => {
     setFragmentList(nextList);
+    setFragStyles((prev) =>
+      nextList.map((_, i) => prev[i] || { color: DEFAULT_FRAG_COLORS[i % DEFAULT_FRAG_COLORS.length], tint: false, opacity: 1.0 })
+    );
     setFragmentAtoms(
       nextList
         .map((s) => s.trim())
@@ -598,6 +632,58 @@ export const WeakInteractionWorkspace: React.FC<{
     }
     return cuts;
   }, [inspection, activeFragments, isIgm]);
+
+  const computedFragmentStyles = useMemo<FragmentStyleSpec[]>(() => {
+    if (!inspection || activeFragments.length === 0 || !isIgm) return [];
+    const total = inspection.atoms.length;
+    const expandExpr = (expr: string): number[] => {
+      const res: number[] = [];
+      for (const tok of expr.split(/[\s,]+/).filter(Boolean)) {
+        const mRange = /^(\d+)-(\d+)$/.exec(tok);
+        const mSingle = /^(\d+)$/.exec(tok);
+        if (mRange) {
+          const a = Number(mRange[1]);
+          const b = Number(mRange[2]);
+          if (a >= 1 && b >= a && b <= total) {
+            for (let k = a; k <= b; k++) res.push(k);
+          }
+        } else if (mSingle) {
+          const a = Number(mSingle[1]);
+          if (a >= 1 && a <= total) res.push(a);
+        }
+      }
+      return res;
+    };
+    const used = new Set<number>();
+    const specs: FragmentStyleSpec[] = [];
+    const compIdx = activeFragments.findIndex((f) => f.toLowerCase() === 'c');
+    activeFragments.forEach((expr, fi) => {
+      const low = expr.toLowerCase();
+      if (low === 'c' || low === 'a') return;
+      const ids = expandExpr(expr);
+      ids.forEach((id) => used.add(id));
+      const st = fragStyles[fi] || { color: DEFAULT_FRAG_COLORS[fi % DEFAULT_FRAG_COLORS.length], tint: false, opacity: 1.0 };
+      if (ids.length > 0 && (st.tint || st.opacity < 0.999)) {
+        specs.push({ atomIndices: ids, color: st.tint ? st.color : null, opacity: st.opacity });
+      }
+    });
+    if (used.size > 0) {
+      const compIds: number[] = [];
+      for (let i = 1; i <= total; i++) {
+        if (!used.has(i)) compIds.push(i);
+      }
+      if (compIds.length > 0) {
+        const styleIdx = compIdx >= 0 ? compIdx : activeFragments.length === 1 ? 1 : -1;
+        if (styleIdx >= 0) {
+          const st = fragStyles[styleIdx] || { color: DEFAULT_FRAG_COLORS[styleIdx % DEFAULT_FRAG_COLORS.length], tint: false, opacity: 1.0 };
+          if (st.tint || st.opacity < 0.999) {
+            specs.push({ atomIndices: compIds, color: st.tint ? st.color : null, opacity: st.opacity });
+          }
+        }
+      }
+    }
+    return specs;
+  }, [inspection, activeFragments, fragStyles, isIgm]);
 
   const fragmentSummary =
     activeFragments.length === 0
@@ -1001,6 +1087,31 @@ export const WeakInteractionWorkspace: React.FC<{
                   末尾设为互补集 (c)
                 </button>
                 <button
+                  onClick={() => {
+                    const count = Math.max(2, activeFragments.length === 1 ? 2 : fragmentList.length);
+                    setFragStyles((prev) =>
+                      Array.from({ length: count }, (_, i) => ({
+                        color: prev[i]?.color || DEFAULT_FRAG_COLORS[i % DEFAULT_FRAG_COLORS.length],
+                        tint: true,
+                        opacity: prev[i]?.opacity ?? 1.0,
+                      }))
+                    );
+                  }}
+                  className="px-2 py-1 rounded-lg bg-sky-500/15 border border-sky-400/35 text-sky-200 hover:bg-sky-500/25 cursor-pointer"
+                  title="为所有片段一键启用区分染色"
+                >
+                  区分染色
+                </button>
+                <button
+                  onClick={() =>
+                    setFragStyles((prev) => prev.map((s) => ({ ...s, tint: false, opacity: 1.0 })))
+                  }
+                  className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-300 hover:border-slate-500 cursor-pointer"
+                  title="恢复所有片段 CPK 元素原色与 100% 不透明度"
+                >
+                  还原原色
+                </button>
+                <button
                   onClick={() => syncFragmentList([''])}
                   className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-400 hover:text-rose-300 cursor-pointer"
                 >
@@ -1009,33 +1120,133 @@ export const WeakInteractionWorkspace: React.FC<{
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {fragmentList.map((fragVal, idx) => (
-                <div key={idx} className="flex items-center gap-1 bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-1">
-                  <span className="text-[10px] text-slate-400 font-mono">片段{idx + 1}</span>
-                  <input
-                    value={fragVal}
-                    onChange={(e) => {
-                      const next = [...fragmentList];
-                      next[idx] = e.target.value;
-                      syncFragmentList(next);
-                    }}
-                    placeholder={idx === fragmentList.length - 1 ? '如 7-9 或 c' : `如 ${idx * 3 + 1}-${idx * 3 + 3}`}
-                    className="bg-transparent text-xs font-mono text-slate-100 w-24 focus:outline-none"
-                  />
-                  {fragmentList.length > 1 && (
-                    <button
-                      onClick={() => {
-                        const next = fragmentList.filter((_, j) => j !== idx);
-                        syncFragmentList(next.length > 0 ? next : ['']);
+              {fragmentList.map((fragVal, idx) => {
+                const st = fragStyles[idx] || {
+                  color: DEFAULT_FRAG_COLORS[idx % DEFAULT_FRAG_COLORS.length],
+                  tint: false,
+                  opacity: 1.0,
+                };
+                const updateStyle = (patch: Partial<typeof st>) =>
+                  setFragStyles((prev) => {
+                    const copy = [...prev];
+                    while (copy.length <= idx) {
+                      copy.push({
+                        color: DEFAULT_FRAG_COLORS[copy.length % DEFAULT_FRAG_COLORS.length],
+                        tint: false,
+                        opacity: 1.0,
+                      });
+                    }
+                    copy[idx] = { ...copy[idx], ...patch };
+                    return copy;
+                  });
+                return (
+                  <div key={idx} className="flex items-center gap-1.5 bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-1">
+                    <span className="text-[10px] text-slate-400 font-mono">片段{idx + 1}</span>
+                    <input
+                      value={fragVal}
+                      onChange={(e) => {
+                        const next = [...fragmentList];
+                        next[idx] = e.target.value;
+                        syncFragmentList(next);
                       }}
-                      className="text-slate-500 hover:text-rose-400 text-xs px-1 cursor-pointer"
-                      title="删除该片段"
+                      placeholder={idx === fragmentList.length - 1 ? '如 7-9 或 c' : `如 ${idx * 3 + 1}-${idx * 3 + 3}`}
+                      className="bg-transparent text-xs font-mono text-slate-100 w-20 focus:outline-none"
+                    />
+                    <input
+                      type="color"
+                      value={st.color}
+                      onChange={(e) => updateStyle({ color: e.target.value, tint: true })}
+                      className="w-4 h-4 rounded border border-slate-700 bg-transparent cursor-pointer p-0"
+                      title={`片段${idx + 1} 自定义颜色`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => updateStyle({ tint: !st.tint })}
+                      className={`text-[10px] px-1.5 py-0.5 rounded border cursor-pointer transition ${
+                        st.tint
+                          ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                          : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'
+                      }`}
+                      title={st.tint ? '当前使用自定义片段颜色（点击还原 CPK 元素色）' : '当前使用 CPK 元素色（点击启用片段染色）'}
                     >
-                      ×
+                      {st.tint ? '染' : '原'}
                     </button>
-                  )}
-                </div>
-              ))}
+                    <input
+                      type="range"
+                      min={10}
+                      max={100}
+                      step={5}
+                      value={Math.round(st.opacity * 100)}
+                      onChange={(e) => updateStyle({ opacity: Number(e.target.value) / 100 })}
+                      className="w-14 accent-sky-400 cursor-pointer"
+                      title={`片段${idx + 1} 不透明度: ${Math.round(st.opacity * 100)}%`}
+                    />
+                    <span className="text-[10px] font-mono text-slate-400 w-7 text-right">
+                      {Math.round(st.opacity * 100)}%
+                    </span>
+                    {fragmentList.length > 1 && (
+                      <button
+                        onClick={() => {
+                          const next = fragmentList.filter((_, j) => j !== idx);
+                          syncFragmentList(next.length > 0 ? next : ['']);
+                        }}
+                        className="text-slate-500 hover:text-rose-400 text-xs px-1 cursor-pointer"
+                        title="删除该片段"
+                      >
+                        ×
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+              {activeFragments.length === 1 && (
+                (() => {
+                  const st = fragStyles[1] || { color: DEFAULT_FRAG_COLORS[1], tint: false, opacity: 1.0 };
+                  const updateComp = (patch: Partial<typeof st>) =>
+                    setFragStyles((prev) => {
+                      const copy = [...prev];
+                      if (!copy[0]) copy[0] = { color: DEFAULT_FRAG_COLORS[0], tint: false, opacity: 1.0 };
+                      copy[1] = { ...(copy[1] || { color: DEFAULT_FRAG_COLORS[1], tint: false, opacity: 1.0 }), ...patch };
+                      return copy;
+                    });
+                  return (
+                    <div className="flex items-center gap-1.5 bg-slate-950/70 border border-dashed border-slate-700 rounded-xl px-2.5 py-1">
+                      <span className="text-[10px] text-slate-400 font-mono">互补集 c</span>
+                      <input
+                        type="color"
+                        value={st.color}
+                        onChange={(e) => updateComp({ color: e.target.value, tint: true })}
+                        className="w-4 h-4 rounded border border-slate-700 bg-transparent cursor-pointer p-0"
+                        title="互补集 c 自定义颜色"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => updateComp({ tint: !st.tint })}
+                        className={`text-[10px] px-1.5 py-0.5 rounded border cursor-pointer transition ${
+                          st.tint
+                            ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                            : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {st.tint ? '染' : '原'}
+                      </button>
+                      <input
+                        type="range"
+                        min={10}
+                        max={100}
+                        step={5}
+                        value={Math.round(st.opacity * 100)}
+                        onChange={(e) => updateComp({ opacity: Number(e.target.value) / 100 })}
+                        className="w-14 accent-rose-400 cursor-pointer"
+                        title={`互补集 c 不透明度: ${Math.round(st.opacity * 100)}%`}
+                      />
+                      <span className="text-[10px] font-mono text-slate-400 w-7 text-right">
+                        {Math.round(st.opacity * 100)}%
+                      </span>
+                    </div>
+                  );
+                })()
+              )}
             </div>
             <p className="text-[10px] text-slate-400">
               提示：支持定义 2、3、4 个及更多片段（如 <code className="text-sky-300">1-3; 4-6; 7-9</code> 或 <code className="text-sky-300">1-3; 4-6; c</code>，其中 <code className="text-sky-300">c</code> 表示其余原子互补集）；只填 1 个范围（如 <code className="text-sky-300">1-3</code>）时默认与互补集 <code className="text-sky-300">c</code> 组成双片段。
@@ -1119,13 +1330,14 @@ export const WeakInteractionWorkspace: React.FC<{
                 <Molecule3DCanvas
                   atoms={inspection?.atoms || []}
                   bonds={inspection?.bonds || []}
+                  fragmentStyles={computedFragmentStyles}
                   isosurface={isosurface}
                   isoOpacity={isoOpacity}
                   onIsoOpacityChange={setIsoOpacity}
                   onSelectFragmentAtoms={setFragmentAtoms}
                   customColorScale={bgrColorScale}
                   onColorScaleChange={handleWeakColorScaleChange}
-                  title={`3D ${method} 相互作用等值面 (VMD BGR 色彩映射)`}
+                  title={`3D ${method} 相互作用等值面 (BGR [${bgrColorScale.min.toFixed(2)}, ${bgrColorScale.max >= 0 ? '+' : ''}${bgrColorScale.max.toFixed(2)}])`}
                   defaultHeight={580}
                   resizable={true}
                 />

@@ -97,17 +97,24 @@ export const DEFAULT_SPECTRUM_PLOT_SETTINGS: SpectrumPlotSettings = {
 };
 
 export function defaultPlotSettingsForType(specUpper: string): SpectrumPlotSettings {
-  const isIrLike = specUpper.includes('IR') || specUpper.includes('VCD');
+  const isVcd = specUpper.includes('VCD');
+  const isIr = specUpper.includes('IR') && !isVcd;
+  const isIrLike = isIr || isVcd;
+  const isNmr = specUpper.includes('NMR');
   const isUvVis = specUpper.includes('UV');
   const isRaman = specUpper.includes('RAMAN');
   return {
     ...DEFAULT_SPECTRUM_PLOT_SETTINGS,
-    xPrecision: 0,
+    xPrecision: isNmr ? 1 : 0,
     annotationTopN: isUvVis ? 4 : isRaman ? 4 : 3,
-    annotationPrecision: isUvVis ? 0 : 0,
+    annotationPrecision: isNmr ? 2 : 0,
     showRightAxis: isUvVis,
-    // Reverse-X convention: IR/VCD descending (high -> low cm^-1), UV-Vis/Raman/ECD ascending
-    reverseX: isIrLike,
+    // Literature axis conventions:
+    // - IR: X high->low cm^-1 AND Y inverted (transmittance-style downward peaks)
+    // - VCD / NMR: X high->low, Y standard
+    // - UV-Vis / Raman / ECD: standard positive X and Y
+    reverseX: isIrLike || isNmr,
+    reverseY: isIr,
     yPrecision: -1,
     annotationShowUnit: isIrLike,
     xTicks: 5,
@@ -124,7 +131,7 @@ function normalizeKey(specUpper: string): string {
   return t || 'SPEC';
 }
 
-const STORAGE_PREFIX = 'wavecraft_spectrum_plot_v1_';
+const STORAGE_PREFIX = 'wavecraft_spectrum_plot_v2_';
 
 export function loadSpectrumPlotSettings(specUpper: string): SpectrumPlotSettings {
   const defaults = defaultPlotSettingsForType(specUpper);
