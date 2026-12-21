@@ -1,3 +1,4 @@
+import { decodeDualIsosurfaceBinary } from '../utils/isosurfaceBinary';
 import type {
   AromaticityResult,
   BondOrderEntry,
@@ -57,6 +58,7 @@ async function safeFetch(input: RequestInfo | URL, init?: RequestInit): Promise<
   try {
     return await fetch(input, init);
   } catch (err) {
+    if (init?.signal?.aborted) throw err;
     const detail = err instanceof Error ? err.message : String(err);
     throw new Error(
       `无法连接 WaveCraft 本地引擎 (${detail || '网络中断'})：请确认 WaveCraft 后台服务仍在运行、端口未变更，若刚重启服务请刷新页面后重试。`
@@ -64,7 +66,7 @@ async function safeFetch(input: RequestInfo | URL, init?: RequestInit): Promise<
   }
 }
 
-async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
+async function sessionFetch(url: string, init?: RequestInit): Promise<Response> {
   const isPublic = url === '/health' || url === '/session';
   const token = isPublic ? '' : await ensureSessionToken();
   const buildHeaders = (tok: string): HeadersInit => ({
@@ -86,6 +88,11 @@ async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
       });
     }
   }
+  return res;
+}
+
+async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await sessionFetch(url, init);
   const text = await res.text();
   let data: Record<string, unknown>;
   try {
@@ -296,7 +303,7 @@ export const api = {
     return reqJson<Slice2DData>(`/cube/${cube_id}/slice?${q.toString()}`);
   },
 
-  getCubeIsosurface: (
+  getCubeIsosurface: async (
     cube_id: string,
     isovalue: number,
     opts?: {
@@ -307,7 +314,9 @@ export const api = {
       color_low?: string;
       color_mid?: string;
       color_high?: string;
-    }
+      include_colors?: boolean;
+    },
+    signal?: AbortSignal
   ) => {
     const q = new URLSearchParams({ isovalue: String(isovalue) });
     if (opts?.color_cube_id) q.set('color_cube_id', opts.color_cube_id);
@@ -317,7 +326,18 @@ export const api = {
     if (opts?.color_low) q.set('color_low', opts.color_low);
     if (opts?.color_mid) q.set('color_mid', opts.color_mid);
     if (opts?.color_high) q.set('color_high', opts.color_high);
-    return reqJson<DualIsosurfaceResult>(`/cube/${cube_id}/isosurface?${q.toString()}`);
+    // Existing color-only callers still need RGB. The ESP editor requests scalars only.
+    if (opts?.color_cube_id && opts.include_colors !== false) q.set('include_colors', 'true');
+    const path = `/cube/${cube_id}/isosurface`;
+    const res = await sessionFetch(`${path}/binary?${q}`, { signal });
+    if (res.ok && res.headers.get('content-type')?.includes('application/octet-stream')) {
+      return decodeDualIsosurfaceBinary(await res.arrayBuffer());
+    }
+    if (res.ok || res.status === 404 || res.status === 405) {
+      return reqJson<DualIsosurfaceResult>(`${path}?${q}`, { signal });
+    }
+    const error = await res.json().catch(() => null);
+    throw new Error(error?.error || `请求失败 (${res.status})`);
   },
 
   getManualInfo: () =>

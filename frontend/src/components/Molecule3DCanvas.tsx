@@ -1,3 +1,5 @@
+import { batchOpaque, createMoleculeTransforms, disposeObject, type AtomInstance, type BondInstance } from './canvas/moleculeInstances';
+import type { ColorStops } from '../utils/isosurfaceColoring';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { MolecularControls } from './MolecularControls';
@@ -60,6 +62,7 @@ import {
   DEFAULT_DIPOLE_STYLE,
   DEFAULT_PLANARITY_VISUAL,
   buildMeshGeometry,
+  updateMeshColors,
   chargeToHexColor,
   deviationToBwrHex,
   formatAtomSelectionRanges,
@@ -231,6 +234,7 @@ interface Molecule3DCanvasProps {
   /** Optional HUD label for the currently highlighted geometry element */
   highlightLabel?: string;
   /** Optional custom color scale (range + 3 stops) for BGR/BWR mapped surfaces */
+  espPalette?: { mode: string; stops: ColorStops };
   customColorScale?: CustomColorScaleConfig;
   /** Callback when user edits the colorbar range or stop colors */
   onColorScaleChange?: (cfg: CustomColorScaleConfig) => void;
@@ -301,6 +305,7 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
   onSelectFragmentAtoms,
   highlightedAtoms,
   highlightLabel,
+  espPalette,
   customColorScale,
   onColorScaleChange,
   vibrationalMode = null,
@@ -318,21 +323,11 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<MolecularControls | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
-  const atomMeshesRef = useRef<THREE.Mesh[]>([]);
+  const invalidate = useRef<() => void>(() => {});
+  useEffect(() => { invalidate.current(); });
   const centerOffsetRef = useRef<THREE.Vector3>(new THREE.Vector3());
-  const vibAtomsRef = useRef<{ mesh: THREE.Mesh; base: THREE.Vector3; dispIndex: number }[]>([]);
-  const vibBondsRef = useRef<
-    {
-      mesh: THREE.Mesh;
-      idx1: number;
-      idx2: number;
-      radius: number;
-      perpSign: number;
-      perpSep: number;
-      dashFrac: number;
-      lenScale: number;
-    }[]
-  >([]);
+  const vibAtomsRef = useRef<AtomInstance[]>([]);
+  const transformsRef = useRef<ReturnType<typeof createMoleculeTransforms> | null>(null);
   const vibModeRef = useRef<VibrationalMode | null>(vibrationalMode);
   const vibPlayingRef = useRef<boolean>(vibPlaying);
   const vibAmplitudeRef = useRef<number>(vibAmplitude);
@@ -590,6 +585,7 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
     cam.lookAt(0, 0, 0);
     cam.updateProjectionMatrix();
     ctrl.update();
+    invalidate.current();
   };
 
   // AI Agent & External Software Command Listener
@@ -758,11 +754,27 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
     fillLight.position.set(0, -10, 6);
     scene.add(fillLight);
 
+    let rafId = 0;
+    let wasVibrating = false;
+    const visible = () => !document.hidden && el.clientWidth > 10 && el.clientHeight > 10;
+    const schedule = () => {
+      if (!visible()) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+        vibLastTimeRef.current = 0;
+      } else if (!rafId) {
+        rafId = requestAnimationFrame(animate);
+      }
+    };
+    invalidate.current = schedule;
+    controls.onChange = schedule;
+    document.addEventListener('visibilitychange', schedule);
     let lastObservedW = 0;
     const ro = new ResizeObserver(() => {
       if (!containerRef.current || !rendererRef.current || !cameraRef.current) return;
       const w = containerRef.current.clientWidth;
       const h = containerRef.current.clientHeight;
+      schedule();
       if (w <= 10 || h <= 10) {
         lastObservedW = 0;
         return; // workspace is hidden (display: none)
@@ -793,10 +805,10 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
     window.addEventListener('wavecraft-workspace-switch', handleWorkspaceSwitch);
     window.addEventListener('wavecraft-fit-3d', handleWorkspaceSwitch);
 
-    let rafId = 0;
     const dir = new THREE.Vector3();
     const animate = () => {
-      rafId = requestAnimationFrame(animate);
+      rafId = 0;
+      if (!visible()) return;
       const ctrl = controlsRef.current;
       if (autoRotateRef.current && camera && ctrl) {
         const offset = camera.position.clone().sub(ctrl.target);
@@ -840,8 +852,8 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
 
       // 4. GaussView-style vibrational normal-mode oscillation (zero allocation, preserves camera)
       const activeMode = vibModeRef.current;
-      const vAtoms = vibAtomsRef.current;
-      if (vAtoms.length > 0) {
+      if (activeMode || wasVibrating) {
+        wasVibrating = !!activeMode;
         const nowMs = performance.now();
         const dt = vibLastTimeRef.current > 0 ? Math.min(0.05, (nowMs - vibLastTimeRef.current) / 1000) : 0;
         vibLastTimeRef.current = nowMs;
@@ -863,66 +875,26 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
         }
         const scale = activeMode ? (0.55 * Math.max(0.05, vibAmplitudeRef.current) * sinVal) / maxDisp : 0;
 
-        for (let i = 0; i < vAtoms.length; i++) {
-          const item = vAtoms[i];
-          if (activeMode && item.dispIndex < activeMode.displacements.length) {
-            const d = activeMode.displacements[item.dispIndex];
-            item.mesh.position.set(
-              item.base.x + d[0] * scale,
-              item.base.y + d[1] * scale,
-              item.base.z + d[2] * scale
-            );
-          } else {
-            item.mesh.position.copy(item.base);
-          }
-        }
-
-        const vBonds = vibBondsRef.current;
-        if (vBonds.length > 0) {
-          const upVec = new THREE.Vector3(0, 1, 0);
-          const dVec = new THREE.Vector3();
-          const uVec = new THREE.Vector3();
-          const midVec = new THREE.Vector3();
-          const refAx = new THREE.Vector3();
-          const pVec = new THREE.Vector3();
-          for (let i = 0; i < vBonds.length; i++) {
-            const b = vBonds[i];
-            const a1 = vAtoms[b.idx1];
-            const a2 = vAtoms[b.idx2];
-            if (!a1 || !a2) continue;
-            const p1 = a1.mesh.position;
-            const p2 = a2.mesh.position;
-            dVec.subVectors(p2, p1);
-            const len = dVec.length();
-            if (len < 1e-4) continue;
-            uVec.copy(dVec).divideScalar(len);
-            b.mesh.quaternion.setFromUnitVectors(upVec, uVec);
-            midVec.addVectors(p1, p2).multiplyScalar(0.5);
-            if (b.dashFrac !== 0) {
-              midVec.addScaledVector(uVec, b.dashFrac * len);
-            }
-            if (b.perpSign !== 0 && b.perpSep > 0) {
-              refAx.set(Math.abs(uVec.z) < 0.9 ? 0 : 1, 0, Math.abs(uVec.z) < 0.9 ? 1 : 0);
-              pVec.crossVectors(uVec, refAx).normalize();
-              midVec.addScaledVector(pVec, b.perpSign * b.perpSep);
-            }
-            b.mesh.position.copy(midVec);
-            b.mesh.scale.set(b.radius, len * b.lenScale, b.radius);
-          }
-        }
+        transformsRef.current?.(activeMode, scale);
       }
 
       renderer.render(scene, camera);
+      if (autoRotateRef.current || (activeMode && vibPlayingRef.current)) schedule();
     };
-    animate();
+    schedule();
 
     return () => {
       cancelAnimationFrame(rafId);
       ro.disconnect();
       window.removeEventListener('wavecraft-workspace-switch', handleWorkspaceSwitch);
       window.removeEventListener('wavecraft-fit-3d', handleWorkspaceSwitch);
-      controlsRef.current?.dispose();
+      document.removeEventListener('visibilitychange', schedule);
+      invalidate.current = () => {};
+      controls.dispose();
+      disposeObject(scene);
+      transformsRef.current = null;
       renderer.dispose();
+      renderer.domElement.remove();
       rendererRef.current = null;
       sceneRef.current = null;
       controlsRef.current = null;
@@ -939,6 +911,15 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
   }, [rotationMode, dragAction, selectMode]);
 
 
+  const positiveGeometry = useRef<THREE.BufferGeometry | null>(null);
+  useEffect(() => {
+    const colors = isosurface?.positive.colors;
+    const geom = positiveGeometry.current;
+    if (colors && geom && geom.getAttribute('position').count * 3 === colors.length) {
+      updateMeshColors(geom, colors);
+    }
+  }, [isosurface?.positive.colors]);
+
   // Populate / update geometry when molecule, style, charges, or isosurface changes
   useEffect(() => {
     const scene = sceneRef.current;
@@ -946,29 +927,19 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
     const controls = controlsRef.current;
     if (!scene || !camera || !controls) return;
 
+    positiveGeometry.current = null;
     // Remove previous dynamic group
     const prevGroup = scene.getObjectByName('wavecraft-mol-group');
     if (prevGroup) {
-      prevGroup.traverse((obj) => {
-        if ((obj as THREE.Mesh).geometry) (obj as THREE.Mesh).geometry.dispose();
-        const mat = (obj as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
-        const disposeMat = (m: THREE.Material) => {
-          if ((m as THREE.SpriteMaterial).map) {
-            (m as THREE.SpriteMaterial).map?.dispose();
-          }
-          m.dispose();
-        };
-        if (Array.isArray(mat)) mat.forEach(disposeMat);
-        else if (mat) disposeMat(mat);
-      });
+      disposeObject(prevGroup);
       scene.remove(prevGroup);
     }
 
     const group = new THREE.Group();
     group.name = 'wavecraft-mol-group';
-    atomMeshesRef.current = [];
-    vibAtomsRef.current = [];
-    vibBondsRef.current = [];
+    const atomItems: AtomInstance[] = [];
+    const bondItems: BondInstance[] = [];
+    vibAtomsRef.current = atomItems;
     const atomArrayIdxByNum = new Map<number, number>();
     pickableObjectsRef.current = [];
     labelsRef.current = [];
@@ -1016,7 +987,11 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
       }
     }
 
-    // Atoms
+    const atomFinish = {
+      roughness: hasPlanarityColor ? 0.22 : 0.25,
+      metalness: hasPlanarityColor ? 0.08 : 0.15,
+    };
+    const bondFinish = { roughness: 0.35, metalness: 0.2 };
     for (const atom of atoms) {
       let radius = Math.max(0.22, atom.covalent_radius * 0.42);
       if (style === 'spacefill') radius = atom.vdw_radius * 0.72;
@@ -1037,34 +1012,28 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
               : new THREE.Color(atom.color || '#94a3b8').getHex();
 
       const isSelected = selectedIndices.includes(atom.index);
-      const mat = new THREE.MeshStandardMaterial({
-        color: colorHex,
-        roughness: hasPlanarityColor ? 0.22 : 0.25,
-        metalness: hasPlanarityColor ? 0.08 : 0.15,
-        transparent: atomOpacity < 0.999,
-        opacity: atomOpacity,
-        depthWrite: atomOpacity >= 0.5,
-        emissive: isSelected ? new THREE.Color('#38bdf8') : new THREE.Color(0x000000),
-        emissiveIntensity: isSelected ? 0.55 : 0.0,
-      });
-
-      const mesh = new THREE.Mesh(sphereGeo, mat);
-      mesh.position.set(atom.x - center.x, atom.y - center.y, atom.z - center.z);
-      mesh.scale.setScalar(radius);
-      mesh.userData = { atomIndex: atom.index };
-      group.add(mesh);
-      atomArrayIdxByNum.set(atom.index, vibAtomsRef.current.length);
-      vibAtomsRef.current.push({
-        mesh,
-        base: mesh.position.clone(),
-        dispIndex: vibAtomsRef.current.length,
-      });
-      atomMeshesRef.current.push(mesh);
-      pickableObjectsRef.current.push(mesh);
+      const item: AtomInstance = {
+        index: atom.index, color: colorHex, radius, dispIndex: atomItems.length,
+        base: new THREE.Vector3(atom.x, atom.y, atom.z).sub(center),
+        position: new THREE.Vector3(),
+      };
+      atomArrayIdxByNum.set(atom.index, atomItems.length);
+      atomItems.push(item);
+      if (isSelected || atomOpacity < 0.999 || (outlineMat && dev !== undefined)) {
+        const mat = new THREE.MeshStandardMaterial({
+          ...atomFinish, color: colorHex,
+          transparent: atomOpacity < 0.999, opacity: atomOpacity, depthWrite: atomOpacity >= 0.5,
+          emissive: isSelected ? 0x38bdf8 : 0, emissiveIntensity: isSelected ? 0.55 : 0,
+        });
+        item.mesh = new THREE.Mesh(sphereGeo, mat);
+        item.mesh.userData.atomIndex = atom.index;
+        group.add(item.mesh);
+        pickableObjectsRef.current.push(item.mesh);
+      }
 
       if (outlineMat && dev !== undefined) {
         const outlineMesh = new THREE.Mesh(sphereGeo, outlineMat);
-        outlineMesh.position.copy(mesh.position);
+        item.outline = outlineMesh;
         outlineMesh.scale.setScalar(radius * 1.11);
         group.add(outlineMesh);
       }
@@ -1076,7 +1045,7 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
           side: THREE.DoubleSide,
         });
         const ring = new THREE.Mesh(ringGeo, ringMat);
-        ring.position.copy(mesh.position);
+        item.ring = ring;
         ring.userData = { atomIndex: atom.index, isSelectionRing: true };
         group.add(ring);
         pickableObjectsRef.current.push(ring);
@@ -1085,33 +1054,16 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
 
     // Bonds
     if (style !== 'spacefill') {
-      const atomMap = new Map(atoms.map((a) => [a.index, a]));
-      const up = new THREE.Vector3(0, 1, 0);
-
       for (const bond of bonds) {
-        const a1 = atomMap.get(bond.atom1);
-        const a2 = atomMap.get(bond.atom2);
-        if (!a1 || !a2) continue;
-
-        const p1 = new THREE.Vector3(a1.x - center.x, a1.y - center.y, a1.z - center.z);
-        const p2 = new THREE.Vector3(a2.x - center.x, a2.y - center.y, a2.z - center.z);
-        const dir = new THREE.Vector3().subVectors(p2, p1);
-        const len = dir.length();
-        if (len < 1e-4) continue;
-
-        const mid = new THREE.Vector3().addVectors(p1, p2).multiplyScalar(0.5);
+        const idx1 = atomArrayIdxByNum.get(bond.atom1);
+        const idx2 = atomArrayIdxByNum.get(bond.atom2);
+        if (idx1 === undefined || idx2 === undefined) continue;
+        if (atomItems[idx1].base.distanceTo(atomItems[idx2].base) < 1e-4) continue;
         const key =
           bond.atom1 < bond.atom2
             ? `${bond.atom1}-${bond.atom2}`
             : `${bond.atom2}-${bond.atom1}`;
         const realOrder = bondOrderMap.get(key) ?? bond.order;
-
-        const unitDir = dir.clone().normalize();
-        const quat = new THREE.Quaternion().setFromUnitVectors(up, unitDir);
-
-        // Build a stable perpendicular vector in the local molecular plane (if neighbor exists)
-        const refAxis = Math.abs(unitDir.z) < 0.9 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0);
-        const perp = new THREE.Vector3().crossVectors(unitDir, refAxis).normalize();
 
         const baseRadius =
           style === 'wireframe'
@@ -1128,71 +1080,39 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
           fs1?.color && fs2?.color && fs1.color.toLowerCase() === fs2.color.toLowerCase()
             ? new THREE.Color(fs1.color).getHex()
             : null;
-        const mat = new THREE.MeshStandardMaterial({
-          color: sameFragColor ?? (hasExplicitOrder && realOrder >= 1.4 ? 0x38bdf8 : 0x64748b),
-          roughness: 0.35,
-          metalness: 0.2,
-          transparent: bondOpacity < 0.999,
-          opacity: bondOpacity,
-          depthWrite: bondOpacity >= 0.5,
-        });
-
-        const bi1 = atomArrayIdxByNum.get(bond.atom1);
-        const bi2 = atomArrayIdxByNum.get(bond.atom2);
-        const addCyl = (
-          offsetVec: THREE.Vector3,
-          radius: number,
-          segLen: number,
-          centerPos: THREE.Vector3 = mid,
-          perpSign = 0,
-          perpSep = 0,
-          dashFrac = 0,
-          lenScale = 1.0
-        ) => {
-          const cyl = new THREE.Mesh(cylGeo, mat);
-          cyl.position.copy(centerPos).add(offsetVec);
-          cyl.quaternion.copy(quat);
-          cyl.scale.set(radius, segLen, radius);
-          group.add(cyl);
-          if (bi1 !== undefined && bi2 !== undefined) {
-            vibBondsRef.current.push({
-              mesh: cyl,
-              idx1: bi1,
-              idx2: bi2,
-              radius,
-              perpSign,
-              perpSep,
-              dashFrac,
-              lenScale,
-            });
-          }
+        const color = sameFragColor ?? (hasExplicitOrder && realOrder >= 1.4 ? 0x38bdf8 : 0x64748b);
+        const material = bondOpacity < 0.999 ? new THREE.MeshStandardMaterial({
+          ...bondFinish, color, transparent: true, opacity: bondOpacity, depthWrite: bondOpacity >= 0.5,
+        }) : undefined;
+        const addCyl = (radius: number, offset = 0, lenScale = 1, dashFrac = 0) => {
+          const mesh = material && new THREE.Mesh(cylGeo, material);
+          if (mesh) group.add(mesh);
+          bondItems.push({ idx1, idx2, color, mesh, radius, offset, lenScale, dashFrac });
         };
 
         if (showBondOrders && style !== 'licorice' && realOrder >= 2.5) {
           // Triple bond: 3 parallel cylinders
           const r = baseRadius * 0.58;
           const sep = r * 2.25;
-          addCyl(new THREE.Vector3(0, 0, 0), r, len, mid, 0, 0, 0, 1.0);
-          addCyl(perp.clone().multiplyScalar(sep), r, len * 0.92, mid, 1, sep, 0, 0.92);
-          addCyl(perp.clone().multiplyScalar(-sep), r, len * 0.92, mid, -1, sep, 0, 0.92);
+          addCyl(r);
+          addCyl(r, sep, 0.92);
+          addCyl(r, -sep, 0.92);
         } else if (showBondOrders && style !== 'licorice' && realOrder >= 1.75) {
           // Double bond: 2 parallel cylinders
           const r = baseRadius * 0.68;
           const sep = r * 1.45;
-          addCyl(perp.clone().multiplyScalar(sep), r, len * 0.95, mid, 1, sep, 0, 0.95);
-          addCyl(perp.clone().multiplyScalar(-sep), r, len * 0.95, mid, -1, sep, 0, 0.95);
+          addCyl(r, sep, 0.95);
+          addCyl(r, -sep, 0.95);
         } else if (showBondOrders && style !== 'licorice' && realOrder >= 1.25) {
           // Aromatic / conjugated 1.5 bond: 1 solid + 1 dashed parallel cylinder
           const r = baseRadius * 0.68;
           const sep = r * 1.4;
-          addCyl(perp.clone().multiplyScalar(sep), r, len, mid, 1, sep, 0, 1.0);
+          addCyl(r, sep, 1.0);
           const dashCount = 4;
-          const dashLen = (len * 0.78) / (dashCount * 2 - 1);
           const dashLenFrac = 0.78 / (dashCount * 2 - 1);
           for (let d = 0; d < dashCount; d++) {
             const frac = -0.39 + (d / Math.max(1, dashCount - 1)) * 0.78;
-            const dashCenter = mid.clone().addScaledVector(unitDir, frac * len);
-            addCyl(perp.clone().multiplyScalar(-sep), r * 0.78, dashLen, dashCenter, -1, sep, frac, dashLenFrac);
+            addCyl(r * 0.78, -sep, dashLenFrac, frac);
           }
         } else {
           // Single bond (uniform radius unless explicit quantum bondOrders overlay is active)
@@ -1204,10 +1124,19 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
                 : hasExplicitOrder
                   ? Math.min(0.16, 0.075 + Math.max(0, realOrder - 0.5) * 0.035)
                   : 0.092;
-          addCyl(new THREE.Vector3(0, 0, 0), bondRadius, len, mid, 0, 0, 0, 1.0);
+          addCyl(bondRadius);
         }
       }
     }
+
+    const spheres = batchOpaque(group, sphereGeo, atomFinish, atomItems);
+    if (spheres) {
+      spheres.userData.atomIndices = atomItems.filter(a => !a.mesh).map(a => a.index);
+      pickableObjectsRef.current.push(spheres);
+    }
+    const cylinders = batchOpaque(group, cylGeo, bondFinish, bondItems);
+    transformsRef.current = createMoleculeTransforms(atomItems, bondItems, spheres, cylinders);
+    transformsRef.current(null, 0);
 
     // Synchronized Table -> 3D Geometry Highlight (1=atom, 2=bond, 3=angle, 4=dihedral)
     if (highlightedAtoms && highlightedAtoms.length >= 1) {
@@ -1371,6 +1300,7 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
       if (isosurface.positive && isosurface.positive.triangle_count > 0) {
         const hasColors = !!(isosurface.positive.colors && isosurface.positive.colors.length > 0);
         const posGeom = buildMeshGeometry(isosurface.positive);
+        positiveGeometry.current = posGeom;
         const posColorHex = new THREE.Color(isoPosColor || '#0ea5e9').getHex();
         addIsosurfaceLayer(posGeom, posColorHex, hasColors);
       }
@@ -1668,7 +1598,11 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
     chargeMap,
     bondOrderMap,
     selectedIndices,
-    isosurface,
+    isosurface?.positive.positions,
+    isosurface?.positive.indices,
+    isosurface?.positive.normals,
+    !!isosurface?.positive.colors?.length,
+    isosurface?.negative,
     showIso,
     isoOpacity,
     isoPosColor,
@@ -1697,11 +1631,7 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
     if (!scene) return;
     if (vibArrowsGroupRef.current) {
       scene.remove(vibArrowsGroupRef.current);
-      vibArrowsGroupRef.current.traverse((obj) => {
-        if ((obj as THREE.Mesh).geometry) (obj as THREE.Mesh).geometry.dispose();
-        const m = (obj as THREE.Mesh).material;
-        if (m) (Array.isArray(m) ? m : [m]).forEach((mat) => mat.dispose());
-      });
+      disposeObject(vibArrowsGroupRef.current);
       vibArrowsGroupRef.current = null;
     }
     if (!vibrationalMode || !vibShowVectors || vibAtomsRef.current.length === 0) return;
@@ -1738,6 +1668,7 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
     return () => {
       if (vibArrowsGroupRef.current === arrowGroup) {
         scene.remove(arrowGroup);
+        disposeObject(arrowGroup);
         vibArrowsGroupRef.current = null;
       }
     };
@@ -1772,6 +1703,7 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
     cam.position.add(shift);
     ctrl.target.add(shift);
     ctrl.update();
+    invalidate.current();
   };
 
   const nudgeZoom = (factor: number) => {
@@ -1784,6 +1716,7 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
     offset.setLength(newLen);
     cam.position.copy(ctrl.target).add(offset);
     ctrl.update();
+    invalidate.current();
   };
 
   const recenterOrigin = () => {
@@ -1799,7 +1732,7 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
     if (selectMode !== 'none') return;
     const el = containerRef.current;
     const cam = cameraRef.current;
-    if (!el || !cam || atomMeshesRef.current.length === 0) return;
+    if (!el || !cam || vibAtomsRef.current.length === 0) return;
 
     const rect = el.getBoundingClientRect();
     const mouse = new THREE.Vector2(
@@ -1810,7 +1743,9 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
     raycaster.setFromCamera(mouse, cam);
     const hits = raycaster.intersectObjects(pickableObjectsRef.current, false);
     if (hits.length > 0) {
-      const atomIdx = hits[0].object.userData?.atomIndex as number | undefined;
+      const { object, instanceId } = hits[0];
+      const atomIdx: number | undefined = instanceId === undefined
+        ? object.userData.atomIndex : object.userData.atomIndices[instanceId];
       if (atomIdx !== undefined) {
         const multi = e.ctrlKey || e.metaKey || e.shiftKey;
         commitSelection((prev) => {
@@ -1936,6 +1871,7 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
     cam.position.set(maxR * 2.0, maxR * 1.15, maxR * 2.5);
     ctrl.target.set(0, 0, 0);
     ctrl.update();
+    invalidate.current();
   };
 
   const exportSnapshot = (
@@ -2023,6 +1959,7 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
           minAu,
           maxAu,
           colorScale: isosurface?.color_scale === 'bwr' ? 'bwr' : 'bgr',
+          stops: espPalette?.stops,
           secondaryUnit: espSecondaryUnit,
           darkText: bgMode !== 'dark',
           scaleFactor: effectiveScale,
@@ -2052,7 +1989,7 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
     const scaleType: 'bwr' | 'bgr' = isosurface?.color_scale === 'bgr' ? 'bgr' : 'bwr';
     const [minAu, maxAu] = isosurface?.color_range ??
       (scaleType === 'bwr' ? [-0.042, 0.028] : [-0.04, 0.02]);
-    const url = renderStandaloneColorbarPng(minAu, maxAu, scaleType, espSecondaryUnit, pubBgMode);
+    const url = renderStandaloneColorbarPng(minAu, maxAu, scaleType, espSecondaryUnit, pubBgMode, espPalette?.stops);
     if (!url) return;
     const a = document.createElement('a');
     a.href = url;
@@ -2958,7 +2895,7 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
           return (
             <div className="absolute top-3 right-3 pointer-events-auto bg-[#0a101e]/96 border border-slate-700/85 rounded-xl p-2.5 shadow-xl flex flex-col gap-1.5 w-60">
               <div className="flex items-center justify-between text-[11px] font-semibold text-slate-100">
-                <span>ESP 静电势双单位 BWR</span>
+                <span>ESP 静电势双单位 {espPalette?.mode === 'custom' ? '自定义' : espPalette ? 'BGR' : 'BWR'}</span>
                 <button
                   onClick={() =>
                     setEspSecondaryUnit((u) => (u === 'a.u.' ? 'eV' : 'a.u.'))
@@ -2979,7 +2916,8 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
                 className="h-3 rounded-full w-full border border-slate-700/60 shadow-inner"
                 style={{
                   background:
-                    'linear-gradient(to right, #1a1aff 0%, #ffffff 50%, #ff1a1a 100%)',
+                    espPalette ? `linear-gradient(to right, ${espPalette.stops.join(',')})`
+                      : 'linear-gradient(to right, #1a1aff 0%, #ffffff 50%, #ff1a1a 100%)',
                 }}
               />
               {/* Secondary ticks: a.u. or eV */}

@@ -29,6 +29,7 @@ export class MolecularControls {
   domElement: HTMLElement;
   target: THREE.Vector3 = new THREE.Vector3(0, 0, 0);
 
+  onChange?: () => void;
   enabled: boolean = true;
   rotateSpeed: number = 1.0;
   panSpeed: number = 1.0;
@@ -148,6 +149,7 @@ export class MolecularControls {
     this.activePointerId = null;
     this.activeAction = null;
     this.panVelocity.set(0, 0);
+    this.onChange?.();
 
     window.removeEventListener('pointermove', this.onPointerMoveBound);
     window.removeEventListener('pointerup', this.onPointerUpBound);
@@ -168,6 +170,7 @@ export class MolecularControls {
    * Completely immune to gimbal lock, polar clipping, and inverted drag directions.
    */
   rotate(deltaX: number, deltaY: number) {
+    this.onChange?.();
     const el = this.domElement;
     const w = el.clientWidth || window.innerWidth || 800;
     const h = el.clientHeight || window.innerHeight || 600;
@@ -263,6 +266,7 @@ export class MolecularControls {
 
     cam.position.add(panOffset);
     target.add(panOffset);
+    this.onChange?.();
   }
 
   /**
@@ -278,6 +282,7 @@ export class MolecularControls {
     const newDist = Math.max(this.minDistance, Math.min(dist * scale, this.maxDistance));
     eye.setLength(newDist);
     cam.position.copy(target).add(eye);
+    this.onChange?.();
   }
 
   zoomIn() {

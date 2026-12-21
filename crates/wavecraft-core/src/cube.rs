@@ -214,6 +214,9 @@ pub struct IsosurfaceMesh {
     pub normals: Vec<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub colors: Option<Vec<f32>>,
+    /// Raw mapped field values in the color cube's physical units.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scalars: Option<Vec<f32>>,
     pub indices: Vec<u32>,
     pub vertex_count: usize,
     pub triangle_count: usize,
@@ -287,6 +290,61 @@ pub struct DualIsosurfaceResult {
     pub color_range: Option<[f64; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface_value_range: Option<[f64; 2]>,
+}
+
+/// WCISO001: 8-byte magic, little-endian u32 UTF-8 JSON length, JSON, zero padding
+/// to a multiple of four bytes, then positive and (if present) negative lobes.
+/// Each lobe stores little-endian positions and normals (3V f32 each), indices
+/// (3T u32), optional scalars (V f32), and optional sRGB colors (3V f32).
+pub fn encode_dual_isosurface_binary(
+    surface: &DualIsosurfaceResult,
+    include_colors: bool,
+) -> Vec<u8> {
+    let has_colors =
+        |m: &IsosurfaceMesh| m.colors.is_some() && (include_colors || m.scalars.is_none());
+    let describe = |m: &IsosurfaceMesh| {
+        serde_json::json!({
+            "vertex_count": m.vertex_count,
+            "triangle_count": m.triangle_count,
+            "has_scalars": m.scalars.is_some(),
+            "has_colors": has_colors(m),
+        })
+    };
+    let header = serde_json::json!({
+        "isovalue": surface.isovalue,
+        "metadata": surface.metadata,
+        "color_scale": surface.color_scale,
+        "surface_value_range": surface.surface_value_range,
+        "color_range": surface.color_range,
+        "positive": describe(&surface.positive),
+        "negative": surface.negative.as_ref().map(describe),
+    })
+    .to_string();
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"WCISO001");
+    bytes.extend_from_slice(&(header.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(header.as_bytes());
+    bytes.resize(bytes.len().next_multiple_of(4), 0);
+    for mesh in std::iter::once(&surface.positive).chain(&surface.negative) {
+        let colors = mesh.colors.as_ref().filter(|_| has_colors(mesh));
+        bytes.reserve(
+            4 * (mesh.positions.len()
+                + mesh.normals.len()
+                + mesh.indices.len()
+                + mesh.scalars.as_ref().map_or(0, Vec::len)
+                + colors.map_or(0, Vec::len)),
+        );
+        for &x in mesh.positions.iter().chain(&mesh.normals) {
+            bytes.extend_from_slice(&x.to_le_bytes());
+        }
+        for &i in &mesh.indices {
+            bytes.extend_from_slice(&i.to_le_bytes());
+        }
+        for &x in mesh.scalars.iter().chain(colors).flatten() {
+            bytes.extend_from_slice(&x.to_le_bytes());
+        }
+    }
+    bytes
 }
 
 #[derive(Debug, Clone)]
@@ -851,11 +909,15 @@ impl CubeData {
 
     /// Trilinear interpolation supporting arbitrary orthogonal and non-orthogonal 3x3 lattice vectors.
     pub fn sample_at(&self, x: f64, y: f64, z: f64) -> f64 {
+        self.sample_at_with_inv(x, y, z, invert_3x3_cols(&self.axes).as_ref())
+    }
+
+    fn sample_at_with_inv(&self, x: f64, y: f64, z: f64, inv: Option<&[[f64; 3]; 3]>) -> f64 {
         let dx = x - self.origin[0];
         let dy = y - self.origin[1];
         let dz = z - self.origin[2];
 
-        let Some(inv) = invert_3x3_cols(&self.axes) else {
+        let Some(inv) = inv else {
             return 0.0;
         };
 
@@ -1049,6 +1111,7 @@ impl CubeData {
                     positions: Vec::new(),
                     normals: Vec::new(),
                     colors: None,
+                    scalars: color_cube.map(|_| Vec::new()),
                     indices: Vec::new(),
                     vertex_count: 0,
                     triangle_count: 0,
@@ -1065,7 +1128,8 @@ impl CubeData {
 
         let mut positions: Vec<f32> = Vec::new();
         let mut normals: Vec<f32> = Vec::new();
-        let mut sampled_vals: Vec<f64> = Vec::new();
+        let color_inv = color_cube.and_then(|cc| invert_3x3_cols(&cc.axes));
+        let mut sampled_vals = Vec::new();
         let mut indices: Vec<u32> = Vec::new();
         let mut surf_min = f64::INFINITY;
         let mut surf_max = f64::NEG_INFINITY;
@@ -1099,138 +1163,165 @@ impl CubeData {
 
         let sign = if negate { -1.0f64 } else { 1.0f64 };
 
-        let mut ix = 0;
-        while ix + stride < nx {
-            let mut iy = 0;
-            while iy + stride < ny {
-                let mut iz = 0;
-                while iz + stride < nz {
-                    let mut vals = [0.0f64; 8];
-                    let mut cube_index = 0usize;
-
-                    for c in 0..8 {
-                        let gx = ix + CORNER_OFFSETS[c][0] * stride;
-                        let gy = iy + CORNER_OFFSETS[c][1] * stride;
-                        let gz = iz + CORNER_OFFSETS[c][2] * stride;
-                        let v = self.get(gx, gy, gz) * sign;
-                        vals[c] = v;
-                        if v < isovalue {
-                            cube_index |= 1 << c;
+        // Cache an edge at its lower endpoint, keyed by axis. Only Y/Z edges
+        // on the far face survive into the next X slab.
+        const UNUSED: [u32; 3] = [u32::MAX; 3];
+        let cells = [nx, ny, nz].map(|n| (n - 1) / stride);
+        let width = cells[2] + 1;
+        let mut near = vec![UNUSED; (cells[1] + 1) * width];
+        let mut far = near.clone();
+        const BLOCK: usize = 8;
+        let mut active = Vec::new();
+        for x in 0..cells[0] {
+            std::mem::swap(&mut near, &mut far);
+            far.fill(UNUSED);
+            if x % BLOCK == 0 {
+                // Include the far grid plane on every axis. Equality belongs
+                // to the high side, just as in the cube index below.
+                active.clear();
+                for y in (0..cells[1]).step_by(BLOCK) {
+                    for z in (0..cells[2]).step_by(BLOCK) {
+                        let end_y = (y + BLOCK).min(cells[1]);
+                        let end_z = (z + BLOCK).min(cells[2]);
+                        let below = |i, j, k| {
+                            self.get(i * stride, j * stride, k * stride) * sign < isovalue
+                        };
+                        let first = below(x, y, z);
+                        let crosses = (x..=(x + BLOCK).min(cells[0])).any(|i| {
+                            (y..=end_y).any(|j| (z..=end_z).any(|k| below(i, j, k) != first))
+                        });
+                        if crosses {
+                            active.push((y..end_y, z..end_z));
                         }
                     }
+                }
+            }
+            let ix = x * stride;
+            for (ys, zs) in &active {
+                for y in ys.clone() {
+                    let iy = y * stride;
+                    for z in zs.clone() {
+                        let iz = z * stride;
+                        let mut vals = [0.0f64; 8];
+                        let mut cube_index = 0usize;
 
-                    let edges = EDGE_TABLE[cube_index];
-                    if edges == 0 {
-                        iz += stride;
-                        continue;
-                    }
+                        for c in 0..8 {
+                            let gx = ix + CORNER_OFFSETS[c][0] * stride;
+                            let gy = iy + CORNER_OFFSETS[c][1] * stride;
+                            let gz = iz + CORNER_OFFSETS[c][2] * stride;
+                            let v = self.get(gx, gy, gz) * sign;
+                            vals[c] = v;
+                            if v < isovalue {
+                                cube_index |= 1 << c;
+                            }
+                        }
 
-                    let mut c_pos = [[0.0f64; 3]; 8];
-                    let mut c_norm = [[0.0f64; 3]; 8];
-                    for c in 0..8 {
-                        let gx = ix + CORNER_OFFSETS[c][0] * stride;
-                        let gy = iy + CORNER_OFFSETS[c][1] * stride;
-                        let gz = iz + CORNER_OFFSETS[c][2] * stride;
-                        c_pos[c] = self.voxel_pos(gx as f64, gy as f64, gz as f64);
-                        let g = self.gradient_at(gx, gy, gz, inv_axes.as_ref());
-                        c_norm[c] = [g[0] * sign, g[1] * sign, g[2] * sign];
-                    }
+                        let edges = EDGE_TABLE[cube_index];
+                        if edges == 0 {
+                            continue;
+                        }
 
-                    let mut vert_list = [[0.0f64; 3]; 12];
-                    let mut norm_list = [[0.0f64; 3]; 12];
-
-                    for e in 0..12 {
-                        if (edges & (1 << e)) != 0 {
-                            let c1 = EDGE_CONN[e][0];
-                            let c2 = EDGE_CONN[e][1];
-                            let v1 = vals[c1];
-                            let v2 = vals[c2];
-                            let mu = if (v2 - v1).abs() < 1e-12 {
-                                0.5
+                        let mut vertex = [0u32; 12];
+                        for (e, &[a, b]) in EDGE_CONN.iter().enumerate() {
+                            if edges & (1 << e) == 0 {
+                                continue;
+                            }
+                            let p = CORNER_OFFSETS[a];
+                            let q = CORNER_OFFSETS[b];
+                            let axis = if p[0] != q[0] {
+                                0
+                            } else if p[1] != q[1] {
+                                1
                             } else {
-                                ((isovalue - v1) / (v2 - v1)).clamp(0.0, 1.0)
+                                2
                             };
-                            for k in 0..3 {
-                                vert_list[e][k] =
-                                    c_pos[c1][k] + mu * (c_pos[c2][k] - c_pos[c1][k]);
-                                norm_list[e][k] =
-                                    c_norm[c1][k] + mu * (c_norm[c2][k] - c_norm[c1][k]);
-                            }
-                            let nlen = (norm_list[e][0] * norm_list[e][0]
-                                + norm_list[e][1] * norm_list[e][1]
-                                + norm_list[e][2] * norm_list[e][2])
-                                .sqrt();
-                            if nlen > 1e-12 {
-                                norm_list[e][0] /= nlen;
-                                norm_list[e][1] /= nlen;
-                                norm_list[e][2] /= nlen;
+                            let slab = if p[0].min(q[0]) == 0 {
+                                &mut near
                             } else {
-                                norm_list[e] = [0.0, 0.0, 1.0];
-                            }
-                        }
-                    }
-
-                    let tri_row = &TRI_TABLE[cube_index];
-                    let mut t = 0;
-                    while t + 2 < 16 && tri_row[t] != -1 {
-                        let e0 = tri_row[t] as usize;
-                        let mut e1 = tri_row[t + 1] as usize;
-                        let mut e2 = tri_row[t + 2] as usize;
-
-                        // Ensure outward-facing counter-clockwise triangle winding matches vertex normal
-                        let v0 = vert_list[e0];
-                        let v1 = vert_list[e1];
-                        let v2 = vert_list[e2];
-                        let ab = [v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2]];
-                        let ac = [v2[0] - v0[0], v2[1] - v0[1], v2[2] - v0[2]];
-                        let face_n = [
-                            ab[1] * ac[2] - ab[2] * ac[1],
-                            ab[2] * ac[0] - ab[0] * ac[2],
-                            ab[0] * ac[1] - ab[1] * ac[0],
-                        ];
-                        let avg_n = [
-                            norm_list[e0][0] + norm_list[e1][0] + norm_list[e2][0],
-                            norm_list[e0][1] + norm_list[e1][1] + norm_list[e2][1],
-                            norm_list[e0][2] + norm_list[e1][2] + norm_list[e2][2],
-                        ];
-                        let dot = face_n[0] * avg_n[0] + face_n[1] * avg_n[1] + face_n[2] * avg_n[2];
-                        if dot < 0.0 {
-                            std::mem::swap(&mut e1, &mut e2);
-                        }
-
-                        let base = (positions.len() / 3) as u32;
-                        for &ei in &[e0, e1, e2] {
-                            let vp = vert_list[ei];
-                            let vn = norm_list[ei];
-                            positions.extend_from_slice(&[vp[0] as f32, vp[1] as f32, vp[2] as f32]);
-                            normals.extend_from_slice(&[vn[0] as f32, vn[1] as f32, vn[2] as f32]);
-                            if let Some(cc) = color_cube {
-                                let val = cc.sample_at(vp[0], vp[1], vp[2]);
-                                if val.is_finite() {
-                                    if val < surf_min {
-                                        surf_min = val;
-                                    }
-                                    if val > surf_max {
-                                        surf_max = val;
-                                    }
-                                    sampled_vals.push(val);
+                                &mut far
+                            };
+                            let key = (y + p[1].min(q[1])) * width + z + p[2].min(q[2]);
+                            let id = &mut slab[key][axis];
+                            if *id == u32::MAX {
+                                *id = (positions.len() / 3) as u32;
+                                let delta = vals[b] - vals[a];
+                                let mu = if delta.abs() < 1e-12 {
+                                    0.5
                                 } else {
-                                    sampled_vals.push(0.0);
+                                    ((isovalue - vals[a]) / delta).clamp(0.0, 1.0)
+                                };
+                                let endpoint = |[i, j, k]: [usize; 3]| {
+                                    let (i, j, k) =
+                                        (ix + i * stride, iy + j * stride, iz + k * stride);
+                                    (
+                                        self.voxel_pos(i as f64, j as f64, k as f64),
+                                        self.gradient_at(i, j, k, inv_axes.as_ref()),
+                                    )
+                                };
+                                let (pa, ga) = endpoint(p);
+                                let (pb, gb) = endpoint(q);
+                                let pos = [0, 1, 2].map(|k| pa[k] + mu * (pb[k] - pa[k]));
+                                let n = [0, 1, 2].map(|k| sign * (ga[k] + mu * (gb[k] - ga[k])));
+                                let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+                                positions.extend(pos.map(|v| v as f32));
+                                normals.extend(if len > 1e-12 {
+                                    n.map(|v| (v / len) as f32)
+                                } else {
+                                    [0., 0., 1.]
+                                });
+                                if let Some(cc) = color_cube {
+                                    let val = cc.sample_at_with_inv(
+                                        pos[0],
+                                        pos[1],
+                                        pos[2],
+                                        color_inv.as_ref(),
+                                    );
+                                    if val.is_finite() {
+                                        surf_min = surf_min.min(val);
+                                        surf_max = surf_max.max(val);
+                                        sampled_vals.push(val as f32);
+                                    } else {
+                                        sampled_vals.push(0.0);
+                                    }
                                 }
                             }
+                            vertex[e] = *id;
                         }
-                        indices.push(base);
-                        indices.push(base + 1);
-                        indices.push(base + 2);
 
-                        t += 3;
+                        let tri_row = &TRI_TABLE[cube_index];
+                        let mut t = 0;
+                        while t + 2 < 16 && tri_row[t] != -1 {
+                            let e0 = vertex[tri_row[t] as usize];
+                            let mut e1 = vertex[tri_row[t + 1] as usize];
+                            let mut e2 = vertex[tri_row[t + 2] as usize];
+                            // Wind the emitted triangle to match its outward gradient normals.
+                            let [v0, v1, v2] = [e0, e1, e2]
+                                .map(|i| [0, 1, 2].map(|k| positions[3 * i as usize + k] as f64));
+                            let ab = [v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2]];
+                            let ac = [v2[0] - v0[0], v2[1] - v0[1], v2[2] - v0[2]];
+                            let face_n = [
+                                ab[1] * ac[2] - ab[2] * ac[1],
+                                ab[2] * ac[0] - ab[0] * ac[2],
+                                ab[0] * ac[1] - ab[1] * ac[0],
+                            ];
+                            let avg_n = [0, 1, 2].map(|k| {
+                                (normals[3 * e0 as usize + k]
+                                    + normals[3 * e1 as usize + k]
+                                    + normals[3 * e2 as usize + k])
+                                    as f64
+                            });
+                            let dot =
+                                face_n[0] * avg_n[0] + face_n[1] * avg_n[1] + face_n[2] * avg_n[2];
+                            if dot < 0.0 {
+                                std::mem::swap(&mut e1, &mut e2);
+                            }
+
+                            indices.extend([e0, e1, e2]);
+                            t += 3;
+                        }
                     }
-
-                    iz += stride;
                 }
-                iy += stride;
             }
-            ix += stride;
         }
 
         let vertex_count = positions.len() / 3;
@@ -1267,9 +1358,11 @@ impl CubeData {
 
         let colors = if color_cube.is_some() {
             let is_bwr = color_mode.is_some_and(|m| m.eq_ignore_ascii_case("bwr"));
-            let bounds = applied_range.unwrap_or(if is_bwr { [-0.04, 0.04] } else { [-0.05, 0.05] });
+            let bounds =
+                applied_range.unwrap_or(if is_bwr { [-0.04, 0.04] } else { [-0.05, 0.05] });
             let mut rgb_buf = Vec::with_capacity(sampled_vals.len() * 3);
-            for val in sampled_vals {
+            for &sample in &sampled_vals {
+                let val = f64::from(sample);
                 let rgb = if let Some(stops) = custom_stops {
                     three_stop_color_map(val, bounds[0], bounds[1], stops)
                 } else if is_bwr {
@@ -1289,6 +1382,7 @@ impl CubeData {
                 positions,
                 normals,
                 colors,
+                scalars: color_cube.map(|_| sampled_vals),
                 indices,
                 vertex_count,
                 triangle_count,
@@ -1598,6 +1692,111 @@ const TRI_TABLE: [[i8; 16]; 256] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sphere() -> CubeData {
+        let values = (0..35usize.pow(3))
+            .map(|i| {
+                let [x, y, z] = [i / 1225, i / 35 % 35, i % 35].map(|v| v as f64 - 17.);
+                110. - x * x - y * y - z * z
+            })
+            .collect();
+        CubeData {
+            title: "球".into(),
+            comment: String::new(),
+            atoms: vec![],
+            dims: [35; 3],
+            origin: [0.; 3],
+            axes: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            values,
+            min_value: -757.,
+            max_value: 110.,
+        }
+    }
+
+    #[test]
+    fn shared_edges_preserve_unindexed_geometry() {
+        let mesh = sphere().extract_dual_isosurface(0.5).positive;
+        // Reference measurements from the unindexed extractor on this grid.
+        assert_eq!(mesh.indices.len(), 12552);
+        assert!((mesh.surface_area() / 1370.7869220380987 - 1.).abs() < 1e-6);
+        assert!((mesh.signed_volume() / 4766.910815222425 - 1.).abs() < 1e-6);
+        assert!(mesh
+            .indices
+            .iter()
+            .all(|&i| (i as usize) < mesh.vertex_count));
+        assert!((5.9..6.).contains(&(mesh.indices.len() as f64 / mesh.vertex_count as f64)));
+        for (p, n) in mesh
+            .positions
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(mesh.normals.as_chunks::<3>().0)
+        {
+            assert!((0..3).map(|i| (p[i] - 17.) * n[i]).sum::<f32>() > 0.);
+        }
+    }
+
+    #[test]
+    fn binary_lobes_round_trip() {
+        let cube = sphere();
+        let dual = cube.extract_dual_isosurface(0.5);
+        assert!(dual.has_negative);
+        let empty = cube.extract_dual_isosurface(1000.);
+        assert_eq!(empty.positive.vertex_count, 0);
+        let mapped = cube.extract_mapped_isosurface(0.5, Some(&cube), "bwr");
+        assert!(mapped
+            .positive
+            .scalars
+            .as_ref()
+            .unwrap()
+            .iter()
+            .all(|&v| v == 0.5));
+        for (surface, rgb) in [
+            (&empty, false),
+            (&dual, false),
+            (&mapped, false),
+            (&mapped, true),
+        ] {
+            let bytes = encode_dual_isosurface_binary(surface, rgb);
+            assert_eq!(&bytes[..8], b"WCISO001");
+            let end = 12 + u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+            let header: serde_json::Value = serde_json::from_slice(&bytes[12..end]).unwrap();
+            assert_eq!(header["isovalue"], surface.isovalue);
+            assert_eq!(header["negative"].is_null(), !surface.has_negative);
+            let (chunks, rem) = bytes[end.next_multiple_of(4)..].as_chunks::<4>();
+            assert!(rem.is_empty());
+            let mut words = chunks.iter();
+            for (key, mesh) in [
+                ("positive", Some(&surface.positive)),
+                ("negative", surface.negative.as_ref()),
+            ] {
+                let Some(mesh) = mesh else { continue };
+                let h = &header[key];
+                assert_eq!(h["vertex_count"], mesh.vertex_count);
+                assert_eq!(h["triangle_count"], mesh.triangle_count);
+                assert_eq!(h["has_scalars"], mesh.scalars.is_some());
+                assert_eq!(h["has_colors"], rgb && mesh.colors.is_some());
+                let expected = mesh
+                    .positions
+                    .iter()
+                    .chain(&mesh.normals)
+                    .map(|v| v.to_bits())
+                    .chain(mesh.indices.iter().copied())
+                    .chain(mesh.scalars.iter().flatten().map(|v| v.to_bits()))
+                    .chain(
+                        mesh.colors
+                            .iter()
+                            .filter(|_| rgb)
+                            .flatten()
+                            .map(|v| v.to_bits()),
+                    );
+                for word in expected {
+                    assert_eq!(*words.next().unwrap(), word.to_le_bytes());
+                }
+            }
+            assert_eq!(words.len(), 0);
+        }
+    }
 
     #[test]
     fn test_cube_parse_slice_and_marching_cubes() {

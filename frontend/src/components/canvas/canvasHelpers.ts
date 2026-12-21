@@ -141,22 +141,32 @@ export function chargeToHexColor(q: number): number {
   return c.getHex();
 }
 
+export function updateMeshColors(geom: THREE.BufferGeometry, colors: number[] | Float32Array) {
+  // The backend and palettes use sRGB. Three.js vertex attributes use linear RGB.
+  let attribute = geom.getAttribute('color');
+  if (!attribute) {
+    attribute = new THREE.BufferAttribute(new Float32Array(colors.length), 3);
+    geom.setAttribute('color', attribute);
+  }
+  for (let i = 0; i < colors.length; i++) {
+    const c = Math.max(0, Math.min(1, colors[i]));
+    attribute.array[i] = c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  }
+  attribute.needsUpdate = true;
+}
+
+function floatAttribute(values: number[] | Float32Array) {
+  return new THREE.BufferAttribute(values instanceof Float32Array ? values : new Float32Array(values), 3);
+}
+
 export function buildMeshGeometry(mesh: IsosurfaceMesh): THREE.BufferGeometry {
   const geom = new THREE.BufferGeometry();
-  geom.setAttribute('position', new THREE.Float32BufferAttribute(mesh.positions, 3));
+  geom.setAttribute('position', floatAttribute(mesh.positions));
   if (mesh.normals.length === mesh.positions.length) {
-    geom.setAttribute('normal', new THREE.Float32BufferAttribute(mesh.normals, 3));
+    geom.setAttribute('normal', floatAttribute(mesh.normals));
   }
-  // Backend emits sRGB [0..1]; Three.js r152+ ColorManagement expects LINEAR RGB vertex colors.
-  if (mesh.colors && mesh.colors.length === mesh.positions.length) {
-    const lin = new Float32Array(mesh.colors.length);
-    for (let i = 0; i < mesh.colors.length; i++) {
-      const c = Math.max(0, Math.min(1, mesh.colors[i]));
-      lin[i] = c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
-    }
-    geom.setAttribute('color', new THREE.Float32BufferAttribute(lin, 3));
-  }
-  geom.setIndex(mesh.indices);
+  if (mesh.colors?.length === mesh.positions.length) updateMeshColors(geom, mesh.colors);
+  geom.setIndex(mesh.indices instanceof Uint32Array ? new THREE.BufferAttribute(mesh.indices, 1) : mesh.indices);
   if (mesh.normals.length !== mesh.positions.length) {
     geom.computeVertexNormals();
   }

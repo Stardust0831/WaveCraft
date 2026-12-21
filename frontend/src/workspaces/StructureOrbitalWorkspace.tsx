@@ -1,3 +1,4 @@
+import { useIsosurfaceRequest } from '../hooks/useIsosurfaceRequest';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Boxes, Check, Copy, Download, Loader2, Palette, Sparkles } from 'lucide-react';
 import { api } from '../api/client';
@@ -84,8 +85,11 @@ export const StructureOrbitalWorkspace: React.FC<Props> = ({ inspection }) => {
     }
   };
 
+  const isoRequest = useIsosurfaceRequest(cubeId, setIsosurface, setError);
+
   const runOrbitalCube = async (targetOrb?: number) => {
     if (!inspection) return;
+    isoRequest.cancel();
     const orb = targetOrb ?? orbitalIdx;
     setOrbitalIdx(orb);
     setBusy(true);
@@ -107,15 +111,9 @@ export const StructureOrbitalWorkspace: React.FC<Props> = ({ inspection }) => {
     }
   };
 
-  const handleIsoChange = async (newIso: number) => {
+  const handleIsoChange = (newIso: number) => {
     setIsovalue(newIso);
-    if (!cubeId) return;
-    try {
-      const updated = await api.getCubeIsosurface(cubeId, newIso);
-      setIsosurface(updated);
-    } catch {
-      // ignore transient slider errors
-    }
+    isoRequest.request(newIso);
   };
 
   const buildXyzText = () => {

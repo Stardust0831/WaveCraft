@@ -1,3 +1,5 @@
+import { useIsosurfaceRequest } from '../hooks/useIsosurfaceRequest';
+import { recolorMeshFromScalars, type ColorMode, type ColorStops } from '../utils/isosurfaceColoring';
 import React, { useState } from 'react';
 import { BarChart3, Box, Loader2, Play, Sliders, TrendingUp } from 'lucide-react';
 import { api } from '../api/client';
@@ -39,6 +41,8 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
   const [espMinAu, setEspMinAu] = useState<number>(-0.042);
   const [espMaxAu, setEspMaxAu] = useState<number>(0.028);
   const [espSurfaceRangeAu, setEspSurfaceRangeAu] = useState<[number, number] | null>(null);
+  const [mode, setMode] = useState<ColorMode>('bwr');
+  const [stops, setStops] = useState<ColorStops>(['#1a1aff', '#ffffff', '#ff1a1a']);
   const [espShellOptimized, setEspShellOptimized] = useState(false);
   const [espUnit, setEspUnit] = useState<'kcal' | 'au'>('kcal');
   const [espMinInput, setEspMinInput] = useState<string>('-26.4');
@@ -52,6 +56,20 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
   const [atom2, setAtom2] = useState(2);
   const [linePoints, setLinePoints] = useState<LinePoint[]>([]);
   const [lineBusy, setLineBusy] = useState(false);
+
+  const isoRequest = useIsosurfaceRequest(cubeId, (surface) => {
+    setIsosurface(surface);
+    setEspSurfaceRangeAu(surface.surface_value_range ?? null);
+  }, setError);
+
+  const mappedSurface = React.useMemo(() => {
+    if (!colorCubeId || !isosurface?.positive.scalars) return isosurface;
+    const range: [number, number] = [espMinAu, espMaxAu];
+    const colors = recolorMeshFromScalars(
+      isosurface.positive, mode, range, mode === 'custom' ? stops : undefined,
+    );
+    return { ...isosurface, color_range: range, positive: { ...isosurface.positive, colors } };
+  }, [isosurface, colorCubeId, espMinAu, espMaxAu, mode, stops]);
 
   const activeFunc = functions.find((f) => f.id === funcId);
   const hasWavefunction = !inspection || inspection.capabilities?.has_wavefunction !== false;
@@ -77,6 +95,7 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
 
   const handleCompute = async () => {
     if (!inspection) return;
+    isoRequest.cancel();
     setBusy(true);
     setError(null);
     try {
@@ -116,6 +135,7 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
 
   const handleComputeEspSurface = async () => {
     if (!inspection) return;
+    isoRequest.cancel();
     setBusy(true);
     setError(null);
     try {
@@ -145,50 +165,23 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
     }
   };
 
-  const handleEspRangeUpdate = async (newMinAu: number, newMaxAu: number) => {
-    syncEspInputs(newMinAu, newMaxAu, espUnit);
-    if (!cubeId || !colorCubeId || !Number.isFinite(newMinAu) || !Number.isFinite(newMaxAu) || newMaxAu <= newMinAu) {
-      return;
-    }
-    const activeIso = espShellOptimized ? 0.001 : isovalue;
-    try {
-      const iso = await api.getCubeIsosurface(cubeId, activeIso, {
-        color_cube_id: colorCubeId,
-        color_mode: 'bwr',
-        color_min: newMinAu,
-        color_max: newMaxAu,
+  const updateLegacyRange = (min: number, max: number) => {
+    if (colorCubeId && !isosurface?.positive.scalars) {
+      isoRequest.request(espShellOptimized ? 0.001 : isovalue, {
+        color_cube_id: colorCubeId, color_mode: 'bwr', color_min: min, color_max: max,
       });
-      setIsosurface(iso);
-      if (iso.surface_value_range) {
-        setEspSurfaceRangeAu(iso.surface_value_range);
-      }
-    } catch {
-      // ignore
     }
   };
 
-  const handleEspAutoRange = async () => {
-    if (!cubeId || !colorCubeId) return;
-    if (espSurfaceRangeAu && espSurfaceRangeAu[1] > espSurfaceRangeAu[0]) {
-      await handleEspRangeUpdate(espSurfaceRangeAu[0], espSurfaceRangeAu[1]);
-      return;
-    }
-    const activeIso = espShellOptimized ? 0.001 : isovalue;
-    try {
-      const iso = await api.getCubeIsosurface(cubeId, activeIso, {
-        color_cube_id: colorCubeId,
-        color_mode: 'bwr',
-      });
-      setIsosurface(iso);
-      if (iso.surface_value_range) {
-        setEspSurfaceRangeAu(iso.surface_value_range);
-      }
-      if (iso.color_range) {
-        syncEspInputs(iso.color_range[0], iso.color_range[1], espUnit);
-      }
-    } catch {
-      // ignore
-    }
+  const handleEspRangeUpdate = (min: number, max: number) => {
+    syncEspInputs(min, max);
+    updateLegacyRange(min, max);
+  };
+
+  const handleEspAutoRange = () => {
+    const [min, max] = espSurfaceRangeAu ?? [-0.04, 0.04];
+    if (max - min > 1e-9) handleEspRangeUpdate(min, max);
+    else handleEspRangeUpdate(min - 0.01, max + 0.01);
   };
 
   const handleEspUnitToggle = (nextUnit: 'kcal' | 'au') => {
@@ -208,20 +201,10 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
     const valAu = espUnit === 'kcal' ? parsed / HARTREE_TO_KCAL : parsed;
     const nextMin = which === 'min' ? valAu : espMinAu;
     const nextMax = which === 'max' ? valAu : espMaxAu;
+    if (nextMax <= nextMin) return;
     setEspMinAu(nextMin);
     setEspMaxAu(nextMax);
-    const activeIso = espShellOptimized ? 0.001 : isovalue;
-    if (cubeId && colorCubeId && nextMax > nextMin) {
-      api
-        .getCubeIsosurface(cubeId, activeIso, {
-          color_cube_id: colorCubeId,
-          color_mode: 'bwr',
-          color_min: nextMin,
-          color_max: nextMax,
-        })
-        .then((iso) => setIsosurface(iso))
-        .catch(() => {});
-    }
+    updateLegacyRange(nextMin, nextMax);
   };
 
   const handlePlaneOrIndexChange = async (newPlane: string, newIndex?: number) => {
@@ -239,10 +222,9 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
     }
   };
 
-  const isoTimerRef = React.useRef<number | null>(null);
-
   const handleRecomputeFullEsp = async (targetIso: number) => {
     if (!inspection || busy) return;
+    isoRequest.cancel();
     setBusy(true);
     setError(null);
     try {
@@ -271,34 +253,15 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
 
   const handleIsoSlider = (val: number) => {
     setIsovalue(val);
-    if (!cubeId) return;
-    // Never auto-spawn Multiwfn on slider drag when the current ESP cube is shell-optimized for rho=0.001!
-    // User can explicitly click the "重算全网格 ESP" button below if they want a different isovalue.
+    // A shell grid is valid only at rho=0.001. Recomputing the full grid stays explicit.
     if (colorCubeId && espShellOptimized && Math.abs(val - 0.001) > 1e-9) {
+      isoRequest.cancel();
       return;
     }
-    if (isoTimerRef.current !== null) {
-      window.clearTimeout(isoTimerRef.current);
-    }
-    isoTimerRef.current = window.setTimeout(async () => {
-      try {
-        const iso = await api.getCubeIsosurface(
-          cubeId,
-          val,
-          colorCubeId
-            ? {
-                color_cube_id: colorCubeId,
-                color_mode: 'bwr',
-                color_min: espMinAu,
-                color_max: espMaxAu,
-              }
-            : undefined
-        );
-        setIsosurface(iso);
-      } catch {
-        // ignore
-      }
-    }, 80);
+    isoRequest.request(val, colorCubeId ? {
+      color_cube_id: colorCubeId, color_mode: 'bwr', color_min: espMinAu, color_max: espMaxAu,
+      include_colors: false,
+    } : undefined);
   };
 
   return (
@@ -575,7 +538,10 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
             <Molecule3DCanvas
               atoms={inspection?.atoms || []}
               bonds={inspection?.bonds || []}
-              isosurface={isosurface}
+              isosurface={mappedSurface}
+              espPalette={mode !== 'bwr' && mappedSurface?.positive.scalars ? {
+                mode, stops: mode === 'custom' ? stops : ['#0000ff', '#00ff00', '#ff0000'],
+              } : undefined}
               isoOpacity={isoOpacity}
               onIsoOpacityChange={setIsoOpacity}
               title={
@@ -651,6 +617,28 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
                   </div>
                 </div>
 
+                {isosurface?.positive.scalars && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex gap-1 bg-slate-950 border border-slate-800 rounded-lg p-0.5">
+                      {(['bwr', 'bgr', 'custom'] as const).map((value) => (
+                        <button key={value} aria-pressed={mode === value} onClick={() => setMode(value)}
+                          className={`px-2 py-1 rounded-md text-[11px] cursor-pointer ${mode === value
+                            ? 'bg-sky-500 text-slate-950 font-bold' : 'text-slate-400 hover:text-slate-200'}`}>
+                          {value === 'custom' ? '自定义' : value.toUpperCase()}
+                        </button>
+                      ))}
+                    </div>
+                    {mode === 'custom' && stops.map((color, i) => (
+                      <input key={i} type="color" value={color} aria-label={['低值颜色', '中值颜色', '高值颜色'][i]}
+                        className="w-7 h-6 cursor-pointer bg-transparent"
+                        onChange={(e) => {
+                          const next: ColorStops = [...stops];
+                          next[i] = e.target.value;
+                          setStops(next);
+                        }} />
+                    ))}
+                  </div>
+                )}
                 <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
                   <label className="flex items-center gap-1.5 text-blue-300">
                     <span>最小值</span>

@@ -236,6 +236,7 @@ struct SliceQuery {
 
 #[derive(Deserialize)]
 struct IsoQuery {
+    include_colors: Option<bool>,
     isovalue: Option<f64>,
     color_cube_id: Option<String>,
     color_mode: Option<String>,
@@ -1196,6 +1197,25 @@ async fn cube_isosurface_handler(
     AxumPath(cube_id): AxumPath<String>,
     Query(q): Query<IsoQuery>,
 ) -> Result<Json<DualIsosurfaceResult>, (StatusCode, Json<ApiError>)> {
+    extract_cube_surface(state, cube_id, q).await.map(Json)
+}
+
+async fn cube_isosurface_binary_handler(
+    State(state): State<AppState>,
+    AxumPath(cube_id): AxumPath<String>,
+    Query(q): Query<IsoQuery>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
+    let include_colors = q.include_colors.unwrap_or(false);
+    let surface = extract_cube_surface(state, cube_id, q).await?;
+    let bytes = wavecraft_core::cube::encode_dual_isosurface_binary(&surface, include_colors);
+    Ok(([(axum::http::header::CONTENT_TYPE, "application/octet-stream")], bytes))
+}
+
+async fn extract_cube_surface(
+    state: AppState,
+    cube_id: String,
+    q: IsoQuery,
+) -> Result<DualIsosurfaceResult, (StatusCode, Json<ApiError>)> {
     let cube = state
         .engine
         .get_cached_cube(&cube_id)
@@ -1217,13 +1237,13 @@ async fn cube_isosurface_handler(
         q.color_mid.as_deref(),
         q.color_high.as_deref(),
     );
-    Ok(Json(cube.extract_mapped_isosurface_with_palette(
+    Ok(cube.extract_mapped_isosurface_with_palette(
         iso,
         color_cube.as_deref(),
         &mode,
         custom_range,
         custom_stops,
-    )))
+    ))
 }
 
 async fn esp_mapped_surface_handler(
@@ -2735,6 +2755,10 @@ async fn main() {
         .route("/realspace/esp-mapped", post(esp_mapped_surface_handler))
         .route("/cube/{cube_id}/slice", get(cube_slice_handler))
         .route("/cube/{cube_id}/isosurface", get(cube_isosurface_handler))
+        .route(
+            "/cube/{cube_id}/isosurface/binary",
+            get(cube_isosurface_binary_handler),
+        )
         .route("/cube/{cube_id}/stream", get(cube_stream_handler))
         .route("/system/memory", get(system_memory_handler))
         .route("/dos", post(dos_handler))

@@ -268,10 +268,11 @@ export interface Slice2DData {
 }
 
 export interface IsosurfaceMesh {
-  positions: number[];
-  normals: number[];
-  colors?: number[];
-  indices: number[];
+  positions: number[] | Float32Array;
+  normals: number[] | Float32Array;
+  colors?: number[] | Float32Array;
+  scalars?: number[] | Float32Array;
+  indices: number[] | Uint32Array;
   vertex_count: number;
   triangle_count: number;
 }

@@ -82,6 +82,7 @@ export interface DrawColorbarOptions {
   minAu: number;
   maxAu: number;
   colorScale: 'bwr' | 'bgr';
+  stops?: [string, string, string];
   secondaryUnit: SecondaryEspUnit;
   darkText: boolean;
   scaleFactor?: number;
@@ -105,18 +106,10 @@ export function drawPublicationColorbar(
 
   // Gradient bar
   const grad = ctx.createLinearGradient(opts.x, 0, opts.x + opts.width, 0);
-  if (opts.colorScale === 'bwr') {
-    // Verified VMD BWR: Blue (0.10, 0.10, 1.00) -> Pure White -> Red (1.00, 0.10, 0.10)
-    grad.addColorStop(0.0, '#1a1aff');
-    grad.addColorStop(0.5, '#ffffff');
-    grad.addColorStop(1.0, '#ff1a1a');
-  } else {
-    // Official Multiwfn/VMD BGR for NCI/IGMH sign(lambda2)rho (IGM_inter.vmd)
-    grad.addColorStop(0.0, '#0000ff');
-    grad.addColorStop(0.5, '#00ff00');
-    grad.addColorStop(1.0, '#ff0000');
-  }
-
+  const stops = opts.stops ?? (opts.colorScale === 'bwr'
+    ? ['#1a1aff', '#ffffff', '#ff1a1a']
+    : ['#0000ff', '#00ff00', '#ff0000']);
+  stops.forEach((stop, i) => grad.addColorStop(i / 2, stop));
   ctx.fillStyle = grad;
   ctx.fillRect(opts.x, opts.y, opts.width, opts.barHeight);
   ctx.strokeStyle = borderColor;
@@ -208,7 +201,8 @@ export function renderStandaloneColorbarPng(
   maxAu: number,
   colorScale: 'bwr' | 'bgr' = 'bwr',
   secondaryUnit: SecondaryEspUnit = 'a.u.',
-  bgMode: PublicationBgMode = 'transparent'
+  bgMode: PublicationBgMode = 'transparent',
+  stops?: [string, string, string]
 ): string {
   const scale = 2.5;
   const width = Math.round(720 * scale);
@@ -240,6 +234,7 @@ export function renderStandaloneColorbarPng(
     minAu,
     maxAu,
     colorScale,
+    stops,
     secondaryUnit,
     darkText: bgMode !== 'dark',
     scaleFactor: scale,
