@@ -37,14 +37,15 @@ WaveCraft pairs a native **Rust** computational core (Tokio async Multiwfn proce
   - Native OS file picker (`/api/dialog/open-file` on Windows/macOS/Linux) opens multi-GB `.fchk` / `.cube` / `.out` files directly on disk with zero HTTP upload overhead.
   - 128 KB early-exit streaming parser with UTF-8/GBK fallback (`LossyLines`) parses a **189.4 MB** OPV dimer (216 atoms, 2,096 orbitals) in **20.5 ms**.
   - Full spin-resolved **open-shell UHF/UKS** (`Alpha` / `Beta` HOMO, LUMO, gaps) and **heavy-atom ECP** inner-core electron detection across `.fchk`, `.fch`, `.wfn`, `.wfx`, `.molden`, `.cube`, `.out`, `.gjf`, `.xyz`, `.pdb`.
-- **Double-Precision Volumetric & Marching Cubes Engine (`crates/wavecraft-core/src/cube.rs`)**
+- **Double-Precision Volumetric, Streaming & Memory-Budget Engine (`crates/wavecraft-core/src/cube.rs`, `pbc.rs`)**
   - Supports Bohr & Angstrom (negative-$N$) grids, MO negative-`natoms` headers, Fortran `D`-exponents, and non-orthogonal 3×3 triclinic lattices via analytical $A^{-1}$ trilinear interpolation and $A^{-T}$ outward Cartesian normals.
-  - Matches Multiwfn 3.8 `Menu 12` molecular surface integration ($\rho = 0.001\text{ a.u.}$) within **0.24%–0.31%** surface area and **0.52%–0.60%** enclosed volume.
+  - Built-in system RAM headroom probe (`GlobalMemoryStatusEx` / `/proc/meminfo`, reserving `max(2 GiB, 20% available RAM)`), bounded binary `float32`-LE cube streaming (`/api/cube/{id}/stream`, ≤ 4 MiB/chunk), and singular/coplanar periodic cell guards (`|det(lattice)| > 1e-8`).
+  - Matches Multiwfn 3.8 / `2026.12.11` `Menu 12` molecular surface integration ($\rho = 0.001\text{ a.u.}$) within **0.24%–0.31%** surface area and **0.52%–0.60%** enclosed volume.
 - **Publication-Grade Export & Dual-Unit BWR Colorbar**
   - One-click **2×–4× (300 DPI)** transparent or white-background PNG export directly from the 3D viewport (automatically hiding interactive selection overlays).
   - Verified VMD-standard **Blue–White–Red (BWR)** ESP colorbar (`Blue` = negative/electron-rich → `White` = midpoint → `Red` = positive/electron-deficient) with simultaneous **`kcal/mol` + `a.u.` / `eV`** dual-unit ticks and standalone colorbar export.
-- **11 Specialized Workspaces + Cross-Platform Multiwfn 3.8 Integration**
-  - Structure & MO isosurfaces, Real-Space 2D/3D fields + ESP-mapped surfaces, 16 Atomic Charge schemes, 10 Bond Order methods, Orbital Composition, TDOS/PDOS, IR/Raman/UV-Vis/ECD spectra, NCI/RDG/IGM/IGMH weak interactions, QTAIM critical points, Aromaticity & MPP planarity, and remote Linux/Slurm SSH bridge.
+- **11 Specialized Workspaces + GaussView-Style 3D Vibrational Sync**
+  - Structure & MO isosurfaces, Real-Space 2D/3D fields + ESP-mapped surfaces, **20 Atomic Charge schemes** (incl. Multiwfn `2026.12.11+` `HLY` / `MMFF94` / `AM1-BCC` / `ABCG2` with fail-closed version guard on legacy `3.8`), 10 Bond Order methods, Orbital Composition, TDOS/PDOS, **ORCA 4–7 & Gaussian IR/Raman/UV-Vis/ECD spectra with click-to-animate 3D normal modes & displacement vectors**, NCI/RDG/IGM/IGMH weak interactions, QTAIM critical points, Aromaticity & MPP planarity, and remote Linux/Slurm SSH bridge.
 
 ---
 

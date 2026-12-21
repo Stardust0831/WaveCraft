@@ -102,12 +102,12 @@ wavecraft --version           # 查看当前版本号
   - 点击 **「计算 MPP / SDP」**（可选「仅重原子」，默认符合共轭有机分子常规标准），提取分子平面性参数 $\text{MPP}$（Å）、平面跨度 $\text{SDP}$（Å）、最大正/负偏离及全部原子偏离 $d_s$；
   - 勾选 3D 视口的 **「3D 平面性 $d_s$ 蓝白红着色」**，自动按 $L = \max(0.6, \max |d_s|)$ 归一化 BWR 色阶将每个原子着色，直观呈现分子扭曲与侧翼偏离，并支持一键导出完整原子偏离三线表。
 
-### 3.5 红外 / 拉曼 / 紫外-可见 / 圆二色光谱（IR / Raman / UV-Vis / ECD / VCD）
-- **入口**：左侧栏 **「光谱分析」**（加载含频率或 TD-DFT 激发态的 Gaussian `.log`/`.out`）
-- **期刊规范内置**：
-  - **IR / VCD**：自动启用化学期刊标准的 **降序波数 X 轴（如 `4000 → 400 cm⁻¹`）**（也支持一键手动切换升/降序）；
-  - **UV-Vis**：自动启用 **双 Y 轴**（左轴为展宽摩尔吸光系数 $\varepsilon$，右轴为跃迁振子强度 $f$ 红色竖棒），并在图中自动标注最强 3 个主吸收峰 $\lambda_{\max}$；
-  - **ECD / VCD**：完整保留正/负棉花效应峰（含 `y = 0` 基线），绝不截断负值；
+### 3.5 红外 / 拉曼 / 紫外-可见 / 圆二色光谱（IR / Raman / UV-Vis / ECD / VCD）与 3D 振动联动
+- **入口**：左侧栏 **「光谱分析」**（加载含频率或 TD-DFT 激发态的 Gaussian / ORCA 4–7 `.log`/`.out`，自动支持 UTF-16LE）
+- **期刊规范与 GaussView 式振动联动**：
+  - **IR**：默认启用化学期刊标准的 **X/Y 双反轴**（降序波数 `高 → 低 cm⁻¹` + 向下透射式吸收峰，支持在可缩放「绘图参数」浮窗中自由调整）；
+  - **VCD / NMR**：默认反向 X 轴；**Raman / UV-Vis / ECD**：默认正轴；
+  - **点击右侧表格 → 3D 同步分子振动**：加载含频率的 Gaussian/ORCA 输出后，点击右侧振动峰表格任意行（或聚焦按 `↑`/`↓`/`Space`），即可实时切换 3D 原子与键的简正振动动画，支持播放/暂停、振幅、速度、实频/虚频区分标记及位移矢量箭头开关；
   - 所有光谱图均带 **四边框（Journal Box Frame）**、X/Y 刻度数字与 **7 种格式导出**，右侧跃迁/振动峰列表支持直接导出 **Word 三线表 / LaTeX**。
 
 ### 3.6 态密度（TDOS）与轨道成分分析
@@ -116,7 +116,7 @@ wavecraft --version           # 查看当前版本号
 - **轨道成分**：基于 Hirshfeld / Mulliken / SCPA 等方法解析指定轨道的原子/壳层贡献百分比，支持柱状图与表格导出。
 
 ### 3.7 原子电荷、键级、QTAIM 拓扑、芳香性与概念 DFT
-- **原子电荷（Menu 7）**：支持 ADCH、Hirshfeld、Hirshfeld-I、CM5、Mulliken、Löwdin、SCPA、VDD、Becke、CHELPG、MK、RESP、AIM、MBIS、EEM、Gasteiger 共 **16 种模型**，支持 3D 电荷着色、柱状图导出及「四模型横向对比表（Mulliken / Hirshfeld / ADCH / CM5）」一键导出三线表。
+- **原子电荷（Menu 7）**：支持 ADCH、Hirshfeld、Hirshfeld-I、CM5、Mulliken、Löwdin、SCPA、VDD、Becke、CHELPG、MK、RESP、AIM、MBIS、EEM、Gasteiger 以及 **Multiwfn `2026.12.11+` 新增的 HLY、MMFF94、AM1-BCC、ABCG2** 共 **20 种模型**（旧版 `3.8` 会自动安全拦截 `27..30` 并提示升级，绝不串菜单）；支持 3D 电荷着色、柱状图导出及多模型横向对比表一键导出三线表。
 - **键级分析（Menu 9）**：Mayer、Wiberg、Fuzzy (FBO)、Laplacian (LBO)、Mulliken、IBSI 本征键强指数，支持柱状图与三线表导出。
 - **QTAIM 拓扑分析（Menu 2）**：自动解析 `CPs.txt` 与 `CPprop.txt`，在 3D 分子上标注全部临界点（NCP/BCP/RCP/CCP），完整提取 $\rho(\mathbf{r})$、$\nabla^2\rho(\mathbf{r})$、ELF 等指标并导出三线表。
 - **芳香性（Menu 25）**：支持自定义环原子编号计算 HOMA、Bird、PDI、FLU、MCI、Shannon 芳香性指标。

@@ -85,6 +85,19 @@ Side-by-side local Windows benchmark of `Menu 12 -> 3 -> 0.25 -> 0 -> -1 -> q` (
 
 *Both versions produce identical surface areas/volumes (`Δ = 0.00000`) and agree within `≤ 0.00026 kcal/mol` on electrostatic extrema and average values (`Menu 12` interactive command sequence verified 100% compatible).*
 
+### 2.4 Multiwfn `2026.12.11` Atomic Charges (`HLY`, `MMFF94`, `AM1-BCC`, `ABCG2`) & Dual-Version Guard
+
+Verified live via WaveCraft HTTP API against both **Windows `2026.12.11`**, **Windows legacy `3.8 (2026-Jan-7)`**, and **WSL2 `Linux_noGUI 2026.12.11`** on `CH3Cl.fchk`:
+
+| Method | Menu Path | Win `2026.12.11` Net Sum | Win `3.8 (2026-Jan-7)` | WSL2 `2026.12.11` `max\|Δq\|` vs Win |
+| :--- | :---: | ---: | :--- | :---: |
+| `HLY` | `7 → 27` | **`+0.00000000`** | Blocked (`HTTP 400` version guard) | **`0.00e+00`** |
+| `MMFF94` | `7 → 28` | **`+0.00000000`** | Blocked (`HTTP 400` version guard) | **`0.00e+00`** |
+| `AM1-BCC` | `7 → 29` | **`+0.00000000`** | Blocked (`HTTP 400` version guard) | Upstream Linux SCF note* |
+| `ABCG2` | `7 → 30` | **`+0.00000000`** | Blocked (`HTTP 400` version guard) | Upstream Linux SCF note* |
+
+*\*Upstream disclosure: On `CH3Cl.fchk`, the upstream `Multiwfn_noGUI 2026.12.11` (Linux) binary converges the single-point AM1 NDDO SCF to `+268.88 eV` (vs `-543.40 eV` on Windows `2026.12.11`), while the BCC bond-charge shifts remain identical (`C: +0.267900, H: -0.039300, Cl: -0.150000`).*
+
 ---
 
 ## 3. Known Limitations & Method Boundaries

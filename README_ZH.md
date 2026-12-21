@@ -35,14 +35,15 @@ WaveCraft 采用原生 **Rust** 计算与解析核心（Tokio 异步隔离 Multi
   - 系统原生文件选择器（Windows / macOS / Linux）直接传递物理磁盘路径，0 字节 HTTP 传输、不产生巨型临时副本。
   - 128 KB 早停流式读取与 UTF-8 / GBK 自动兼容（`LossyLines`）：实测 **189.4 MB** 真实 OPV 二聚体 `.fchk`（216 原子、2,096 轨道）仅需 **20.5 ms** 完成几何与能隙提取。
   - 完整支持闭壳层 RHF/RKS、**开壳层 UHF/UKS 自旋分辨**（独立 α/β HOMO、LUMO、能隙）与**重原子 ECP 内层核心电子**识别，覆盖 `.fchk/.fch/.wfn/.wfx/.molden/.cube/.out/.gjf/.xyz/.pdb`。
-- **双精度体数据与 Marching Cubes 等值面引擎 (`crates/wavecraft-core/src/cube.rs`)**
+- **双精度体数据、二进制流式与内存预算引擎 (`crates/wavecraft-core/src/cube.rs`, `pbc.rs`)**
   - 精确支持 Bohr 与 Å（负 $N$）双单位、负 `natoms` MO 头、Fortran `D` 指数，以及非正交三斜晶格的 $A^{-1}$ 三线性插值与 $A^{-T}$ 物理外法线。
-  - 与 Multiwfn 3.8 `Menu 12` 分子表面定量分析（$\rho = 0.001\text{ a.u.}$）实测比对：表面积偏差 **0.24%–0.31%**，体积偏差 **0.52%–0.60%**。
+  - 内置跨平台可用内存预算护栏（Windows `GlobalMemoryStatusEx` / Linux `/proc/meminfo`，预留 `max(2 GiB, 20% 可用内存)`）、有界二进制 `float32`-LE 分块流式接口（`/api/cube/{id}/stream`，单块 ≤ 4 MiB）及奇异/共面晶胞校验（`|det(lattice)| > 1e-8`）。
+  - 与 Multiwfn `3.8` / `2026.12.11` `Menu 12` 分子表面定量分析（$\rho = 0.001\text{ a.u.}$）实测比对：表面积偏差 **0.24%–0.31%**，体积偏差 **0.52%–0.60%**。
 - **出版级高 DPI 透明出图 + 统一双单位 BWR 色标**
   - 3D 视口一键导出 **2×–4×（300 DPI）透明背景 / 纯白底** PNG 论文插图（自动隐藏选区高亮与交互控件）。
   - 严格对齐 VMD `BWR` 色阶方向（蓝 `#1a1aff` = 负电势/富电子 → 纯白 `#ffffff` = 中点 → 红 `#ff1a1a` = 正电势/缺电子），同屏与导出均支持 **`kcal/mol` + `a.u.` / `eV`** 统一双单位色标及单独色标 PNG 导出。
-- **11 大全功能分析工作台 + 跨平台支持**
-  - 覆盖 3D 结构测量与 MO 等值面、实空间 2D/3D 热图与 ESP 映射表面、16 种原子电荷、10 种键级、轨道成分、DOS 态密度、IR/Raman/UV-Vis/ECD 光谱、NCI/RDG/IGM/IGMH 弱相互作用、QTAIM 临界点、芳香性/MPP 平面性、Linux/Slurm 超算 SSH 协同。
+- **11 大全功能分析工作台 + GaussView 式 3D 振动联动**
+  - 覆盖 3D 结构测量与 MO 等值面、实空间 2D/3D 热图与 ESP 映射表面、**20 种原子电荷**（含 Multiwfn `2026.12.11+` 新增 `HLY` / `MMFF94` / `AM1-BCC` / `ABCG2` 与旧版防串菜单拦截）、10 种键级、轨道成分、DOS 态密度、**ORCA 4–7 & Gaussian IR/Raman/UV-Vis/ECD 光谱与点击表格同步 3D 简正振动动画/位移矢量箭头**、NCI/RDG/IGM/IGMH 弱相互作用、QTAIM 临界点、芳香性/MPP 平面性、Linux/Slurm 超算 SSH 协同。
 
 ---
 
