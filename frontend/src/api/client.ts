@@ -1264,11 +1264,42 @@ export const api = {
       body: JSON.stringify(params),
     }),
 
+  runEspSuiteMenu12: (params: {
+    file_path: string;
+    isovalue?: number;
+    grid_spacing?: number;
+    fragment?: string;
+    range_min_kcal?: number;
+    range_max_kcal?: number;
+    n_bins?: number;
+    export_cubes?: boolean;
+    timeout_secs?: number;
+  }) =>
+    reqJson<import('../types/quantum').EspSuiteDataset>('/esp-suite/run-menu12', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }),
+
+  parseEspSuiteText: (params: {
+    label?: string;
+    sum_text?: string;
+    surfarea_text?: string;
+  }) =>
+    reqJson<import('../types/quantum').EspSuiteDataset>('/esp-suite/parse-text', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }),
+
   generateEspSuiteVmdTcl: (params: {
     prefix: string;
     isovalue?: number;
     color_low_au?: number;
     color_high_au?: number;
+    color_method?: string;
+    material?: string;
+    opacity?: number;
+    resolution?: number;
+    show_extrema?: boolean;
     mol_pdb?: string;
     density_cub?: string;
     totesp_cub?: string;

@@ -2,12 +2,15 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   Check,
+  ClipboardPaste,
   Copy,
   Download,
   FileCode2,
   FolderOpen,
   Layers,
   Loader2,
+  Palette,
+  Play,
   Plus,
   SlidersHorizontal,
   Sparkles,
@@ -18,25 +21,25 @@ import type {
   EspHistogramBin,
   EspSuiteDataset,
   EspSurfaceResult,
+  MoleculeInspection,
 } from '../types/quantum';
 import { ExportToolbar } from './ExportToolbar';
 import { FloatingPlotCard } from './FloatingPlotCard';
 import { getErrorMessage } from '../utils/error';
+import {
+  ESP_BAR_PALETTES,
+  JOURNAL_MULTI_PALETTES,
+  SOLID_SWATCHES,
+  sampleEspBarColor,
+  type EspBarColorMode,
+} from '../utils/espColormaps';
 
 const HARTREE_TO_KCAL = 627.509474;
 
-const DEFAULT_PALETTE = [
-  '#d63a3a', // Acceptor Red (reference ClFFCl_esp_hist.png)
-  '#1f77d0', // Donor Blue
-  '#10b981', // Emerald
-  '#f59e0b', // Amber
-  '#8b5cf6', // Violet
-  '#06b6d4', // Cyan
-];
-
+type InputMode = 'run' | 'folder' | 'paste';
 type CompareLayout = 'single' | 'grouped' | 'overlay' | 'grid';
-type BarColorMode = 'solid' | 'bwr';
 type ExportBg = 'white' | 'transparent' | 'dark';
+type DataSource = 'auto' | 'surfarea' | 'vtx';
 
 interface LoadedEspEntry {
   id: string;
@@ -56,11 +59,13 @@ interface HistogramStyle {
   showZeroLine: boolean;
   showGrid: boolean;
   showTopRightSpines: boolean;
-  barColorMode: BarColorMode;
+  barColorMode: EspBarColorMode;
+  customStops: [string, string, string];
+  multiPaletteKey: string;
   yMaxAuto: boolean;
   yMax: number;
   bg: ExportBg;
-  useSurfareaTxt: boolean;
+  dataSource: DataSource;
 }
 
 const DEFAULT_STYLE: HistogramStyle = {
@@ -74,12 +79,49 @@ const DEFAULT_STYLE: HistogramStyle = {
   showZeroLine: false,
   showGrid: false,
   showTopRightSpines: false,
-  barColorMode: 'solid',
+  barColorMode: 'bwr',
+  customStops: ['#2563eb', '#e2e8f0', '#e11d48'],
+  multiPaletteKey: 'npg',
   yMaxAuto: true,
   yMax: 30,
   bg: 'white',
-  useSurfareaTxt: false,
+  dataSource: 'auto',
 };
+
+interface DescriptorRowDef {
+  label: string;
+  unit: string;
+  key: keyof EspSurfaceResult;
+  digits: number;
+}
+
+const DESCRIPTOR_ROWS: DescriptorRowDef[] = [
+  { label: 'Vs,min（表面极小值）', unit: 'kcal/mol', key: 'vs_min_kcal', digits: 2 },
+  { label: 'Vs,max（表面极大值）', unit: 'kcal/mol', key: 'vs_max_kcal', digits: 2 },
+  { label: '总表面积 SASA', unit: 'Å²', key: 'overall_area_angstrom2', digits: 2 },
+  { label: '正电势面积 S+', unit: 'Å²', key: 'positive_area_angstrom2', digits: 2 },
+  { label: '负电势面积 S-', unit: 'Å²', key: 'negative_area_angstrom2', digits: 2 },
+  { label: '总平均电势 Vavg', unit: 'kcal/mol', key: 'overall_avg_kcal', digits: 2 },
+  { label: '正平均电势 V+avg', unit: 'kcal/mol', key: 'positive_avg_kcal', digits: 2 },
+  { label: '负平均电势 V-avg', unit: 'kcal/mol', key: 'negative_avg_kcal', digits: 2 },
+  { label: '总方差 σ²_tot', unit: '(kcal/mol)²', key: 'sigma2_tot_kcal2', digits: 2 },
+  { label: '正方差 σ²+', unit: '(kcal/mol)²', key: 'sigma2_pos_kcal2', digits: 2 },
+  { label: '负方差 σ²-', unit: '(kcal/mol)²', key: 'sigma2_neg_kcal2', digits: 2 },
+  { label: '电荷平衡度 ν', unit: '—', key: 'balance_nu', digits: 4 },
+  { label: 'σ²_tot · ν', unit: '(kcal/mol)²', key: 'sigma2_nu_product_kcal2', digits: 2 },
+  { label: '内电荷分离度 Π', unit: 'kcal/mol', key: 'internal_charge_sep_pi_kcal', digits: 2 },
+  { label: '分子极性指数 MPI', unit: 'eV', key: 'mpi_ev', digits: 4 },
+  { label: '分子极性指数 MPI', unit: 'kcal/mol', key: 'mpi_kcal', digits: 2 },
+  { label: '非极性面积 (|ESP|≤10)', unit: 'Å²', key: 'nonpolar_area_angstrom2', digits: 2 },
+  { label: '非极性面积占比', unit: '%', key: 'nonpolar_area_pct', digits: 2 },
+  { label: '极性面积 (|ESP|>10)', unit: 'Å²', key: 'polar_area_angstrom2', digits: 2 },
+  { label: '极性面积占比', unit: '%', key: 'polar_area_pct', digits: 2 },
+  { label: '总偏度 Skewness', unit: '—', key: 'overall_skewness', digits: 3 },
+  { label: '正区偏度 Skew+', unit: '—', key: 'positive_skewness', digits: 3 },
+  { label: '负区偏度 Skew-', unit: '—', key: 'negative_skewness', digits: 3 },
+  { label: '分子体积 Volume', unit: 'Å³', key: 'volume_angstrom3', digits: 2 },
+  { label: '估算密度 ρ (M/V)', unit: 'g/cm³', key: 'density_g_cm3', digits: 4 },
+];
 
 function fmtNum(v: number | null | undefined, digits = 2): string {
   return typeof v === 'number' && Number.isFinite(v) ? v.toFixed(digits) : '—';
@@ -175,43 +217,29 @@ function downloadTextFile(filename: string, content: string, mime = 'text/plain;
   URL.revokeObjectURL(url);
 }
 
-interface DescriptorRowDef {
-  label: string;
-  unit: string;
-  key: keyof EspSurfaceResult;
-  digits: number;
+interface EspSuitePanelProps {
+  inspection: MoleculeInspection | null;
 }
 
-const DESCRIPTOR_ROWS: DescriptorRowDef[] = [
-  { label: 'Vs,min（表面极小值）', unit: 'kcal/mol', key: 'vs_min_kcal', digits: 2 },
-  { label: 'Vs,max（表面极大值）', unit: 'kcal/mol', key: 'vs_max_kcal', digits: 2 },
-  { label: '总表面积 SASA', unit: 'Å²', key: 'overall_area_angstrom2', digits: 2 },
-  { label: '正电势面积 S+', unit: 'Å²', key: 'positive_area_angstrom2', digits: 2 },
-  { label: '负电势面积 S-', unit: 'Å²', key: 'negative_area_angstrom2', digits: 2 },
-  { label: '总平均电势 Vavg', unit: 'kcal/mol', key: 'overall_avg_kcal', digits: 2 },
-  { label: '正平均电势 V+avg', unit: 'kcal/mol', key: 'positive_avg_kcal', digits: 2 },
-  { label: '负平均电势 V-avg', unit: 'kcal/mol', key: 'negative_avg_kcal', digits: 2 },
-  { label: '总方差 σ²_tot', unit: '(kcal/mol)²', key: 'sigma2_tot_kcal2', digits: 2 },
-  { label: '正方差 σ²+', unit: '(kcal/mol)²', key: 'sigma2_pos_kcal2', digits: 2 },
-  { label: '负方差 σ²-', unit: '(kcal/mol)²', key: 'sigma2_neg_kcal2', digits: 2 },
-  { label: '电荷平衡度 ν', unit: '—', key: 'balance_nu', digits: 4 },
-  { label: 'σ²_tot · ν', unit: '(kcal/mol)²', key: 'sigma2_nu_product_kcal2', digits: 2 },
-  { label: '内电荷分离度 Π', unit: 'kcal/mol', key: 'internal_charge_sep_pi_kcal', digits: 2 },
-  { label: '分子极性指数 MPI', unit: 'eV', key: 'mpi_ev', digits: 4 },
-  { label: '分子极性指数 MPI', unit: 'kcal/mol', key: 'mpi_kcal', digits: 2 },
-  { label: '非极性面积 (|ESP|≤10)', unit: 'Å²', key: 'nonpolar_area_angstrom2', digits: 2 },
-  { label: '非极性面积占比', unit: '%', key: 'nonpolar_area_pct', digits: 2 },
-  { label: '极性面积 (|ESP|>10)', unit: 'Å²', key: 'polar_area_angstrom2', digits: 2 },
-  { label: '极性面积占比', unit: '%', key: 'polar_area_pct', digits: 2 },
-  { label: '总偏度 Skewness', unit: '—', key: 'overall_skewness', digits: 3 },
-  { label: '正区偏度 Skew+', unit: '—', key: 'positive_skewness', digits: 3 },
-  { label: '负区偏度 Skew-', unit: '—', key: 'negative_skewness', digits: 3 },
-  { label: '分子体积 Volume', unit: 'Å³', key: 'volume_angstrom3', digits: 2 },
-  { label: '估算密度 ρ (M/V)', unit: 'g/cm³', key: 'density_g_cm3', digits: 4 },
-];
+export const EspSuitePanel: React.FC<EspSuitePanelProps> = ({ inspection }) => {
+  const [inputMode, setInputMode] = useState<InputMode>('run');
 
-export const EspSuitePanel: React.FC = () => {
+  // Mode A: One-click universal Multiwfn Menu 12 runner
+  const [isoVal, setIsoVal] = useState<number>(0.001);
+  const [spacing, setSpacing] = useState<number>(0.25);
+  const [fragment, setFragment] = useState<string>('all');
+  const [nBins, setNBins] = useState<number>(10);
+  const [runRangeMin, setRunRangeMin] = useState<number>(-45);
+  const [runRangeMax, setRunRangeMax] = useState<number>(45);
+  const [exportCubes, setExportCubes] = useState<boolean>(false);
+
+  // Mode B: Import existing folder
   const [dirInput, setDirInput] = useState('');
+
+  // Mode C: Paste Multiwfn text
+  const [pasteLabel, setPasteLabel] = useState('');
+  const [pasteText, setPasteText] = useState('');
+
   const [entries, setEntries] = useState<LoadedEspEntry[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [layout, setLayout] = useState<CompareLayout>('single');
@@ -221,23 +249,97 @@ export const EspSuitePanel: React.FC = () => {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [style, setStyle] = useState<HistogramStyle>(DEFAULT_STYLE);
 
+  // Streaming vtx.pdb re-bin params
   const [binWidth, setBinWidth] = useState<number>(5);
   const [xMin, setXMin] = useState<number>(-35);
   const [xMax, setXMax] = useState<number>(35);
 
+  // Universal portable VMD options
   const [extremaFilter, setExtremaFilter] = useState<'all' | 'max' | 'min'>('all');
   const [tclIso, setTclIso] = useState<number>(0.001);
   const [tclLowAu, setTclLowAu] = useState<number>(-0.042);
   const [tclHighAu, setTclHighAu] = useState<number>(0.028);
+  const [tclColorMethod, setTclColorMethod] = useState<string>('BWR');
+  const [tclMaterial, setTclMaterial] = useState<string>('EdgyGlass');
+  const [tclOpacity, setTclOpacity] = useState<number>(0.7);
+  const [tclRes, setTclRes] = useState<number>(1600);
+  const [tclShowExtrema, setTclShowExtrema] = useState<boolean>(true);
   const [tclBusy, setTclBusy] = useState(false);
   const [copiedTcl, setCopiedTcl] = useState(false);
 
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const hasWavefunction = Boolean(inspection && inspection.capabilities?.has_wavefunction !== false);
 
   const activeEntry = useMemo(
     () => entries.find((e) => e.id === activeId) ?? entries[0] ?? null,
     [entries, activeId],
   );
+
+  const upsertDataset = (data: EspSuiteDataset, customName?: string) => {
+    setEntries((prev) => {
+      const palette =
+        JOURNAL_MULTI_PALETTES[style.multiPaletteKey]?.colors ??
+        JOURNAL_MULTI_PALETTES.npg.colors;
+      const existingIdx =
+        data.source_mode !== 'pasted-text'
+          ? prev.findIndex((item) => item.dataset.dir_path === data.dir_path)
+          : -1;
+      if (existingIdx >= 0) {
+        const next = [...prev];
+        next[existingIdx] = { ...next[existingIdx], dataset: data };
+        setActiveId(next[existingIdx].id);
+        return next;
+      }
+      const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const color = palette[prev.length % palette.length];
+      const nextEntry: LoadedEspEntry = {
+        id,
+        dataset: data,
+        displayName: customName?.trim() || data.label,
+        color,
+      };
+      if (prev.length >= 1 && layout === 'single') {
+        setLayout('grouped');
+      }
+      setActiveId(id);
+      return [...prev, nextEntry];
+    });
+  };
+
+  const applyJournalPalette = (key: string) => {
+    const colors = JOURNAL_MULTI_PALETTES[key]?.colors;
+    if (!colors) return;
+    setStyle((prev) => ({ ...prev, multiPaletteKey: key }));
+    setEntries((prev) =>
+      prev.map((item, idx) => ({ ...item, color: colors[idx % colors.length] })),
+    );
+  };
+
+  const handleRunMenu12 = async () => {
+    if (!inspection) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const data = await api.runEspSuiteMenu12({
+        file_path: inspection.file_path,
+        isovalue: isoVal,
+        grid_spacing: spacing,
+        fragment: fragment.trim() || 'all',
+        range_min_kcal: runRangeMin,
+        range_max_kcal: runRangeMax,
+        n_bins: nBins,
+        export_cubes: exportCubes,
+      });
+      setXMin(runRangeMin);
+      setXMax(runRangeMax);
+      setBinWidth(Math.max(0.5, Number(((runRangeMax - runRangeMin) / Math.max(2, nBins)).toFixed(2))));
+      upsertDataset(data);
+    } catch (e: unknown) {
+      setError(getErrorMessage(e, '运行 Multiwfn Menu 12 ESP 工作流失败'));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const loadFolder = async (folderPath: string) => {
     const trimmed = folderPath.trim();
@@ -254,28 +356,7 @@ export const EspSuitePanel: React.FC = () => {
         color_low_au: tclLowAu,
         color_high_au: tclHighAu,
       });
-      setEntries((prev) => {
-        const existingIdx = prev.findIndex((item) => item.dataset.dir_path === data.dir_path);
-        if (existingIdx >= 0) {
-          const next = [...prev];
-          next[existingIdx] = { ...next[existingIdx], dataset: data };
-          setActiveId(next[existingIdx].id);
-          return next;
-        }
-        const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-        const color = DEFAULT_PALETTE[prev.length % DEFAULT_PALETTE.length];
-        const nextEntry: LoadedEspEntry = {
-          id,
-          dataset: data,
-          displayName: data.label,
-          color,
-        };
-        if (prev.length >= 1 && layout === 'single') {
-          setLayout('grouped');
-        }
-        setActiveId(id);
-        return [...prev, nextEntry];
-      });
+      upsertDataset(data);
       setDirInput('');
     } catch (e: unknown) {
       setError(getErrorMessage(e, '载入 ESP 目录失败'));
@@ -292,6 +373,26 @@ export const EspSuitePanel: React.FC = () => {
       }
     } catch (e: unknown) {
       setError(getErrorMessage(e, '打开系统目录选择器失败'));
+    }
+  };
+
+  const handleParsePasted = async () => {
+    if (!pasteText.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const data = await api.parseEspSuiteText({
+        label: pasteLabel.trim() || `mol_${entries.length + 1}`,
+        sum_text: pasteText,
+        surfarea_text: pasteText,
+      });
+      upsertDataset(data, pasteLabel.trim() || undefined);
+      setPasteLabel('');
+      setPasteText('');
+    } catch (e: unknown) {
+      setError(getErrorMessage(e, '解析粘贴文本失败'));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -323,7 +424,7 @@ export const EspSuitePanel: React.FC = () => {
         }),
       );
       setEntries(updated);
-      setStyle((prev) => ({ ...prev, useSurfareaTxt: false }));
+      setStyle((prev) => ({ ...prev, dataSource: 'vtx' }));
     } catch (e: unknown) {
       setError(getErrorMessage(e, '重分箱失败'));
     } finally {
@@ -344,6 +445,11 @@ export const EspSuitePanel: React.FC = () => {
         isovalue: tclIso,
         color_low_au: tclLowAu,
         color_high_au: tclHighAu,
+        color_method: tclColorMethod,
+        material: tclMaterial,
+        opacity: tclOpacity,
+        resolution: tclRes,
+        show_extrema: tclShowExtrema,
         mol_pdb: baseOf(f.mol_pdb),
         density_cub: baseOf(f.density_cub),
         totesp_cub: baseOf(f.totesp_cub),
@@ -364,10 +470,34 @@ export const EspSuitePanel: React.FC = () => {
   };
 
   const getBins = (entry: LoadedEspEntry): EspHistogramBin[] => {
-    if (style.useSurfareaTxt && entry.dataset.surfarea_bins.length > 0) {
+    if (style.dataSource === 'surfarea' && entry.dataset.surfarea_bins.length > 0) {
       return entry.dataset.surfarea_bins;
     }
-    return entry.dataset.histogram;
+    if (style.dataSource === 'vtx' && entry.dataset.histogram.length > 0) {
+      return entry.dataset.histogram;
+    }
+    // auto: prefer exact Multiwfn 12->9 integrated area table when live/pasted, else vtx.pdb histogram
+    if (
+      (entry.dataset.source_mode === 'menu12-live' ||
+        entry.dataset.source_mode === 'pasted-text') &&
+      entry.dataset.surfarea_bins.length > 0
+    ) {
+      return entry.dataset.surfarea_bins;
+    }
+    return entry.dataset.histogram.length > 0
+      ? entry.dataset.histogram
+      : entry.dataset.surfarea_bins;
+  };
+
+  const getBarFill = (
+    entry: LoadedEspEntry,
+    bin: EspHistogramBin,
+    rangeMin: number,
+    rangeMax: number,
+  ) => {
+    const span = Math.max(1e-6, rangeMax - rangeMin);
+    const t = (bin.center_kcal - rangeMin) / span;
+    return sampleEspBarColor(style.barColorMode, t, entry.color, style.customStops);
   };
 
   const removeEntry = (id: string) => {
@@ -417,12 +547,17 @@ export const EspSuitePanel: React.FC = () => {
     [filteredExtrema],
   );
 
-  // Axis & theme colors inside SVG export
   const isDarkBg = style.bg === 'dark';
   const fgColor = isDarkBg ? '#f1f5f9' : '#111827';
   const gridColor = isDarkBg ? '#334155' : '#e5e7eb';
   const bgFill =
     style.bg === 'transparent' ? 'none' : isDarkBg ? '#0f172a' : '#ffffff';
+
+  const activePaletteDef = ESP_BAR_PALETTES.find((p) => p.id === style.barColorMode);
+  const activeColorbarGradient =
+    style.barColorMode === 'custom-gradient'
+      ? `linear-gradient(90deg, ${style.customStops[0]}, ${style.customStops[1]}, ${style.customStops[2]})`
+      : activePaletteDef?.preview;
 
   const renderSinglePanel = (
     entry: LoadedEspEntry,
@@ -442,8 +577,8 @@ export const EspSuitePanel: React.FC = () => {
     const plotW = Math.max(120, panelW - padL - padR);
     const plotH = Math.max(100, panelH - padT - padB);
 
-    const effXMin = bins.length > 0 ? Math.min(xMin, bins[0].begin_kcal) : xMin;
-    const effXMax = bins.length > 0 ? Math.max(xMax, bins[bins.length - 1].end_kcal) : xMax;
+    const effXMin = bins.length > 0 ? Math.min(...bins.map((b) => b.begin_kcal)) : xMin;
+    const effXMax = bins.length > 0 ? Math.max(...bins.map((b) => b.end_kcal)) : xMax;
     const xSpan = Math.max(1, effXMax - effXMin);
 
     const peakBin = bins.reduce<EspHistogramBin | null>(
@@ -462,7 +597,6 @@ export const EspSuitePanel: React.FC = () => {
 
     return (
       <g key={`${keyPrefix}_${entry.id}`}>
-        {/* Panel Title (top-left bold like ClFFCl_esp_hist.png) */}
         <text
           x={axisX}
           y={oy + 30}
@@ -474,7 +608,6 @@ export const EspSuitePanel: React.FC = () => {
           {entry.displayName}
         </text>
 
-        {/* Horizontal gridlines */}
         {style.showGrid &&
           yTicks.map((t) => (
             <line
@@ -489,7 +622,6 @@ export const EspSuitePanel: React.FC = () => {
             />
           ))}
 
-        {/* Zero ESP guide */}
         {style.showZeroLine && effXMin < 0 && effXMax > 0 && (
           <line
             x1={xToPx(0)}
@@ -502,25 +634,19 @@ export const EspSuitePanel: React.FC = () => {
           />
         )}
 
-        {/* Bars */}
         {bins.map((b, idx) => {
           const fullW = ((b.end_kcal - b.begin_kcal) / xSpan) * plotW;
           const barW = Math.max(1.5, fullW * style.barFillRatio);
           const bx = xToPx(b.center_kcal) - barW / 2;
           const by = yToPx(b.pct);
           const bh = Math.max(0, axisY - by);
-          const fill =
-            style.barColorMode === 'bwr'
-              ? b.center_kcal < 0
-                ? '#1f77d0'
-                : '#d63a3a'
-              : entry.color;
+          const fill = getBarFill(entry, b, effXMin, effXMax);
           const isPeak = peakBin && idx === bins.indexOf(peakBin) && b.pct > 0;
           return (
             <g key={`bar_${idx}`}>
               <rect x={bx} y={by} width={barW} height={bh} fill={fill}>
                 <title>
-                  {`${entry.displayName} [${b.begin_kcal.toFixed(1)}, ${b.end_kcal.toFixed(1)}] kcal/mol: ${b.pct.toFixed(2)}%${b.count > 0 ? ` (${b.count.toLocaleString()} pts)` : ''}`}
+                  {`${entry.displayName} [${b.begin_kcal.toFixed(1)}, ${b.end_kcal.toFixed(1)}] kcal/mol: ${b.pct.toFixed(2)}%${b.area_angstrom2 != null ? ` · ${b.area_angstrom2.toFixed(2)} Å²` : ''}${b.count > 0 ? ` (${b.count.toLocaleString()} pts)` : ''}`}
                 </title>
               </rect>
               {style.showPeakLabel && isPeak && (
@@ -540,7 +666,6 @@ export const EspSuitePanel: React.FC = () => {
           );
         })}
 
-        {/* Spines */}
         <line x1={axisX} x2={axisX} y1={oy + padT} y2={axisY} stroke={fgColor} strokeWidth={style.strokeWidth} />
         <line x1={axisX} x2={axisX + plotW} y1={axisY} y2={axisY} stroke={fgColor} strokeWidth={style.strokeWidth} />
         {style.showTopRightSpines && (
@@ -550,7 +675,6 @@ export const EspSuitePanel: React.FC = () => {
           </>
         )}
 
-        {/* Y Ticks */}
         {yTicks.map((t) => (
           <g key={`yt_${t}`}>
             <line x1={axisX - 6} x2={axisX} y1={yToPx(t)} y2={yToPx(t)} stroke={fgColor} strokeWidth={style.strokeWidth * 0.8} />
@@ -567,7 +691,6 @@ export const EspSuitePanel: React.FC = () => {
           </g>
         ))}
 
-        {/* X Ticks */}
         {xTicks.map((t) => (
           <g key={`xt_${t}`}>
             <line x1={xToPx(t)} x2={xToPx(t)} y1={axisY} y2={axisY + 6} stroke={fgColor} strokeWidth={style.strokeWidth * 0.8} />
@@ -584,7 +707,6 @@ export const EspSuitePanel: React.FC = () => {
           </g>
         ))}
 
-        {/* Axis Labels */}
         <text
           x={axisX + plotW / 2}
           y={oy + panelH - 14}
@@ -678,7 +800,6 @@ export const EspSuitePanel: React.FC = () => {
       );
     }
 
-    // Grouped or Overlay multi-molecule chart
     const W = 760;
     const H = 480;
     const padL = 78;
@@ -689,8 +810,8 @@ export const EspSuitePanel: React.FC = () => {
     const plotH = H - padT - padB;
 
     const allBins = activeEntries.flatMap((e) => getBins(e));
-    const effXMin = allBins.length > 0 ? Math.min(xMin, ...allBins.map((b) => b.begin_kcal)) : xMin;
-    const effXMax = allBins.length > 0 ? Math.max(xMax, ...allBins.map((b) => b.end_kcal)) : xMax;
+    const effXMin = allBins.length > 0 ? Math.min(...allBins.map((b) => b.begin_kcal)) : xMin;
+    const effXMax = allBins.length > 0 ? Math.max(...allBins.map((b) => b.end_kcal)) : xMax;
     const xSpan = Math.max(1, effXMax - effXMin);
     const maxPeak = Math.max(1, ...allBins.map((b) => b.pct));
     const yMax = style.yMaxAuto ? niceUpper(maxPeak) : style.yMax;
@@ -715,29 +836,32 @@ export const EspSuitePanel: React.FC = () => {
       >
         {bgFill !== 'none' && <rect x={0} y={0} width={W} height={H} fill={bgFill} />}
 
-        {/* Top legend strip (never overlaps bars!) */}
         <g transform={`translate(${padL}, 24)`}>
-          {activeEntries.map((entry, idx) => {
-            const lx = idx * 145;
-            return (
-              <g key={`leg_${entry.id}`} transform={`translate(${lx}, 0)`}>
-                <rect x={0} y={-10} width={14} height={11} rx={2} fill={entry.color} fillOpacity={layout === 'overlay' ? 0.65 : 1} />
-                <text
-                  x={20}
-                  y={0}
-                  fill={fgColor}
-                  fontFamily={style.fontFamily}
-                  fontSize={13}
-                  fontWeight={700}
-                >
-                  {entry.displayName}
-                </text>
-              </g>
-            );
-          })}
+          {activeEntries.map((entry, idx) => (
+            <g key={`leg_${entry.id}`} transform={`translate(${idx * 145}, 0)`}>
+              <rect
+                x={0}
+                y={-10}
+                width={14}
+                height={11}
+                rx={2}
+                fill={entry.color}
+                fillOpacity={layout === 'overlay' ? 0.65 : 1}
+              />
+              <text
+                x={20}
+                y={0}
+                fill={fgColor}
+                fontFamily={style.fontFamily}
+                fontSize={13}
+                fontWeight={700}
+              >
+                {entry.displayName}
+              </text>
+            </g>
+          ))}
         </g>
 
-        {/* Grid */}
         {style.showGrid &&
           yTicks.map((t) => (
             <line
@@ -764,7 +888,6 @@ export const EspSuitePanel: React.FC = () => {
           />
         )}
 
-        {/* Bars */}
         {activeEntries.map((entry, mIdx) => {
           const bins = getBins(entry);
           const peakBin = bins.reduce<EspHistogramBin | null>(
@@ -776,7 +899,10 @@ export const EspSuitePanel: React.FC = () => {
               {bins.map((b, idx) => {
                 const fullW = ((b.end_kcal - b.begin_kcal) / xSpan) * plotW;
                 const innerW = fullW * style.barFillRatio;
-                const barW = layout === 'grouped' ? Math.max(1.2, innerW / nMol) : Math.max(1.5, innerW);
+                const barW =
+                  layout === 'grouped'
+                    ? Math.max(1.2, innerW / nMol)
+                    : Math.max(1.5, innerW);
                 const bx =
                   layout === 'grouped'
                     ? xToPx(b.center_kcal) - innerW / 2 + mIdx * barW
@@ -803,7 +929,10 @@ export const EspSuitePanel: React.FC = () => {
                     {style.showPeakLabel && isPeak && (
                       <text
                         x={bx + barW / 2}
-                        y={Math.max(padT + 14, by - 6 - (layout === 'overlay' ? mIdx * 12 : 0))}
+                        y={Math.max(
+                          padT + 14,
+                          by - 6 - (layout === 'overlay' ? mIdx * 12 : 0),
+                        )}
                         textAnchor="middle"
                         fill={entry.color}
                         fontFamily={style.fontFamily}
@@ -820,7 +949,6 @@ export const EspSuitePanel: React.FC = () => {
           );
         })}
 
-        {/* Spines */}
         <line x1={padL} x2={padL} y1={padT} y2={axisY} stroke={fgColor} strokeWidth={style.strokeWidth} />
         <line x1={padL} x2={padL + plotW} y1={axisY} y2={axisY} stroke={fgColor} strokeWidth={style.strokeWidth} />
         {style.showTopRightSpines && (
@@ -830,7 +958,6 @@ export const EspSuitePanel: React.FC = () => {
           </>
         )}
 
-        {/* Y Ticks */}
         {yTicks.map((t) => (
           <g key={`myt_${t}`}>
             <line x1={padL - 6} x2={padL} y1={yToPx(t)} y2={yToPx(t)} stroke={fgColor} strokeWidth={style.strokeWidth * 0.8} />
@@ -847,7 +974,6 @@ export const EspSuitePanel: React.FC = () => {
           </g>
         ))}
 
-        {/* X Ticks */}
         {xTicks.map((t) => (
           <g key={`mxt_${t}`}>
             <line x1={xToPx(t)} x2={xToPx(t)} y1={axisY} y2={axisY + 6} stroke={fgColor} strokeWidth={style.strokeWidth * 0.8} />
@@ -889,64 +1015,256 @@ export const EspSuitePanel: React.FC = () => {
     );
   };
 
+  const activeSourceLabel = activeEntry
+    ? style.dataSource === 'surfarea' ||
+      (style.dataSource === 'auto' &&
+        (activeEntry.dataset.source_mode === 'menu12-live' ||
+          activeEntry.dataset.source_mode === 'pasted-text') &&
+        activeEntry.dataset.surfarea_bins.length > 0)
+      ? `Multiwfn 12→9 原生精确区间表 (${getBins(activeEntry).length} 档)`
+      : `vtx.pdb 流式直方图 (${activeEntry.dataset.vtx_count.toLocaleString()} 顶点，实测 ${fmtNum(activeEntry.dataset.vtx_min_kcal, 2)} ~ ${fmtNum(activeEntry.dataset.vtx_max_kcal, 2)} kcal/mol)`
+    : '';
+
   return (
     <div className="space-y-4">
-      {/* Header & Folder Loader */}
+      {/* Universal Workflow Input Card */}
       <div className="glass-panel rounded-2xl p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-sky-400" />
             <div>
               <h3 className="text-sm font-bold text-slate-100">
-                ESP 出版级定量分析与直方图套件（零重算复用 Multiwfn Menu 12）
+                通用 ESP 定量分析与直方图工作流（Multiwfn Menu 12）
               </h3>
               <p className="text-[11px] text-slate-400">
-                自动识别目录中的 <code className="font-mono">*_sum.txt</code>、
-                <code className="font-mono">*_surfarea.txt</code>、
-                <code className="font-mono">*_vtx.pdb</code>、
-                <code className="font-mono">*_surfanalysis.pdb</code> 与 Cube 文件；支持流式重分箱、多分子对比、三线表导出与相对路径 VMD 脚本。
+                支持任意波函数文件一键跑完 Multiwfn <code className="font-mono">12→0→9</code>（自定义区间数与范围、自动保存 <code className="font-mono">sum.txt</code> / <code className="font-mono">surfarea.txt</code> / <code className="font-mono">vtx.pdb</code> / <code className="font-mono">draw_ESP.tcl</code>），也支持复用已有目录或直接粘贴终端文本。
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2 text-[11px] font-mono">
-            <span className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-sky-300">
-              已载入 {entries.length} 个体系
-            </span>
+          <span className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-[11px] font-mono text-sky-300">
+            已载入 {entries.length} 个体系
+          </span>
+        </div>
+
+        {/* 3 Universal Entry Tabs */}
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          {(
+            [
+              ['run', Play, '一键计算 (Menu 12)'],
+              ['folder', FolderOpen, '导入已有目录'],
+              ['paste', ClipboardPaste, '粘贴终端文本'],
+            ] as const
+          ).map(([mode, Icon, label]) => (
+            <button
+              key={mode}
+              type="button"
+              onClick={() => setInputMode(mode)}
+              className={`px-3 py-1.5 rounded-xl border flex items-center gap-1.5 cursor-pointer transition-colors duration-75 ${
+                inputMode === mode
+                  ? 'bg-sky-500/20 border-sky-400/50 text-sky-200 font-bold'
+                  : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              <span>{label}</span>
+            </button>
+          ))}
+        </div>
+
+        {/* Mode A: One-Click Multiwfn Menu 12 */}
+        {inputMode === 'run' && (
+          <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+              <span>
+                当前波函数：
+                {inspection ? (
+                  <strong className="text-slate-200 font-mono ml-1">{inspection.file_name}</strong>
+                ) : (
+                  <span className="text-amber-300 ml-1">请先在左侧「波函数中心」载入 .fchk / .wfn / .wfx</span>
+                )}
+              </span>
+              <span className="font-mono text-[10px] text-slate-500">
+                12 → 1 → 1 → iso → 3 → spacing → 0 → 2 / 5 / 6 / 9 (kcal/mol)
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-end gap-2.5">
+              <label className="space-y-1">
+                <span className="text-[11px] text-slate-400">等值面 ρ (a.u.)</span>
+                <input
+                  type="number"
+                  step={0.0005}
+                  min={0.0001}
+                  value={isoVal}
+                  onChange={(e) => setIsoVal(Math.max(0.0001, Number(e.target.value) || 0.001))}
+                  className="block w-24 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 font-mono text-slate-100"
+                />
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-[11px] text-slate-400">格点间距 (Bohr)</span>
+                <select
+                  value={spacing}
+                  onChange={(e) => setSpacing(Number(e.target.value))}
+                  className="block bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 font-mono text-slate-100"
+                >
+                  <option value={0.30}>0.30 (极速)</option>
+                  <option value={0.25}>0.25 (标准推荐)</option>
+                  <option value={0.20}>0.20 (精细)</option>
+                  <option value={0.15}>0.15 (发表级/慢)</option>
+                </select>
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-[11px] text-slate-400">片段 (all 或 1-10)</span>
+                <input
+                  type="text"
+                  value={fragment}
+                  onChange={(e) => setFragment(e.target.value)}
+                  className="block w-24 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 font-mono text-slate-100"
+                />
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-[11px] text-slate-400">区间数 N (12→9)</span>
+                <div className="flex items-center gap-1">
+                  <input
+                    type="number"
+                    min={2}
+                    max={100}
+                    value={nBins}
+                    onChange={(e) => setNBins(Math.max(2, Math.min(100, Math.round(Number(e.target.value) || 10))))}
+                    className="w-16 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 font-mono text-slate-100"
+                  />
+                  {[5, 10, 14, 20].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setNBins(preset)}
+                      className={`px-2 py-1 rounded-lg border font-mono text-[10px] cursor-pointer ${
+                        nBins === preset
+                          ? 'bg-sky-500/25 border-sky-400/50 text-sky-200 font-bold'
+                          : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-[11px] text-slate-400">范围 (kcal/mol)</span>
+                <div className="flex items-center gap-1 font-mono">
+                  <input
+                    type="number"
+                    step={5}
+                    value={runRangeMin}
+                    onChange={(e) => setRunRangeMin(Number(e.target.value))}
+                    className="w-16 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-slate-100"
+                  />
+                  <span className="text-slate-500">~</span>
+                  <input
+                    type="number"
+                    step={5}
+                    value={runRangeMax}
+                    onChange={(e) => setRunRangeMax(Number(e.target.value))}
+                    className="w-16 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-slate-100"
+                  />
+                </div>
+              </label>
+
+              <label className="flex items-center gap-1.5 cursor-pointer text-slate-300 pb-1">
+                <input
+                  type="checkbox"
+                  checked={exportCubes}
+                  onChange={(e) => setExportCubes(e.target.checked)}
+                  className="accent-sky-400"
+                />
+                <span>导出 Cube</span>
+              </label>
+
+              <button
+                type="button"
+                disabled={busy || !hasWavefunction}
+                onClick={handleRunMenu12}
+                className="px-4 py-1.5 rounded-xl bg-gradient-to-r from-sky-500 to-cyan-500 hover:from-sky-400 hover:to-cyan-400 text-slate-950 font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
+                <span>{busy ? '正在运行 Menu 12...' : '运行并加入对比'}</span>
+              </button>
+            </div>
           </div>
-        </div>
+        )}
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={handlePickFolder}
-            disabled={busy}
-            className="px-4 py-2 rounded-xl bg-gradient-to-r from-sky-500 to-cyan-500 hover:from-sky-400 hover:to-cyan-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-          >
-            {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <FolderOpen className="w-4 h-4" />}
-            <span>选择 ESP 输出目录</span>
-          </button>
+        {/* Mode B: Import Existing Folder */}
+        {inputMode === 'folder' && (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handlePickFolder}
+              disabled={busy}
+              className="px-4 py-2 rounded-xl bg-gradient-to-r from-sky-500 to-cyan-500 hover:from-sky-400 hover:to-cyan-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <FolderOpen className="w-4 h-4" />}
+              <span>选择 ESP 输出目录</span>
+            </button>
 
-          <input
-            type="text"
-            value={dirInput}
-            onChange={(e) => setDirInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') loadFolder(dirInput);
-            }}
-            placeholder="粘贴 ESP 目录路径（含 *_sum.txt / *_vtx.pdb）..."
-            className="flex-1 min-w-[260px] bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs font-mono text-slate-100 placeholder:text-slate-500"
-          />
+            <input
+              type="text"
+              value={dirInput}
+              onChange={(e) => setDirInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') loadFolder(dirInput);
+              }}
+              placeholder="粘贴 ESP 目录路径（含 *_sum.txt / *_vtx.pdb）..."
+              className="flex-1 min-w-[220px] bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs font-mono text-slate-100 placeholder:text-slate-500"
+            />
 
-          <button
-            type="button"
-            onClick={() => loadFolder(dirInput)}
-            disabled={busy || !dirInput.trim()}
-            className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-100 text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>加入对比</span>
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={() => loadFolder(dirInput)}
+              disabled={busy || !dirInput.trim()}
+              className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-100 text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>加入对比</span>
+            </button>
+          </div>
+        )}
+
+        {/* Mode C: Paste Terminal Text */}
+        {inputMode === 'paste' && (
+          <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={pasteLabel}
+                onChange={(e) => setPasteLabel(e.target.value)}
+                placeholder="体系名称（如 H2O / Donor-A）"
+                className="w-48 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+              />
+              <span className="text-[11px] text-slate-400">
+                直接粘贴 Multiwfn <code className="font-mono">Summary of surface analysis</code> 或 <code className="font-mono">12→9</code> 区间表输出
+              </span>
+              <button
+                type="button"
+                disabled={busy || !pasteText.trim()}
+                onClick={handleParsePasted}
+                className="ml-auto px-3.5 py-1.5 rounded-lg bg-sky-500 text-slate-950 font-bold cursor-pointer disabled:opacity-50"
+              >
+                {busy ? '解析中...' : '解析并加入对比'}
+              </button>
+            </div>
+            <textarea
+              value={pasteText}
+              onChange={(e) => setPasteText(e.target.value)}
+              rows={4}
+              placeholder="粘贴包含 Vs,min / SASA / MPI 或 Begin End Center Area % 的 Multiwfn 输出..."
+              className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2.5 font-mono text-[11px] text-slate-100"
+            />
+          </div>
+        )}
 
         {/* Loaded Chips */}
         {entries.length > 0 && (
@@ -957,7 +1275,7 @@ export const EspSuitePanel: React.FC = () => {
                 <div
                   key={entry.id}
                   onClick={() => setActiveId(entry.id)}
-                  className={`flex items-center gap-2 px-2.5 py-1.5 rounded-xl border text-xs cursor-pointer transition ${
+                  className={`flex items-center gap-2 px-2.5 py-1.5 rounded-xl border text-xs cursor-pointer transition-colors duration-75 ${
                     isAct
                       ? 'bg-sky-500/15 border-sky-400/60 text-slate-100'
                       : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
@@ -975,7 +1293,7 @@ export const EspSuitePanel: React.FC = () => {
                       )
                     }
                     className="w-4 h-4 rounded border-0 bg-transparent cursor-pointer"
-                    title="自定义直方图颜色"
+                    title="自定义该体系颜色"
                   />
                   <input
                     type="text"
@@ -991,9 +1309,13 @@ export const EspSuitePanel: React.FC = () => {
                     className="w-24 bg-transparent border-b border-transparent focus:border-sky-400 outline-none font-semibold text-xs"
                     title="点击修改图例/标题名称"
                   />
-                  {entry.dataset.vtx_count > 0 && (
+                  {entry.dataset.vtx_count > 0 ? (
                     <span className="font-mono text-[10px] text-slate-400">
                       {(entry.dataset.vtx_count / 1000).toFixed(0)}k pts
+                    </span>
+                  ) : (
+                    <span className="font-mono text-[10px] text-slate-400">
+                      {entry.dataset.surfarea_bins.length} bins
                     </span>
                   )}
                   <button
@@ -1024,11 +1346,10 @@ export const EspSuitePanel: React.FC = () => {
         <div className="glass-panel rounded-2xl p-10 text-center space-y-2 border border-dashed border-slate-800">
           <BarChart3 className="w-10 h-10 mx-auto text-sky-400/70" />
           <p className="text-sm font-semibold text-slate-200">
-            选择任意包含 Multiwfn ESPrhoiso / Menu 12 输出的文件夹即可秒开
+            一键运行 Multiwfn Menu 12，或导入已有目录 / 粘贴终端文本即可出图
           </p>
           <p className="text-xs text-slate-400 max-w-xl mx-auto">
-            支持直接复用 300k–500k 顶点的 <code className="font-mono">*_vtx.pdb</code> 做流式面积直方图重分箱，
-            可同时载入给体与受体两个文件夹生成论文级并列/叠加对比图、完整 25 项定量描述符三线表与相对路径 VMD 渲染脚本。
+            完全通用：支持任意闭/开壳层有机或无机分子、任意区间数（5 / 10 / 14 / 20...）、WaveCraft 全系科学调色板（BWR / Coolwarm / RdBu / Multiwfn 彩虹 / Viridis / Plasma / Inferno / 自定义单色与三段渐变）、多分子期刊配色对比及便携相对路径 VMD 脚本。
           </p>
         </div>
       ) : (
@@ -1037,9 +1358,9 @@ export const EspSuitePanel: React.FC = () => {
           <div className="glass-panel rounded-2xl p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <BarChart3 className="w-4 h-4 text-rose-400" />
+                <BarChart3 className="w-4 h-4 text-sky-400" />
                 <h4 className="text-xs font-bold text-slate-100">
-                  ESP 面积分布直方图（论文级 · 右键图表可调参数）
+                  ESP 面积分布直方图（论文级 · 右键图表可调调色板与参数）
                 </h4>
               </div>
 
@@ -1076,7 +1397,7 @@ export const EspSuitePanel: React.FC = () => {
                   className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-100 flex items-center gap-1.5 cursor-pointer"
                 >
                   <SlidersHorizontal className="w-3.5 h-3.5 text-sky-400" />
-                  <span>绘图设置</span>
+                  <span>绘图设置 / 调色板</span>
                 </button>
 
                 <button
@@ -1090,7 +1411,6 @@ export const EspSuitePanel: React.FC = () => {
                     exportSvgElementAsPng(svgRef.current, name, style.bg, 4);
                   }}
                   className="px-3 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-sky-200 font-semibold flex items-center gap-1.5 cursor-pointer"
-                  title="导出 4× 超采样高分辨率 PNG"
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>PNG (4×)</span>
@@ -1116,6 +1436,16 @@ export const EspSuitePanel: React.FC = () => {
 
             <div className="rounded-xl border border-slate-800/80 p-3 overflow-x-auto bg-slate-950/60">
               {renderMultiCompareSvg()}
+              {style.barColorMode !== 'solid' && (layout === 'single' || layout === 'grid' || entries.length === 1) && (
+                <div className="mt-2 flex items-center justify-center gap-2 text-[10px] font-mono text-slate-400">
+                  <span>负电势 (富电子)</span>
+                  <div
+                    className="w-44 h-2.5 rounded-full border border-slate-700/60"
+                    style={{ background: activeColorbarGradient }}
+                  />
+                  <span>正电势 (缺电子)</span>
+                </div>
+              )}
             </div>
 
             {activeEntry && (
@@ -1123,9 +1453,7 @@ export const EspSuitePanel: React.FC = () => {
                 <span>
                   当前聚焦：<strong className="text-slate-200">{activeEntry.displayName}</strong>
                   {' · '}
-                  {activeEntry.dataset.vtx_count > 0 && !style.useSurfareaTxt
-                    ? `vtx.pdb 流式直方图 (${activeEntry.dataset.vtx_count.toLocaleString()} 顶点，实测 ${fmtNum(activeEntry.dataset.vtx_min_kcal, 2)} ~ ${fmtNum(activeEntry.dataset.vtx_max_kcal, 2)} kcal/mol)`
-                    : 'surfarea.txt 原始分箱'}
+                  {activeSourceLabel}
                 </span>
                 <span>
                   MPI = {fmtNum(activeEntry.dataset.descriptors.mpi_kcal, 2)} kcal/mol ({fmtNum(activeEntry.dataset.descriptors.mpi_ev, 3)} eV) · 极性面积 = {fmtNum(activeEntry.dataset.descriptors.polar_area_pct, 2)}%
@@ -1189,10 +1517,9 @@ export const EspSuitePanel: React.FC = () => {
             </div>
           </div>
 
-          {/* Extrema Table + Portable VMD TCL */}
+          {/* Extrema Table + Universal Portable VMD Script */}
           {activeEntry && (
             <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-              {/* Surface Extrema */}
               <div className="glass-panel rounded-2xl p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
@@ -1216,7 +1543,7 @@ export const EspSuitePanel: React.FC = () => {
                           key={k}
                           type="button"
                           onClick={() => setExtremaFilter(k)}
-                          className={`px-2 py-1 cursor-pointer ${
+                          className={`px-2 py-1 cursor-pointer transition-colors duration-75 ${
                             extremaFilter === k
                               ? 'bg-sky-500/25 text-sky-200 font-bold'
                               : 'text-slate-400'
@@ -1265,13 +1592,13 @@ export const EspSuitePanel: React.FC = () => {
                 </div>
               </div>
 
-              {/* Portable VMD Script */}
+              {/* Universal Portable VMD Script */}
               <div className="glass-panel rounded-2xl p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <FileCode2 className="w-4 h-4 text-emerald-400" />
                     <h4 className="text-xs font-bold text-slate-100">
-                      可移植 VMD EdgyGlass BWR 脚本（零硬编码路径）
+                      通用可移植 VMD 渲染脚本（相对路径 · 跨平台）
                     </h4>
                   </div>
                   <div className="flex items-center gap-1.5 text-[11px]">
@@ -1303,6 +1630,61 @@ export const EspSuitePanel: React.FC = () => {
                   </div>
                 </div>
 
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono">
+                  <label className="space-y-0.5 text-slate-300">
+                    <span className="font-sans text-[10px] text-slate-400">VMD 色阶</span>
+                    <select
+                      value={tclColorMethod}
+                      onChange={(e) => setTclColorMethod(e.target.value)}
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-slate-100"
+                    >
+                      <option value="BWR">BWR (蓝白红)</option>
+                      <option value="BGR">BGR (蓝绿红)</option>
+                      <option value="RWB">RWB (红白蓝)</option>
+                      <option value="RGB">RGB (红绿蓝)</option>
+                      <option value="Viridis">Viridis</option>
+                    </select>
+                  </label>
+                  <label className="space-y-0.5 text-slate-300">
+                    <span className="font-sans text-[10px] text-slate-400">表面材质</span>
+                    <select
+                      value={tclMaterial}
+                      onChange={(e) => setTclMaterial(e.target.value)}
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-slate-100"
+                    >
+                      <option value="EdgyGlass">EdgyGlass</option>
+                      <option value="Glossy">Glossy</option>
+                      <option value="AOShiny">AOShiny</option>
+                      <option value="Transparent">Transparent</option>
+                      <option value="Diffuse">Diffuse</option>
+                    </select>
+                  </label>
+                  <label className="space-y-0.5 text-slate-300">
+                    <span className="font-sans text-[10px] text-slate-400">不透明度</span>
+                    <input
+                      type="number"
+                      step={0.05}
+                      min={0.1}
+                      max={1}
+                      value={tclOpacity}
+                      onChange={(e) => setTclOpacity(Math.max(0.1, Math.min(1, parseFloat(e.target.value) || 0.7)))}
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-slate-100"
+                    />
+                  </label>
+                  <label className="space-y-0.5 text-slate-300">
+                    <span className="font-sans text-[10px] text-slate-400">分辨率 (px)</span>
+                    <input
+                      type="number"
+                      step={200}
+                      min={800}
+                      max={3840}
+                      value={tclRes}
+                      onChange={(e) => setTclRes(Math.max(800, Math.min(3840, Number(e.target.value) || 1600)))}
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-slate-100"
+                    />
+                  </label>
+                </div>
+
                 <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
                   <label className="flex items-center gap-1 text-slate-300">
                     <span>iso</span>
@@ -1315,7 +1697,7 @@ export const EspSuitePanel: React.FC = () => {
                     />
                   </label>
                   <label className="flex items-center gap-1 text-sky-300">
-                    <span>min(a.u.)</span>
+                    <span>min</span>
                     <input
                       type="number"
                       step={0.005}
@@ -1325,7 +1707,7 @@ export const EspSuitePanel: React.FC = () => {
                     />
                   </label>
                   <label className="flex items-center gap-1 text-rose-300">
-                    <span>max(a.u.)</span>
+                    <span>max</span>
                     <input
                       type="number"
                       step={0.005}
@@ -1334,16 +1716,25 @@ export const EspSuitePanel: React.FC = () => {
                       className="w-20 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-rose-200"
                     />
                   </label>
-                  <span className="text-slate-400">
-                    ({(tclLowAu * HARTREE_TO_KCAL).toFixed(1)} ~ {(tclHighAu * HARTREE_TO_KCAL).toFixed(1)} kcal/mol)
+                  <span className="text-slate-400 text-[10px]">
+                    ({(tclLowAu * HARTREE_TO_KCAL).toFixed(1)}~{(tclHighAu * HARTREE_TO_KCAL).toFixed(1)} kcal/mol)
                   </span>
+                  <label className="flex items-center gap-1 font-sans text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={tclShowExtrema}
+                      onChange={(e) => setTclShowExtrema(e.target.checked)}
+                      className="accent-sky-400"
+                    />
+                    <span>极值点</span>
+                  </label>
                   <button
                     type="button"
                     disabled={tclBusy}
                     onClick={handleRegenerateTcl}
-                    className="px-2.5 py-1 rounded-lg bg-sky-500/20 border border-sky-400/40 text-sky-200 font-semibold cursor-pointer"
+                    className="px-2.5 py-1 rounded-lg bg-sky-500/20 border border-sky-400/40 text-sky-200 font-semibold cursor-pointer font-sans"
                   >
-                    {tclBusy ? '生成中...' : '更新脚本'}
+                    {tclBusy ? '更新中...' : '更新脚本'}
                   </button>
                 </div>
 
@@ -1359,9 +1750,9 @@ export const EspSuitePanel: React.FC = () => {
                       ['vtx_pdb', 'vtx.pdb'],
                       ['surfanalysis_pdb', 'surfanalysis.pdb'],
                       ['mol_pdb', 'mol.pdb'],
-                      ['density_cub', 'density.cub'],
-                      ['totesp_cub', 'ESP.cub'],
-                      ['fchk', 'fchk'],
+                      ['density_cub', 'density/surf.cub'],
+                      ['totesp_cub', 'ESP/mapfunc.cub'],
+                      ['fchk', 'wavefunction'],
                     ] as const
                   ).map(([k, label]) => {
                     const present = Boolean(activeEntry.dataset.files[k]);
@@ -1389,10 +1780,10 @@ export const EspSuitePanel: React.FC = () => {
       <FloatingPlotCard
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
-        title="ESP 直方图出版级绘图设置"
-        subtitle="支持拖拽移动、拉伸大小与实时 vtx.pdb 流式重分箱"
+        title="ESP 直方图出版级绘图设置与调色板"
+        subtitle="支持全系科学色板、自定义单色/三段渐变、期刊对比配色与实时重分箱"
         storageKey="esp_suite_hist"
-        widthClass="w-[min(640px,94vw)]"
+        widthClass="w-[min(700px,94vw)]"
         onReset={() => {
           setStyle(DEFAULT_STYLE);
           setBinWidth(5);
@@ -1401,12 +1792,155 @@ export const EspSuitePanel: React.FC = () => {
         }}
       >
         <div className="space-y-4 text-xs">
-          {/* Rebinning Section */}
+          {/* Palette Section */}
           <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2.5">
-            <div className="font-semibold text-sky-300">分箱参数（基于 vtx.pdb 实时流式计算）</div>
+            <div className="flex items-center gap-1.5 font-semibold text-sky-300">
+              <Palette className="w-3.5 h-3.5" />
+              <span>科学调色板（单图 / 并列小图）</span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+              {ESP_BAR_PALETTES.map((pal) => (
+                <button
+                  key={pal.id}
+                  type="button"
+                  onClick={() => setStyle((s) => ({ ...s, barColorMode: pal.id }))}
+                  className={`p-1.5 rounded-lg border text-left cursor-pointer transition-colors duration-75 ${
+                    style.barColorMode === pal.id
+                      ? 'bg-sky-500/20 border-sky-400/60 text-slate-100'
+                      : 'bg-slate-900 border-slate-800 text-slate-400 hover:border-slate-600'
+                  }`}
+                >
+                  <div
+                    className="h-2.5 w-full rounded-sm mb-1"
+                    style={{ background: pal.preview }}
+                  />
+                  <div className="text-[10px] font-medium truncate">{pal.label}</div>
+                </button>
+              ))}
+            </div>
+
+            {style.barColorMode === 'solid' && activeEntry && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <span className="text-[11px] text-slate-400">当前体系单色：</span>
+                {SOLID_SWATCHES.map((hex) => (
+                  <button
+                    key={hex}
+                    type="button"
+                    onClick={() =>
+                      setEntries((prev) =>
+                        prev.map((it) =>
+                          it.id === activeEntry.id ? { ...it, color: hex } : it,
+                        ),
+                      )
+                    }
+                    className={`w-5 h-5 rounded-md border cursor-pointer ${
+                      activeEntry.color.toLowerCase() === hex.toLowerCase()
+                        ? 'border-white scale-110'
+                        : 'border-slate-700'
+                    }`}
+                    style={{ backgroundColor: hex }}
+                    title={hex}
+                  />
+                ))}
+                <input
+                  type="color"
+                  value={activeEntry.color}
+                  onChange={(e) =>
+                    setEntries((prev) =>
+                      prev.map((it) =>
+                        it.id === activeEntry.id ? { ...it, color: e.target.value } : it,
+                      ),
+                    )
+                  }
+                  className="w-7 h-6 rounded border-0 bg-transparent cursor-pointer"
+                  title="任意自定义颜色"
+                />
+              </div>
+            )}
+
+            {style.barColorMode === 'custom-gradient' && (
+              <div className="flex flex-wrap items-center gap-3 pt-1 text-[11px]">
+                {(['低 (负电势)', '中 (零点)', '高 (正电势)'] as const).map((lbl, idx) => (
+                  <label key={lbl} className="flex items-center gap-1.5 text-slate-300">
+                    <span>{lbl}</span>
+                    <input
+                      type="color"
+                      value={style.customStops[idx]}
+                      onChange={(e) =>
+                        setStyle((s) => {
+                          const next: [string, string, string] = [...s.customStops];
+                          next[idx] = e.target.value;
+                          return { ...s, customStops: next };
+                        })
+                      }
+                      className="w-7 h-6 rounded border-0 bg-transparent cursor-pointer"
+                    />
+                  </label>
+                ))}
+              </div>
+            )}
+
+            {entries.length > 1 && (
+              <div className="pt-2 border-t border-slate-800/80 flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] text-slate-400 mr-1">多分子期刊配色：</span>
+                {Object.entries(JOURNAL_MULTI_PALETTES).map(([key, def]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => applyJournalPalette(key)}
+                    className={`px-2 py-1 rounded-lg border text-[10px] flex items-center gap-1 cursor-pointer ${
+                      style.multiPaletteKey === key
+                        ? 'bg-sky-500/20 border-sky-400/50 text-sky-200 font-bold'
+                        : 'bg-slate-900 border-slate-800 text-slate-300'
+                    }`}
+                  >
+                    <span className="inline-flex gap-0.5">
+                      {def.colors.slice(0, 4).map((c) => (
+                        <span
+                          key={c}
+                          className="w-2 h-2 rounded-full"
+                          style={{ backgroundColor: c }}
+                        />
+                      ))}
+                    </span>
+                    <span>{def.label}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Data Source & Rebinning */}
+          <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-sky-300">数据来源与分箱参数</span>
+              <div className="flex rounded-lg overflow-hidden border border-slate-800 bg-slate-900 text-[10px]">
+                {(
+                  [
+                    ['auto', '智能'],
+                    ['surfarea', 'Multiwfn 12→9 原生表'],
+                    ['vtx', 'vtx.pdb 流式分箱'],
+                  ] as const
+                ).map(([src, lbl]) => (
+                  <button
+                    key={src}
+                    type="button"
+                    onClick={() => setStyle((s) => ({ ...s, dataSource: src }))}
+                    className={`px-2 py-1 cursor-pointer ${
+                      style.dataSource === src
+                        ? 'bg-sky-500/25 text-sky-200 font-bold'
+                        : 'text-slate-400'
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div className="grid grid-cols-3 gap-2">
               <label className="space-y-1">
-                <span className="text-slate-400">柱宽 (kcal/mol)</span>
+                <span className="text-slate-400">vtx 柱宽 (kcal/mol)</span>
                 <input
                   type="number"
                   step={0.5}
@@ -1438,31 +1972,20 @@ export const EspSuitePanel: React.FC = () => {
                 />
               </label>
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="flex items-center gap-1.5 cursor-pointer text-slate-300">
-                <input
-                  type="checkbox"
-                  checked={style.useSurfareaTxt}
-                  onChange={(e) =>
-                    setStyle((s) => ({ ...s, useSurfareaTxt: e.target.checked }))
-                  }
-                  className="accent-sky-400"
-                />
-                <span>使用 surfarea.txt 原始表（跳过重分箱）</span>
-              </label>
+            <div className="flex justify-end">
               <button
                 type="button"
                 disabled={rebinBusy || entries.length === 0}
                 onClick={handleRebinAll}
                 className="px-3 py-1 rounded-lg bg-sky-500 text-slate-950 font-bold cursor-pointer disabled:opacity-50"
               >
-                {rebinBusy ? '重分箱中...' : '应用重分箱'}
+                {rebinBusy ? '重分箱中...' : '对 vtx.pdb 应用重分箱'}
               </button>
             </div>
           </div>
 
-          {/* Style Section */}
-          <div className="grid grid-cols-2 gap-3">
+          {/* Typography & Layout */}
+          <div className="grid grid-cols-3 gap-3">
             <label className="space-y-1">
               <span className="text-slate-400">图表字体</span>
               <select
@@ -1470,8 +1993,8 @@ export const EspSuitePanel: React.FC = () => {
                 onChange={(e) => setStyle((s) => ({ ...s, fontFamily: e.target.value }))}
                 className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-slate-100"
               >
-                <option value="Arial, Helvetica, sans-serif">Arial (Nature/Adv. Mater.)</option>
-                <option value="'Times New Roman', serif">Times New Roman (ACS/JACS)</option>
+                <option value="Arial, Helvetica, sans-serif">Arial</option>
+                <option value="'Times New Roman', serif">Times New Roman</option>
                 <option value="Helvetica, Arial, sans-serif">Helvetica</option>
               </select>
             </label>
@@ -1485,26 +2008,9 @@ export const EspSuitePanel: React.FC = () => {
                 }
                 className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-slate-100"
               >
-                <option value="white">纯白（论文印刷推荐）</option>
-                <option value="transparent">透明（PPT/AI 拼图）</option>
+                <option value="white">纯白（论文印刷）</option>
+                <option value="transparent">透明（PPT/AI）</option>
                 <option value="dark">深色（屏幕展示）</option>
-              </select>
-            </label>
-
-            <label className="space-y-1">
-              <span className="text-slate-400">单图配色模式</span>
-              <select
-                value={style.barColorMode}
-                onChange={(e) =>
-                  setStyle((s) => ({
-                    ...s,
-                    barColorMode: e.target.value as BarColorMode,
-                  }))
-                }
-                className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-slate-100"
-              >
-                <option value="solid">单色（给体蓝 / 受体红）</option>
-                <option value="bwr">正负双色（负蓝 / 正红）</option>
               </select>
             </label>
 
@@ -1519,12 +2025,12 @@ export const EspSuitePanel: React.FC = () => {
                 onChange={(e) =>
                   setStyle((s) => ({ ...s, barFillRatio: parseFloat(e.target.value) }))
                 }
-                className="w-full accent-sky-400"
+                className="w-full accent-sky-400 mt-1.5"
               />
             </label>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-slate-300">
+          <div className="flex flex-wrap items-center gap-4 text-slate-300">
             <label className="flex items-center gap-1.5 cursor-pointer">
               <input
                 type="checkbox"
@@ -1569,10 +2075,7 @@ export const EspSuitePanel: React.FC = () => {
               />
               <span>闭合边框</span>
             </label>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            <label className="flex items-center gap-1.5 cursor-pointer text-slate-300">
+            <label className="flex items-center gap-1.5 cursor-pointer">
               <input
                 type="checkbox"
                 checked={style.yMaxAuto}
@@ -1581,7 +2084,7 @@ export const EspSuitePanel: React.FC = () => {
                 }
                 className="accent-sky-400"
               />
-              <span>Y 轴上限自动</span>
+              <span>Y 上限自动</span>
             </label>
             {!style.yMaxAuto && (
               <input
@@ -1593,7 +2096,7 @@ export const EspSuitePanel: React.FC = () => {
                 onChange={(e) =>
                   setStyle((s) => ({ ...s, yMax: Math.max(5, Number(e.target.value) || 30) }))
                 }
-                className="w-20 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 font-mono text-slate-100"
+                className="w-16 bg-slate-950 border border-slate-800 rounded-lg px-2 py-0.5 font-mono text-slate-100"
               />
             )}
           </div>

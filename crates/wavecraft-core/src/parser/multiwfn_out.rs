@@ -1468,6 +1468,24 @@ pub fn parse_esp_extrema_from_pdb(text: &str) -> Vec<EspSurfaceExtremum> {
     extrema
 }
 
+/// Options for generating a portable, universal VMD ESP surface rendering script.
+#[derive(Debug, Clone)]
+pub struct VmdEspOptions<'a> {
+    pub prefix: &'a str,
+    pub isovalue: f64,
+    pub color_low_au: f64,
+    pub color_high_au: f64,
+    pub color_method: &'a str,
+    pub material: &'a str,
+    pub opacity: f64,
+    pub resolution: u32,
+    pub show_extrema: bool,
+    pub mol_pdb: Option<&'a str>,
+    pub density_cub: Option<&'a str>,
+    pub totesp_cub: Option<&'a str>,
+    pub surfanalysis_pdb: Option<&'a str>,
+}
+
 /// Generate a portable, relative-path VMD BWR EdgyGlass ESP rendering script (zero hardcoded paths).
 pub fn generate_vmd_esp_tcl(
     prefix: &str,
@@ -1506,54 +1524,79 @@ pub fn generate_vmd_esp_tcl_with_files(
     totesp_cub: Option<&str>,
     surfanalysis_pdb: Option<&str>,
 ) -> String {
-    let safe_prefix = sanitize_tcl_filename(prefix);
+    generate_vmd_esp_tcl_with_options(&VmdEspOptions {
+        prefix,
+        isovalue,
+        color_low_au,
+        color_high_au,
+        color_method: "BWR",
+        material: "EdgyGlass",
+        opacity: 0.70,
+        resolution: 1600,
+        show_extrema: true,
+        mol_pdb,
+        density_cub,
+        totesp_cub,
+        surfanalysis_pdb,
+    })
+}
+
+/// Generate a portable, universal VMD ESP rendering script with customizable color scale, material,
+/// opacity, resolution, and extrema toggle (zero hardcoded machine paths).
+pub fn generate_vmd_esp_tcl_with_options(opts: &VmdEspOptions<'_>) -> String {
+    let safe_prefix = sanitize_tcl_filename(opts.prefix);
     let p = if safe_prefix.is_empty() { "mol" } else { &safe_prefix };
-    let mol_file = mol_pdb
+    let mol_file = opts
+        .mol_pdb
         .map(sanitize_tcl_filename)
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| format!("{p}_mol.pdb"));
-    let dens_file = density_cub
+    let dens_file = opts
+        .density_cub
         .map(sanitize_tcl_filename)
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| format!("{p}_density.cub"));
-    let esp_file = totesp_cub
+    let esp_file = opts
+        .totesp_cub
         .map(sanitize_tcl_filename)
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| format!("{p}_totesp.cub"));
-    let ext_file = surfanalysis_pdb
+    let ext_file = opts
+        .surfanalysis_pdb
         .map(sanitize_tcl_filename)
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| format!("{p}_surfanalysis.pdb"));
-    format!(
-        r#"# WaveCraft Portable VMD ESP Surface Script (Relative Paths Only)
-# Usage: vmd -dispdev win -e {p}_draw_ESP.tcl
-color scale method BWR
-color Display Background white
-axes location Off
-display depthcue off
-display rendermode GLSL
-light 2 on
-light 3 on
 
-material change transparency EdgyGlass 1.0
-material change specular EdgyGlass 0.15
-material change shininess EdgyGlass 0.95
-material change opacity EdgyGlass 0.7
-material change outlinewidth EdgyGlass 0.9
-material change outline EdgyGlass 0
+    let color_method = match opts.color_method.trim().to_ascii_uppercase().as_str() {
+        "BWR" => "BWR",
+        "BGR" => "BGR",
+        "RWB" => "RWB",
+        "RGB" => "RGB",
+        "BLW" | "BLK" | "BLKW" => "BlkW",
+        "VIRIDIS" => "Viridis",
+        _ => "BWR",
+    };
+    let material = match opts.material.trim() {
+        "EdgyGlass" | "Glossy" | "Transparent" | "AOShiny" | "Diffuse" | "Glass1" => {
+            opts.material.trim()
+        }
+        _ => "EdgyGlass",
+    };
+    let opacity = opts.opacity.clamp(0.10, 1.00);
+    let res = opts.resolution.clamp(800, 3840);
+    let iso = opts.isovalue.clamp(0.0001, 1.0);
+    let (lo, hi) = if opts.color_low_au.is_finite()
+        && opts.color_high_au.is_finite()
+        && opts.color_high_au > opts.color_low_au
+    {
+        (opts.color_low_au, opts.color_high_au)
+    } else {
+        (-0.042, 0.028)
+    };
 
-mol new {mol_file}
-mol modstyle 0 top CPK 1.0 0.3 22 0
-
-mol new {dens_file}
-mol addfile {esp_file}
-set cubid [molinfo top]
-mol addrep $cubid
-mol modstyle 0 $cubid Isosurface {isovalue:.4} 0 0 0 1 1
-mol modmaterial 0 $cubid EdgyGlass
-mol modcolor 0 $cubid Volume 1
-mol scaleminmax $cubid 0 {color_low_au:.4} {color_high_au:.4}
-
+    let extrema_block = if opts.show_extrema {
+        format!(
+            r#"
 mol new {ext_file}
 set exid [molinfo top]
 mol modstyle 0 $exid VDW 0.07 20
@@ -1563,14 +1606,54 @@ mol addrep $exid
 mol modstyle 1 $exid VDW 0.07 20
 mol modselect 1 $exid {{name O}}
 mol modcolor 1 $exid colorid 21
+"#
+        )
+    } else {
+        String::new()
+    };
 
+    let material_block = if material == "EdgyGlass" {
+        format!(
+            r#"material change transparency EdgyGlass 1.0
+material change specular EdgyGlass 0.15
+material change shininess EdgyGlass 0.95
+material change opacity EdgyGlass {opacity:.2}
+material change outlinewidth EdgyGlass 0.9
+material change outline EdgyGlass 0
+"#
+        )
+    } else {
+        format!("material change opacity {material} {opacity:.2}\n")
+    };
+
+    format!(
+        r#"# WaveCraft Universal Portable VMD ESP Surface Script (Relative Paths Only)
+# Usage: vmd -dispdev win -e {p}_draw_ESP.tcl
+color scale method {color_method}
+color Display Background white
+axes location Off
+display depthcue off
+display rendermode GLSL
+light 2 on
+light 3 on
+
+{material_block}mol new {mol_file}
+mol modstyle 0 top CPK 1.0 0.3 22 0
+
+mol new {dens_file}
+mol addfile {esp_file}
+set cubid [molinfo top]
+mol addrep $cubid
+mol modstyle 0 $cubid Isosurface {iso:.4} 0 0 0 1 1
+mol modmaterial 0 $cubid {material}
+mol modcolor 0 $cubid Volume 1
+mol scaleminmax $cubid 0 {lo:.4} {hi:.4}
+{extrema_block}
 display projection Orthographic
 display resetview
 scale by 1.25
-scale by 1.25
-scale by 1.25
-display resize 1600 1600
-# Uncomment below if tachyon is on PATH:
+display resize {res} {res}
+# Optional Tachyon offline render (requires tachyon on PATH):
 # render Tachyon {p}_esp.bmp "tachyon" -aasamples 12 %s -format BMP -o {p}_esp.bmp
 "#
     )

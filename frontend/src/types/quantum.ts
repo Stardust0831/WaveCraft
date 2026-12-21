@@ -552,6 +552,8 @@ export interface EspSurfaceExtremum {
 
 export interface EspSuiteDataset {
   ok: boolean;
+  source_mode?: 'menu12-live' | 'folder' | 'pasted-text' | string;
+  duration_ms?: number | null;
   label: string;
   dir_path: string;
   files: {

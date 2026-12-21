@@ -335,7 +335,7 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
 
       {/* Keep EspSuitePanel mounted so loaded ESP datasets persist across tab switches */}
       <div className={subTab === 'esp-suite' ? 'block' : 'hidden'}>
-        <EspSuitePanel />
+        <EspSuitePanel inspection={inspection} />
       </div>
 
       <div className={subTab === 'field' ? 'space-y-4' : 'hidden'}>

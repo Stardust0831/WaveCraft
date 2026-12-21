@@ -919,4 +919,31 @@ fn test_publication_esp_suite_parsers_and_portable_tcl() {
     assert!(tcl_custom.contains("mol new density.cub"));
     assert!(tcl_custom.contains("mol addfile ESP.cub"));
     assert!(tcl_custom.contains("mol scaleminmax $cubid 0 -0.0550 0.0380"));
+
+    // 6. Universal VMD options (custom color scale, material, opacity, resolution, no extrema)
+    let tcl_univ = wavecraft_core::parser::generate_vmd_esp_tcl_with_options(
+        &wavecraft_core::parser::VmdEspOptions {
+            prefix: "any_mol",
+            isovalue: 0.002,
+            color_low_au: -0.05,
+            color_high_au: 0.05,
+            color_method: "Viridis",
+            material: "Glossy",
+            opacity: 0.85,
+            resolution: 2400,
+            show_extrema: false,
+            mol_pdb: Some("any_mol.pdb"),
+            density_cub: Some("surf.cub"),
+            totesp_cub: Some("mapfunc.cub"),
+            surfanalysis_pdb: None,
+        },
+    );
+    assert!(tcl_univ.contains("color scale method Viridis"));
+    assert!(tcl_univ.contains("mol modmaterial 0 $cubid Glossy"));
+    assert!(tcl_univ.contains("material change opacity Glossy 0.85"));
+    assert!(tcl_univ.contains("display resize 2400 2400"));
+    assert!(tcl_univ.contains("mol new surf.cub"));
+    assert!(tcl_univ.contains("mol addfile mapfunc.cub"));
+    assert!(!tcl_univ.contains("surfanalysis.pdb"));
+    assert!(!tcl_univ.contains(":\\"));
 }
