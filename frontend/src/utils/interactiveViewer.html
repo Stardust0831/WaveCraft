@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>WaveCraft 3D</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#070b12;color:#eef5ff;font:13px system-ui,sans-serif;accent-color:#29c4b2;--panel:#101927eb;--line:#ffffff29;--muted:#a9bbd0}
+body.light{color:#132336;--panel:#fffffff2;--line:#12213426;--muted:#445670}
+canvas{display:block;width:100vw;height:100dvh;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+header,aside,footer,#error{position:fixed;inset:18px auto auto 18px}
+header{pointer-events:none;max-width:calc(100% - 300px)}
+h1{font-size:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0 0 5px}
+small{color:var(--muted);font-size:12px}
+aside,footer,#error{padding:14px;border-radius:8px;border:1px solid var(--line);background:var(--panel);box-shadow:0 4px 22px #0001}
+aside{left:auto;right:18px;width:236px;max-height:calc(100dvh - 36px);overflow:auto}
+.row,label{display:flex;align-items:center;gap:7px}
+.row{justify-content:space-between}
+section,.rule{border-top:1px solid var(--line);padding-top:12px;margin-top:12px}
+input{margin:0;cursor:pointer}
+input[type=range]{width:100%;margin:10px 0 0}
+output,footer{font-variant-numeric:tabular-nums}
+button{background:transparent;color:inherit;border:1px solid var(--line);border-radius:6px;font:600 12px system-ui;padding:7px 10px;cursor:pointer}
+button:hover{background:#65b7d626}
+#save{background:#52dfc6;color:#092c2e;width:100%;margin-top:10px}
+#fold{padding:4px 8px;font-size:16px}
+.folded aside{width:auto;padding:4px}
+.folded header,.folded footer,.folded #controls,.folded aside span{display:none}
+footer{top:auto;bottom:18px;width:310px;max-width:calc(100% - 36px);font-size:12px}
+#ramp{height:8px;border-radius:3px;margin:6px 0}
+#units{color:var(--muted);margin-bottom:8px}
+@media(max-width:760px){header{max-width:calc(100% - 90px)}aside{top:76px;max-height:calc(100dvh - 94px)}.folded aside{top:18px}}
+</style>
+<canvas aria-label="Interactive 3D molecule"></canvas>
+<header><h1></h1><small id="summary"></small></header>
+<aside>
+<div class="row">
+  <span>WaveCraft</span>
+  <button id="fold" aria-label="Toggle controls" aria-expanded="true">−</button>
+</div>
+<div id="controls">
+  <div class="rule row"><button id="reset">↺ Reset view</button><button id="theme"></button></div>
+  <section id="surface" hidden>
+    <div class="row"><label><input type="checkbox" id="show">Surface</label><label><input type="checkbox" id="wire">Wireframe</label></div>
+    <label class="row rule" for="opacity">Opacity <output></output></label>
+    <input type="range" id="opacity" min="0" max="100">
+  </section>
+  <div class="rule"><label><input type="checkbox" id="clear">Transparent PNG</label>
+    <button id="save">↓ Save PNG</button>
+  </div>
+</div>
+</aside>
+<footer id="legend" hidden>
+  <div class="row" id="units"></div>
+  <div class="row" id="kcal"></div><div id="ramp"></div><div class="row" id="au"></div>
+</footer>
+<div role="alert" id="error" hidden></div>
+<script id="data" type="application/octet-stream" data-encoding="__ENCODING__">__PAYLOAD__</script>
+<script>
+'use strict';
+const $ = selector => document.querySelector(selector);
+function fail(e) {
+  $('#error').hidden = false;
+  $('#error').textContent = e.message;
+}
+async function openScene() {
+  const data = $('#data');
+  const binary = atob(data.textContent);
+  const packed = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) packed[i] = binary.charCodeAt(i);
+  const buffer = data.dataset.encoding === 'gzip'
+    ? await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
+    : packed.buffer;
+  let offset = 0;
+  function read(Type, count) {
+    const view = new Type(buffer, offset, count);
+    offset += view.byteLength + (-view.byteLength & 3);
+    return view;
+  }
+  const size = read(Uint32Array, 1)[0];
+  const scene = JSON.parse(new TextDecoder().decode(read(Uint8Array, size)));
+  const { atoms, bonds, camera, surface, title } = scene;
+  document.title = $('h1').textContent = title;
+  $('#summary').textContent = atoms.length + ' atoms' +
+    (surface ? ' · Isovalue ' + surface.isovalue : '');
+
+  const canvas = $('canvas');
+  const gl = canvas.getContext('webgl2', { antialias: true, stencil: true });
+  if (!gl) throw Error('WebGL 2 is required. Enable hardware acceleration and reload.');
+  const program = gl.createProgram();
+  function shader(type, source) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, '#version 300 es\n' + source);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(s));
+    gl.attachShader(program, s);
+  }
+  shader(gl.VERTEX_SHADER, `
+    layout(location=0) in vec3 point;
+    layout(location=1) in vec3 normal;
+    layout(location=2) in vec4 color;
+    layout(location=3) in vec3 center;
+    layout(location=4) in vec3 scale;
+    layout(location=5) in vec4 rotation;
+    uniform vec4 view;
+    uniform vec3 target, pan;
+    uniform vec2 lens;
+    out vec3 n, eye;
+    out vec4 tint;
+    vec3 rotate(vec4 q, vec3 p) { return p + 2. * cross(q.xyz, cross(q.xyz, p) + q.w * p); }
+    void main() {
+      vec3 p = rotate(view, rotate(rotation, point * scale) + center - target) + pan;
+      gl_Position = vec4(lens * p.xy, -1.0002 * p.z + .002 * pan.z, -p.z);
+      n = rotate(view, rotate(rotation, normal));
+      eye = -p;
+      tint = color;
+    }`);
+  shader(gl.FRAGMENT_SHADER, `
+    precision highp float;
+    in vec3 n, eye;
+    in vec4 tint;
+    uniform float alpha;
+    out vec4 pixel;
+    void main() {
+      vec3 N = normalize(n), V = normalize(eye), L = normalize(vec3(-.4,.65,.9));
+      float diffuse = max(dot(N,L), 0.);
+      float gloss = pow(max(dot(N,normalize(V+L)), 0.), 80.);
+      float rim = pow(max(0.,1.-abs(dot(N,V))), 3.);
+      float fill = max(dot(N,normalize(vec3(.8,-.3,-.5))),0.);
+      vec3 rgb = tint.rgb * (.38 + .61 * diffuse + .22 * fill)
+        + .48 * gloss + vec3(.18,.26,.36) * rim;
+      pixel = vec4(rgb, alpha * tint.a);
+    }`);
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
+  gl.useProgram(program);
+  const uniform = name => gl.getUniformLocation(program, name);
+  const rgb = c => [c >> 16, c >> 8 & 255, c & 255].map(x => x / 255);
+  function bufferData(type, data) {
+    gl.bindBuffer(type, gl.createBuffer());
+    gl.bufferData(type, data, gl.STATIC_DRAW);
+  }
+  function attribute(slot, data, size = 3, instanced = false) {
+    const bytes = data instanceof Uint8Array;
+    bufferData(gl.ARRAY_BUFFER, data);
+    gl.enableVertexAttribArray(slot);
+    gl.vertexAttribPointer(slot, size, bytes ? gl.UNSIGNED_BYTE : gl.FLOAT, bytes, 0, 0);
+    gl.vertexAttribDivisor(slot, Number(instanced));
+  }
+  function geometry(points, normals, indices) {
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    attribute(0, points);
+    attribute(1, normals);
+    bufferData(gl.ELEMENT_ARRAY_BUFFER, indices);
+    return vao;
+  }
+
+  function instances(items, cylinder) {
+    const points = [], normals = [], indices = [];
+    const rows = cylinder ? 1 : 24, cols = 36;
+    for (let y = 0; y <= rows; y++) {
+      const lat = Math.PI * (y / rows - .5);
+      const r = cylinder ? 1 : Math.cos(lat);
+      for (let x = 0; x <= cols; x++) {
+        const angle = 2 * Math.PI * x / cols;
+        const u = r * Math.sin(angle), v = r * Math.cos(angle);
+        points.push(u, cylinder ? y - .5 : Math.sin(lat), v);
+        normals.push(u, cylinder ? 0 : Math.sin(lat), v);
+        if (x && y) {
+          const i = y * (cols + 1) + x, j = i - cols - 1;
+          indices.push(j-1,j,i, j-1,i,i-1);
+        }
+      }
+    }
+    const vao = geometry(new Float32Array(points), new Float32Array(normals), new Uint32Array(indices));
+    const perItem = (slot, size, get) => attribute(slot, new Float32Array(items.flatMap(get)), size, true);
+    perItem(2, 4, a => [...rgb(a.color), a.opacity]);
+    perItem(3, 3, a => a.position);
+    perItem(4, 3, a => [a.radius, a.length ?? a.radius, a.radius]);
+    perItem(5, 4, a => a.rotation ?? [0,0,0,1]);
+    return () => {
+      gl.bindVertexArray(vao);
+      gl.drawElementsInstanced(gl.TRIANGLES, indices.length, gl.UNSIGNED_INT, 0, items.length);
+    };
+  }
+  const molecule = [instances(atoms, false), instances(bonds, true)];
+  const layers = (surface?.layers ?? []).map(layer => {
+    const n = 3 * layer.vertices;
+    const points = read(Float32Array, n), normals = read(Float32Array, n);
+    const indices = read(Uint32Array, layer.indices);
+    const vao = geometry(points, normals, indices);
+    if (layer.mapped) attribute(2, read(Uint8Array, n));
+    const triangles = gl.getParameter(gl.ELEMENT_ARRAY_BUFFER_BINDING);
+    let edges;
+    return wire => {
+      gl.bindVertexArray(vao);
+      if (!layer.mapped) gl.vertexAttrib3fv(2, rgb(layer.color));
+      if (wire && !edges) {
+        edges = gl.createBuffer();
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, edges);
+        const lines = new Uint32Array(indices.length * 2);
+        for (let i = 0; i < indices.length; i++) {
+          lines[2*i] = indices[i];
+          lines[2*i+1] = indices[i % 3 === 2 ? i-2 : i+1];
+        }
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, lines, gl.STATIC_DRAW);
+      }
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, wire ? edges : triangles);
+      gl.drawElements(wire ? gl.LINES : gl.TRIANGLES, indices.length * (wire ? 2 : 1), gl.UNSIGNED_INT, 0);
+    };
+  });
+
+  const show = $('#show'), wire = $('#wire'), opacity = $('#opacity');
+  if (surface) {
+    $('#surface').hidden = false;
+    show.checked = surface.visible;
+    wire.checked = surface.wireframe;
+    opacity.value = Math.round(surface.opacity * 100);
+    const legend = surface.legend;
+    if (legend) {
+      const labels = (selector, values) => {
+        for (const label of values) {
+          const span = document.createElement('span');
+          span.textContent = label;
+          $(selector).append(span);
+        }
+      };
+    labels('#units', [legend.esp ? 'ESP · kcal/mol' : 'Value', 'a.u.']);
+      if (legend.esp) labels('#kcal', legend.ticks.map(t => t[1]));
+      labels('#au', legend.ticks.map(t => t[0]));
+      $('#ramp').style.backgroundImage = 'linear-gradient(90deg,' + legend.stops.join(',') + ')';
+    }
+  }
+  gl.enable(gl.DEPTH_TEST);
+  gl.enable(gl.CULL_FACE);
+  gl.enable(gl.BLEND);
+  gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  gl.vertexAttrib3f(4, 1, 1, 1);
+  gl.uniform3fv(uniform('target'), camera.target);
+
+  const focal = 1 / Math.tan(camera.fov * Math.PI / 360);
+  let view, distance, x, y, background = scene.background;
+  function draw(scale = Math.min(2, devicePixelRatio), transparent = false) {
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    const width = Math.round(w * scale), height = Math.round(h * scale);
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+    gl.viewport(0, 0, width, height);
+    gl.clearColor(...(transparent ? [0,0,0,0] : [...rgb(background),1]));
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+    gl.uniform4fv(uniform('view'), view);
+    gl.uniform3f(uniform('pan'), x, y, -distance);
+    const f = focal * Math.min(w,h);
+    gl.uniform2f(uniform('lens'), f/w, f/h);
+    gl.uniform1f(uniform('alpha'), 1);
+    molecule.forEach(render => render());
+
+    $('output').textContent = opacity.value + '%';
+    $('#legend').hidden = !surface?.legend || !show.checked || !+opacity.value;
+    if (!show.checked || !+opacity.value) return;
+    gl.uniform1f(uniform('alpha'), opacity.value / 100);
+    // Resolve the nearest front face across all lobes before blending any shell.
+    if (opacity.value < 100) {
+      gl.colorMask(false,false,false,false);
+      layers.forEach(render => render(wire.checked));
+      gl.colorMask(true,true,true,true);
+      gl.depthFunc(gl.EQUAL);
+      // Blend shared wire edges and coincident triangles only once per sample.
+      gl.enable(gl.STENCIL_TEST);
+      gl.stencilFunc(gl.EQUAL, 0, 1);
+      gl.stencilOp(gl.KEEP, gl.KEEP, gl.INCR);
+    }
+    layers.forEach(render => render(wire.checked));
+    gl.disable(gl.STENCIL_TEST);
+    gl.depthFunc(gl.LESS);
+  }
+
+  let frame;
+  function refresh() {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => draw());
+  }
+  function reset() {
+    view = camera.rotation;
+    distance = camera.distance;
+    x = y = 0;
+    refresh();
+  }
+  function orbit(dx, dy) {
+    const angle = Math.hypot(dx,dy) * .004;
+    if (!angle) return;
+    const k = Math.sin(angle) * .004 / angle;
+    const a = dy*k, b = dx*k, c = Math.cos(angle);
+    const [i,j,l,w] = view;
+    view = [c*i+a*w+b*l, c*j+b*w-a*l, c*l+a*j-b*i, c*w-a*i-b*j];
+  }
+  function zoom(factor) {
+    distance = Math.max(.03, Math.min(50, distance * factor / camera.distance)) * camera.distance;
+  }
+  const pointers = new Map();
+  canvas.oncontextmenu = e => e.preventDefault();
+  canvas.onpointerdown = e => {
+    canvas.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId,e);
+  };
+  canvas.onlostpointercapture = e => pointers.delete(e.pointerId);
+  canvas.onpointermove = e => {
+    const prev = pointers.get(e.pointerId);
+    if (!prev) return;
+    pointers.set(e.pointerId,e);
+    const dx = e.clientX-prev.clientX, dy = e.clientY-prev.clientY;
+    if (pointers.size > 1 || e.shiftKey || e.buttons & 2) {
+      const k = 2 * distance / (focal * Math.min(canvas.clientWidth,canvas.clientHeight) * pointers.size);
+      x += dx*k;
+      y -= dy*k;
+      if (pointers.size === 2) {
+        const other = [...pointers.values()].find(p => p !== e);
+        const gap = p => Math.max(1,Math.hypot(p.clientX-other.clientX,p.clientY-other.clientY));
+        zoom(gap(prev)/gap(e));
+      }
+    } else orbit(dx,dy);
+    refresh();
+  };
+  canvas.onwheel = e => {
+    e.preventDefault();
+    zoom(Math.exp(e.deltaY * (e.deltaMode ? .035 : .001)));
+    refresh();
+  };
+  canvas.ondblclick = $('#reset').onclick = reset;
+  window.onresize = show.onchange = wire.onchange = opacity.oninput = refresh;
+  function theme() {
+    const [r,g,b] = rgb(background);
+    const light = .3*r+.6*g+.1*b > .55;
+    document.body.classList.toggle('light', light);
+    $('#theme').textContent = light ? 'Dark' : 'White';
+    $('#theme').onclick = () => {
+      background = light ? 0x070b12 : 0xffffff;
+      theme();
+      refresh();
+    };
+  }
+  $('#fold').onclick = () => {
+    const folded = document.body.classList.toggle('folded');
+    $('#fold').textContent = folded ? '+' : '−';
+    $('#fold').setAttribute('aria-expanded', !folded);
+  };
+  $('#save').onclick = () => {
+    try {
+      draw(Math.min(4, 4096 / Math.max(canvas.clientWidth,canvas.clientHeight)), $('#clear').checked);
+      canvas.toBlob(blob => {
+        if (!blob) return fail(Error('PNG export failed'));
+        const link = document.createElement('a');
+        link.download = 'wavecraft-3d.png';
+        link.href = URL.createObjectURL(blob);
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      });
+    } finally {
+      draw();
+    }
+  };
+  if (innerWidth <= 760) $('#fold').click();
+  theme();
+  reset();
+}
+openScene().catch(fail);
+</script>
+</html>

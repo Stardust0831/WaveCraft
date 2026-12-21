@@ -484,6 +484,7 @@ export const ExportHubWorkspace: React.FC<ExportHubWorkspaceProps> = ({
           <FileCode className="w-3.5 h-3.5 text-indigo-400" />
           <span>基础分析报告与结构导出</span>
         </h3>
+        <p className="text-[11px] text-slate-400">3D 视口 → 出版出图 → 交互式 3D HTML</p>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
           <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-950/80 border border-slate-800 cursor-pointer hover:border-slate-700 transition">
