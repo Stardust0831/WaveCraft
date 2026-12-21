@@ -268,6 +268,12 @@ export const DEFAULT_PLANARITY_VISUAL: PlanarityVisualConfig = {
   planeOpacity: 0.22,
 };
 
+export interface FragmentStyleSpec {
+  atomIndices: number[];
+  color?: string | null;
+  opacity: number;
+}
+
 interface Molecule3DCanvasProps {
   atoms: Atom3D[];
   bonds: BondLink[];
@@ -282,6 +288,7 @@ interface Molecule3DCanvasProps {
   planeEquation?: [number, number, number, number] | null;
   planarityStyle?: PlanarityVisualConfig;
   unitCell?: UnitCell | null;
+  fragmentStyles?: FragmentStyleSpec[];
   isoOpacity?: number;
   isoPosColor?: string;
   isoNegColor?: string;
@@ -406,6 +413,7 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
   planeEquation,
   planarityStyle,
   unitCell,
+  fragmentStyles,
   isoOpacity = 0.62,
   isoPosColor = '#0ea5e9',
   isoNegColor = '#f43f5e',
@@ -1011,6 +1019,17 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
         ? new THREE.MeshBasicMaterial({ color: 0x0f172a, side: THREE.BackSide })
         : null;
 
+    // Optional per-fragment custom color & opacity map
+    const fragStyleMap = new Map<number, { color?: string | null; opacity: number }>();
+    if (fragmentStyles && fragmentStyles.length > 0) {
+      for (const fs of fragmentStyles) {
+        const op = Math.max(0.05, Math.min(1.0, fs.opacity));
+        for (const idx of fs.atomIndices) {
+          fragStyleMap.set(idx, { color: fs.color, opacity: op });
+        }
+      }
+    }
+
     // Atoms
     for (const atom of atoms) {
       let radius = Math.max(0.22, atom.covalent_radius * 0.42);
@@ -1020,18 +1039,25 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
 
       const q = chargeMap.get(atom.index);
       const dev = devMap.get(atom.index);
+      const fs = fragStyleMap.get(atom.index);
+      const atomOpacity = fs ? fs.opacity : 1.0;
       const colorHex =
         dev !== undefined
           ? deviationToBwrHex(dev, devLimit, effPlanarity.overflowBlack)
           : colorByCharge && q !== undefined
             ? chargeToHexColor(q)
-            : new THREE.Color(atom.color || '#94a3b8').getHex();
+            : fs?.color
+              ? new THREE.Color(fs.color).getHex()
+              : new THREE.Color(atom.color || '#94a3b8').getHex();
 
       const isSelected = selectedIndices.includes(atom.index);
       const mat = new THREE.MeshStandardMaterial({
         color: colorHex,
         roughness: hasPlanarityColor ? 0.22 : 0.25,
         metalness: hasPlanarityColor ? 0.08 : 0.15,
+        transparent: atomOpacity < 0.999,
+        opacity: atomOpacity,
+        depthWrite: atomOpacity >= 0.5,
         emissive: isSelected ? new THREE.Color('#38bdf8') : new THREE.Color(0x000000),
         emissiveIntensity: isSelected ? 0.55 : 0.0,
       });
@@ -1103,10 +1129,20 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
               : 0.092;
 
         const hasExplicitOrder = bondOrderMap.has(key);
+        const fs1 = fragStyleMap.get(bond.atom1);
+        const fs2 = fragStyleMap.get(bond.atom2);
+        const bondOpacity = Math.min(fs1?.opacity ?? 1.0, fs2?.opacity ?? 1.0);
+        const sameFragColor =
+          fs1?.color && fs2?.color && fs1.color.toLowerCase() === fs2.color.toLowerCase()
+            ? new THREE.Color(fs1.color).getHex()
+            : null;
         const mat = new THREE.MeshStandardMaterial({
-          color: hasExplicitOrder && realOrder >= 1.4 ? 0x38bdf8 : 0x64748b,
+          color: sameFragColor ?? (hasExplicitOrder && realOrder >= 1.4 ? 0x38bdf8 : 0x64748b),
           roughness: 0.35,
           metalness: 0.2,
+          transparent: bondOpacity < 0.999,
+          opacity: bondOpacity,
+          depthWrite: bondOpacity >= 0.5,
         });
 
         const addCyl = (offsetVec: THREE.Vector3, radius: number, segLen: number, centerPos: THREE.Vector3 = mid) => {
@@ -1623,6 +1659,7 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
     planeEquation,
     planarityStyle,
     unitCell,
+    fragmentStyles,
     criticalPoints,
     showSymbols,
     showIndices,

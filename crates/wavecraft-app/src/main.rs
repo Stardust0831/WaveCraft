@@ -27,7 +27,8 @@ use wavecraft_core::cube::{DualIsosurfaceResult, Slice2DData};
 use wavecraft_core::engine::{MultiwfnEngine, MultiwfnSettingsOverrides};
 use wavecraft_core::menu_catalog::build_full_menu_catalog;
 use wavecraft_core::parser::{
-    build_dos_curve, build_spectrum_curve, enrich_homo_lumo, parse_aromaticity, parse_bond_orders,
+    build_dos_curve, build_spectrum_curve, decode_text_bytes, enrich_homo_lumo,
+    parse_aromaticity, parse_bond_orders,
     parse_cdft_fukui, parse_charges, parse_chg_file, parse_critical_points, parse_esp_surface,
     parse_fuzzy_fragment_multipole, parse_fuzzy_lidi, parse_line_txt, parse_mpp_planarity,
     parse_multipole, parse_nci_points, parse_nci_points_packed, parse_nci_points_raw_xy,
@@ -1827,8 +1828,7 @@ async fn spectrum_handler(
     }
     let raw_bytes = fs::read(p)
         .map_err(|e| err_resp(StatusCode::BAD_REQUEST, format!("读取光谱输入文件失败: {e}")))?;
-    let content = String::from_utf8(raw_bytes)
-        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    let content = decode_text_bytes(&raw_bytes);
 
     let peaks = parse_spectrum_peaks(&content, &req.spec_type);
     let thermo = parse_thermochemistry(&content);
@@ -6406,6 +6406,113 @@ async fn favicon_handler() -> impl IntoResponse {
     )
 }
 
+#[derive(Debug, Deserialize)]
+struct PbcSupercellRequest {
+    atoms: Vec<wavecraft_core::Atom3D>,
+    unit_cell: wavecraft_core::UnitCell,
+    na: usize,
+    nb: usize,
+    nc: usize,
+}
+
+async fn pbc_supercell_handler(
+    Json(req): Json<PbcSupercellRequest>,
+) -> impl IntoResponse {
+    match wavecraft_core::build_supercell(&req.atoms, &req.unit_cell, req.na, req.nb, req.nc) {
+        Ok(res) => (StatusCode::OK, Json(serde_json::to_value(res).unwrap_or_default())),
+        Err(msg) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": msg })),
+        ),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct PbcParseElectronicRequest {
+    file_path: String,
+    kind: Option<String>,
+    fermi_ev: Option<f64>,
+}
+
+async fn pbc_parse_electronic_handler(
+    Json(req): Json<PbcParseElectronicRequest>,
+) -> impl IntoResponse {
+    let raw = strip_matching_outer_quotes(req.file_path.trim());
+    let path = PathBuf::from(&raw);
+    if !path.is_file() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": format!("文件不存在: {}", path.display()) })),
+        );
+    }
+    let meta = match std::fs::metadata(&path) {
+        Ok(m) => m,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": format!("读取文件信息失败: {e}") })),
+            );
+        }
+    };
+    if meta.len() > 32 * 1024 * 1024 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "文件超过 32 MB 解析上限" })),
+        );
+    }
+    let content = match std::fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": format!("读取文本失败: {e}") })),
+            );
+        }
+    };
+    let name_upper = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    let kind = req
+        .kind
+        .as_deref()
+        .unwrap_or_else(|| {
+            if name_upper.contains("EIGENVAL") {
+                "eigenval"
+            } else if name_upper.ends_with(".PDOS") {
+                "cp2k_pdos"
+            } else {
+                "doscar"
+            }
+        })
+        .to_ascii_lowercase();
+
+    match kind.as_str() {
+        "eigenval" | "band" => match wavecraft_core::parse_vasp_eigenval(&content, req.fermi_ev) {
+            Ok(data) => (
+                StatusCode::OK,
+                Json(serde_json::json!({ "kind": "band", "data": data })),
+            ),
+            Err(msg) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": msg }))),
+        },
+        "cp2k_pdos" | "pdos" => match wavecraft_core::parse_cp2k_pdos(&content) {
+            Ok(data) => (
+                StatusCode::OK,
+                Json(serde_json::json!({ "kind": "dos", "data": data })),
+            ),
+            Err(msg) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": msg }))),
+        },
+        _ => match wavecraft_core::parse_vasp_doscar(&content) {
+            Ok(data) => (
+                StatusCode::OK,
+                Json(serde_json::json!({ "kind": "dos", "data": data })),
+            ),
+            Err(msg) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": msg }))),
+        },
+    }
+}
+
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = env::args().collect();
@@ -6566,6 +6673,8 @@ async fn main() {
         .route("/multipole", post(multipole_handler))
         .route("/multipole/fragments", post(fragment_multipole_handler))
         .route("/planarity", post(planarity_handler))
+        .route("/pbc/supercell", post(pbc_supercell_handler))
+        .route("/pbc/parse-electronic", post(pbc_parse_electronic_handler))
         .route("/esp-surface", post(esp_surface_handler))
         .route("/workflow/osc-batch", post(batch_workflow_handler))
         .route("/batch/scan-dir", post(batch_scan_dir_handler))

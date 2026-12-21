@@ -1,4 +1,4 @@
-use encoding_rs::GBK;
+use encoding_rs::{GBK, UTF_16BE, UTF_16LE};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -10,6 +10,26 @@ use crate::cube::{BOHR_TO_ANGSTROM, HARTREE_TO_EV};
 
 const MAX_LINE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_STREAM_ARRAY_ITEMS: usize = 2_000_000;
+
+/// Decode raw text bytes from quantum chemistry outputs into a UTF-8 `String`.
+/// Handles UTF-16LE/BE BOM (e.g. Windows PowerShell `orca job.inp > job.out`),
+/// UTF-8 BOM, plain UTF-8, and GBK (Windows Chinese locales).
+pub fn decode_text_bytes(bytes: &[u8]) -> String {
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        let (cow, _) = UTF_16LE.decode_without_bom_handling(&bytes[2..]);
+        return cow.into_owned();
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        let (cow, _) = UTF_16BE.decode_without_bom_handling(&bytes[2..]);
+        return cow.into_owned();
+    }
+    let slice = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    if let Ok(s) = std::str::from_utf8(slice) {
+        return s.to_string();
+    }
+    let (cow, _, _) = GBK.decode(slice);
+    cow.into_owned()
+}
 
 /// Byte-level streaming line reader that handles both UTF-8 and GBK (Windows Chinese locales)
 /// without silently dropping non-UTF-8 lines, while bounding maximum single-line allocation.
@@ -741,11 +761,15 @@ pub fn scan_format_markers(path: &Path) -> FormatMarkers {
     if !matches!(ext.as_str(), "out" | "log") {
         return markers;
     }
-    let Ok(file) = fs::File::open(path) else {
+    let Ok(mut file) = fs::File::open(path) else {
         return markers;
     };
-    let reader = std::io::BufReader::with_capacity(128 * 1024, file);
-    for line in LossyLines::new(reader) {
+    let mut bom = [0u8; 2];
+    let n_bom = file.read(&mut bom).unwrap_or(0);
+    let _ = std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(0));
+    let is_utf16 = n_bom == 2 && (bom == [0xFF, 0xFE] || bom == [0xFE, 0xFF]);
+
+    let scan_line = |markers: &mut FormatMarkers, line: &str| {
         if line.contains("Standard orientation:")
             || line.contains("Input orientation:")
             || line.contains("CARTESIAN COORDINATES (ANGSTROEM)")
@@ -792,6 +816,25 @@ pub fn scan_format_markers(path: &Path) -> FormatMarkers {
         {
             markers.orbital_table = true;
         }
+    };
+
+    if is_utf16 {
+        let meta_len = file.metadata().map(|m| m.len()).unwrap_or(0);
+        if meta_len <= 64 * 1024 * 1024 {
+            let mut raw = Vec::new();
+            if file.read_to_end(&mut raw).is_ok() {
+                let decoded = decode_text_bytes(&raw);
+                for line in decoded.lines() {
+                    scan_line(&mut markers, line);
+                }
+                return markers;
+            }
+        }
+    }
+
+    let reader = std::io::BufReader::with_capacity(128 * 1024, file);
+    for line in LossyLines::new(reader) {
+        scan_line(&mut markers, &line);
     }
     markers
 }
@@ -810,9 +853,24 @@ pub fn quick_inspect_file(path: &Path) -> (Vec<Atom3D>, WavefunctionSummary, Vec
         .unwrap_or("")
         .to_ascii_uppercase();
 
-    let Ok(file) = fs::File::open(path) else {
+    let Ok(mut file) = fs::File::open(path) else {
         return (Vec::new(), WavefunctionSummary::default(), Vec::new());
     };
+    if matches!(ext.as_str(), "out" | "log") {
+        let mut bom = [0u8; 2];
+        let n_bom = file.read(&mut bom).unwrap_or(0);
+        let _ = std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(0));
+        if n_bom == 2 && (bom == [0xFF, 0xFE] || bom == [0xFE, 0xFF]) {
+            let meta_len = file.metadata().map(|m| m.len()).unwrap_or(0);
+            if meta_len <= 64 * 1024 * 1024 {
+                let mut raw = Vec::new();
+                if file.read_to_end(&mut raw).is_ok() {
+                    let decoded = decode_text_bytes(&raw);
+                    return parse_gaussian_log_stream(std::io::Cursor::new(decoded.as_bytes()));
+                }
+            }
+        }
+    }
     let reader = std::io::BufReader::with_capacity(128 * 1024, file);
 
     if file_name_upper.starts_with("POSCAR") || file_name_upper.starts_with("CONTCAR") || ext == "vasp" {
@@ -1871,6 +1929,8 @@ fn parse_gaussian_log_stream<R: BufRead>(reader: R) -> (Vec<Atom3D>, Wavefunctio
     let mut current_frame: Vec<Atom3D> = Vec::new();
     let mut in_orientation = false;
     let mut dash_count = 0;
+    let mut in_orca_coords = false;
+    let mut orca_coord_header_done = false;
     let mut alpha_occ: Vec<f64> = Vec::new();
     let mut alpha_virt: Vec<f64> = Vec::new();
     let mut beta_occ: Vec<f64> = Vec::new();
@@ -1936,9 +1996,60 @@ fn parse_gaussian_log_stream<R: BufRead>(reader: R) -> (Vec<Atom3D>, Wavefunctio
         }
         if line.contains("Standard orientation:") || line.contains("Input orientation:") {
             in_orientation = true;
+            in_orca_coords = false;
             dash_count = 0;
             current_frame.clear();
             continue;
+        }
+        if line.trim() == "CARTESIAN COORDINATES (ANGSTROEM)" {
+            in_orca_coords = true;
+            orca_coord_header_done = false;
+            in_orientation = false;
+            current_frame.clear();
+            continue;
+        }
+        if in_orca_coords {
+            let trimmed = line.trim();
+            if trimmed.starts_with("---") {
+                if !orca_coord_header_done {
+                    orca_coord_header_done = true;
+                    continue;
+                } else {
+                    in_orca_coords = false;
+                    continue;
+                }
+            }
+            if !orca_coord_header_done {
+                continue;
+            }
+            if trimmed.is_empty() {
+                if !current_frame.is_empty() {
+                    in_orca_coords = false;
+                }
+                continue;
+            }
+            let parts: Vec<&str> = trimmed.split_whitespace().collect();
+            if parts.len() >= 4 {
+                if let (Ok(x), Ok(y), Ok(z)) = (
+                    parts[1].parse::<f64>(),
+                    parts[2].parse::<f64>(),
+                    parts[3].parse::<f64>(),
+                ) {
+                    if x.is_finite() && y.is_finite() && z.is_finite() {
+                        current_frame.push(make_atom(current_frame.len() + 1, parts[0], x, y, z));
+                    }
+                }
+            }
+            continue;
+        }
+        if let Some(rest) = line.trim().strip_prefix("FINAL SINGLE POINT ENERGY") {
+            if let Some(tok) = rest.split_whitespace().next() {
+                if let Ok(v) = tok.parse::<f64>() {
+                    if v.is_finite() {
+                        summary.total_energy_hartree = Some(v);
+                    }
+                }
+            }
         }
         if in_orientation {
             let trimmed = line.trim();
@@ -3375,6 +3486,291 @@ pub fn parse_aromaticity(output: &str) -> AromaticityResult {
     res
 }
 
+fn parse_orca_ir_peaks(text: &str) -> Vec<SpectrumPeak> {
+    let lines: Vec<&str> = text.lines().collect();
+    // Use the LAST "IR SPECTRUM" section (final converged geometry in compound jobs).
+    let Some(header_pos) = lines
+        .iter()
+        .rposition(|l| l.trim().eq_ignore_ascii_case("IR SPECTRUM"))
+    else {
+        return Vec::new();
+    };
+
+    // Detect column layout from the table header line:
+    // - ORCA 4.2 / 5.x / 6.x: "Mode   freq   eps   Int   T**2   TX   TY   TZ" -> int_col = 3 (km/mol)
+    // - ORCA 4.2 alt:         "Mode   freq   Int   T**2  TX     TY   TZ"       -> int_col = 2 (km/mol)
+    // - ORCA 4.0 / 4.1:       "Mode   freq (cm**-1)   T**2  TX  TY  TZ"         -> int_col = 2 (T**2)
+    let mut int_col: Option<usize> = None;
+    let mut is_t2_only = false;
+    let mut data_start = header_pos + 1;
+
+    for (idx, line) in lines.iter().enumerate().skip(header_pos + 1).take(12) {
+        let t = line.trim();
+        if t.contains("Mode") && t.to_ascii_lowercase().contains("freq") {
+            let low = t.to_ascii_lowercase();
+            let has_eps = low.split_whitespace().any(|tok| tok == "eps");
+            let has_int = low.split_whitespace().any(|tok| tok == "int");
+            if has_eps && has_int {
+                int_col = Some(3);
+            } else if has_int {
+                int_col = Some(2);
+            } else if low.contains("t**2") || low.contains("t2") {
+                int_col = Some(2);
+                is_t2_only = true;
+            }
+        }
+        if t.starts_with("-----") && idx > header_pos + 1 {
+            data_start = idx + 1;
+            // Break only on the separator line right before data rows (after column headers).
+            if int_col.is_some() {
+                break;
+            }
+        }
+    }
+
+    let mut peaks = Vec::new();
+    let mut saw_row = false;
+    for line in lines.iter().skip(data_start) {
+        let t = line.trim();
+        if t.is_empty() {
+            if saw_row {
+                break;
+            }
+            continue;
+        }
+        if t.starts_with('*')
+            || t.starts_with("The first frequency")
+            || t.starts_with("The total number")
+            || (saw_row && t.starts_with("----"))
+        {
+            break;
+        }
+        let cols: Vec<&str> = t.split_whitespace().collect();
+        if cols.len() < 3 {
+            if saw_row {
+                break;
+            }
+            continue;
+        }
+        // ORCA mode index is formatted like "6:", "7:", "14:"
+        let Some(mode_str) = cols[0].strip_suffix(':') else {
+            if saw_row {
+                break;
+            }
+            continue;
+        };
+        let Ok(mode_idx) = mode_str.parse::<usize>() else {
+            continue;
+        };
+        let Ok(freq) = cols[1].parse::<f64>() else {
+            continue;
+        };
+        let target_col = int_col.unwrap_or(if cols.len() >= 5 { 3 } else { 2 });
+        if target_col >= cols.len() {
+            continue;
+        }
+        let Ok(inten) = cols[target_col].parse::<f64>() else {
+            continue;
+        };
+        if !freq.is_finite() || !inten.is_finite() {
+            continue;
+        }
+        saw_row = true;
+        let lbl = if is_t2_only {
+            format!("Mode {mode_idx} ({freq:.1} cm⁻¹, T²={inten:.4})")
+        } else {
+            format!("Mode {mode_idx} ({freq:.1} cm⁻¹)")
+        };
+        peaks.push(SpectrumPeak {
+            index: mode_idx,
+            x_value: freq,
+            energy_ev: None,
+            wavelength_nm: None,
+            intensity: inten,
+            label: lbl,
+        });
+    }
+    peaks
+}
+
+fn parse_orca_raman_peaks(text: &str) -> Vec<SpectrumPeak> {
+    let lines: Vec<&str> = text.lines().collect();
+    let Some(header_pos) = lines
+        .iter()
+        .rposition(|l| l.trim().eq_ignore_ascii_case("RAMAN SPECTRUM"))
+    else {
+        return Vec::new();
+    };
+    let mut data_start = header_pos + 1;
+    let mut saw_col_hdr = false;
+    for (idx, line) in lines.iter().enumerate().skip(header_pos + 1).take(12) {
+        let t = line.trim();
+        if t.contains("Mode") && t.to_ascii_lowercase().contains("freq") {
+            saw_col_hdr = true;
+        }
+        if t.starts_with("-----") && saw_col_hdr {
+            data_start = idx + 1;
+            break;
+        }
+    }
+    let mut peaks = Vec::new();
+    let mut saw_row = false;
+    for line in lines.iter().skip(data_start) {
+        let t = line.trim();
+        if t.is_empty() {
+            if saw_row {
+                break;
+            }
+            continue;
+        }
+        if t.starts_with('*') || t.starts_with("The ") || (saw_row && t.starts_with("----")) {
+            break;
+        }
+        let cols: Vec<&str> = t.split_whitespace().collect();
+        if cols.len() < 3 {
+            if saw_row {
+                break;
+            }
+            continue;
+        }
+        let Some(mode_str) = cols[0].strip_suffix(':') else {
+            if saw_row {
+                break;
+            }
+            continue;
+        };
+        if let (Ok(mode_idx), Ok(freq), Ok(activity)) = (
+            mode_str.parse::<usize>(),
+            cols[1].parse::<f64>(),
+            cols[2].parse::<f64>(),
+        ) {
+            if freq.is_finite() && activity.is_finite() {
+                saw_row = true;
+                peaks.push(SpectrumPeak {
+                    index: mode_idx,
+                    x_value: freq,
+                    energy_ev: None,
+                    wavelength_nm: None,
+                    intensity: activity,
+                    label: format!("Mode {mode_idx} ({freq:.1} cm⁻¹)"),
+                });
+            }
+        }
+    }
+    peaks
+}
+
+fn parse_orca_electronic_peaks(text: &str, is_ecd: bool) -> Vec<SpectrumPeak> {
+    let lines: Vec<&str> = text.lines().collect();
+    let header_pos = if is_ecd {
+        lines
+            .iter()
+            .rposition(|l| l.trim().eq_ignore_ascii_case("CD SPECTRUM"))
+    } else {
+        lines.iter().rposition(|l| {
+            l.contains("ABSORPTION SPECTRUM VIA TRANSITION ELECTRIC DIPOLE MOMENTS")
+        })
+    };
+    let Some(header_pos) = header_pos else {
+        return Vec::new();
+    };
+
+    // Detect ORCA 5/6 ("Transition  Energy(eV)  Energy(cm-1)  Wavelength(nm)  fosc/R ...")
+    // vs ORCA 4 ("State  Energy(cm-1)  Wavelength(nm)  fosc/R ...")
+    let mut is_transition_format = false;
+    let mut data_start = header_pos + 1;
+    let mut dash_seen = 0;
+    for (idx, line) in lines.iter().enumerate().skip(header_pos + 1).take(10) {
+        let t = line.trim();
+        if t.contains("Transition") {
+            is_transition_format = true;
+        }
+        if t.starts_with("-----") {
+            dash_seen += 1;
+            data_start = idx + 1;
+            if dash_seen >= 2 {
+                break;
+            }
+        }
+    }
+
+    let mut peaks = Vec::new();
+    let mut saw_row = false;
+    for line in lines.iter().skip(data_start) {
+        let t = line.trim();
+        if t.is_empty() {
+            if saw_row {
+                break;
+            }
+            continue;
+        }
+        if t.starts_with("----") || t.starts_with("====") || t.starts_with('*') {
+            if saw_row {
+                break;
+            }
+            continue;
+        }
+        let cols: Vec<&str> = t.split_whitespace().collect();
+        if is_transition_format {
+            // e.g. "0-1A  ->  1-1A   4.123456   33257.9   300.7   0.123456789 ..."
+            if let Some(arrow_pos) = cols.iter().position(|&c| c == "->") {
+                if arrow_pos + 5 < cols.len() {
+                    if let (Ok(ev), Ok(nm), Ok(inten)) = (
+                        cols[arrow_pos + 2].parse::<f64>(),
+                        cols[arrow_pos + 4].parse::<f64>(),
+                        cols[arrow_pos + 5].parse::<f64>(),
+                    ) {
+                        if ev.is_finite() && nm.is_finite() && inten.is_finite() {
+                            let idx = peaks.len() + 1;
+                            saw_row = true;
+                            let lbl = if is_ecd {
+                                format!("S{idx} ({nm:.1} nm, R={inten:.2})")
+                            } else {
+                                format!("S{idx} ({nm:.1} nm, f={inten:.4})")
+                            };
+                            peaks.push(SpectrumPeak {
+                                index: idx,
+                                x_value: nm,
+                                energy_ev: Some(ev),
+                                wavelength_nm: Some(nm),
+                                intensity: inten,
+                                label: lbl,
+                            });
+                        }
+                    }
+                }
+            }
+        } else if cols.len() >= 4 {
+            // e.g. "1   33257.9   300.7   0.123456789 ..."
+            if let (Ok(idx), Ok(cm1), Ok(nm), Ok(inten)) = (
+                cols[0].parse::<usize>(),
+                cols[1].parse::<f64>(),
+                cols[2].parse::<f64>(),
+                cols[3].parse::<f64>(),
+            ) {
+                if cm1.is_finite() && nm.is_finite() && inten.is_finite() {
+                    saw_row = true;
+                    let ev = cm1 / 8065.54429;
+                    let lbl = if is_ecd {
+                        format!("S{idx} ({nm:.1} nm, R={inten:.2})")
+                    } else {
+                        format!("S{idx} ({nm:.1} nm, f={inten:.4})")
+                    };
+                    peaks.push(SpectrumPeak {
+                        index: idx,
+                        x_value: nm,
+                        energy_ev: Some(ev),
+                        wavelength_nm: Some(nm),
+                        intensity: inten,
+                        label: lbl,
+                    });
+                }
+            }
+        }
+    }
+    peaks
+}
+
 pub fn parse_spectrum_peaks(text: &str, spec_type: &str) -> Vec<SpectrumPeak> {
     let mut peaks = Vec::new();
     let st_upper = spec_type.to_uppercase();
@@ -3451,6 +3847,11 @@ pub fn parse_spectrum_peaks(text: &str, spec_type: &str) -> Vec<SpectrumPeak> {
         if !peaks.is_empty() {
             return peaks;
         }
+        // 1b. ORCA TD-DFT / sTDA UV-Vis / ECD electronic spectra
+        let orca_el = parse_orca_electronic_peaks(text, is_ecd);
+        if !orca_el.is_empty() {
+            return orca_el;
+        }
     }
 
     // 2. Gaussian Frequency / IR / Raman / VCD blocks
@@ -3515,11 +3916,31 @@ pub fn parse_spectrum_peaks(text: &str, spec_type: &str) -> Vec<SpectrumPeak> {
         if !peaks.is_empty() {
             return peaks;
         }
+
+        // 2b. ORCA IR / Raman Frequency blocks
+        let orca_peaks = if st_upper.contains("RAMAN") {
+            parse_orca_raman_peaks(text)
+        } else if st_upper.contains("IR") {
+            parse_orca_ir_peaks(text)
+        } else {
+            Vec::new()
+        };
+        if !orca_peaks.is_empty() {
+            return orca_peaks;
+        }
     }
 
-    // 3. Generic 2-column or 4-column Multiwfn table (skip raw Gaussian logs that aren't tables)
+    // 3. Generic 2-column or 4-column Multiwfn table (skip raw Gaussian / ORCA logs)
     let is_gaussian_log = text.contains("Entering Link 1") || text.contains("Gaussian, Inc.");
-    if !is_gaussian_log {
+    let is_orca_log = text.contains("* O   R   C   A *")
+        || text.contains("O   R   C   A")
+        || (text.contains("Program Version") && text.contains("VIBRATIONAL FREQUENCIES"))
+        || (text.contains("ORBITAL ENERGIES") && text.contains("FINAL SINGLE POINT ENERGY"))
+        || text.contains("IR SPECTRUM")
+        || text.contains("RAMAN SPECTRUM");
+    let is_vib_spec =
+        st_upper.contains("IR") || st_upper.contains("RAMAN") || st_upper.contains("VCD");
+    if !is_gaussian_log && !is_orca_log {
         for line in text.lines() {
             let t = line.trim();
             if t.is_empty() || t.starts_with('#') || t.starts_with('!') {
@@ -3528,7 +3949,7 @@ pub fn parse_spectrum_peaks(text: &str, spec_type: &str) -> Vec<SpectrumPeak> {
             let parts: Vec<&str> = t.split_whitespace().collect();
             if parts.len() == 2 {
                 if let (Ok(x), Ok(y)) = (parts[0].parse::<f64>(), parts[1].parse::<f64>()) {
-                    if x >= 0.0 {
+                    if x >= 0.0 && x.is_finite() && y.is_finite() {
                         let idx = peaks.len() + 1;
                         peaks.push(SpectrumPeak {
                             index: idx,
@@ -3540,21 +3961,23 @@ pub fn parse_spectrum_peaks(text: &str, spec_type: &str) -> Vec<SpectrumPeak> {
                         });
                     }
                 }
-            } else if parts.len() >= 4 {
+            } else if !is_vib_spec && parts.len() >= 4 {
                 if let (Ok(idx), Ok(ev), Ok(nm), Ok(inten)) = (
                     parts[0].parse::<usize>(),
                     parts[1].parse::<f64>(),
                     parts[2].parse::<f64>(),
                     parts[3].parse::<f64>(),
                 ) {
-                    peaks.push(SpectrumPeak {
-                        index: idx,
-                        x_value: nm,
-                        energy_ev: Some(ev),
-                        wavelength_nm: Some(nm),
-                        intensity: inten,
-                        label: format!("State {idx}"),
-                    });
+                    if ev.is_finite() && nm.is_finite() && inten.is_finite() {
+                        peaks.push(SpectrumPeak {
+                            index: idx,
+                            x_value: nm,
+                            energy_ev: Some(ev),
+                            wavelength_nm: Some(nm),
+                            intensity: inten,
+                            label: format!("State {idx}"),
+                        });
+                    }
                 }
             }
         }
@@ -3672,7 +4095,12 @@ pub fn build_spectrum_curve(
             .map(|p| p.x_value)
             .fold(f64::NEG_INFINITY, f64::max);
         let pad = ((max_p - min_p) * 0.15).max(w * 4.0);
-        ((min_p - pad).max(0.0), max_p + pad)
+        let lo = if min_p < 0.0 {
+            min_p - pad
+        } else {
+            (min_p - pad).max(0.0)
+        };
+        (lo, max_p + pad)
     };
 
     let n = num_points.clamp(120, 1200);
@@ -3731,16 +4159,53 @@ pub fn parse_thermochemistry(output: &str) -> ThermochemistryInfo {
             .parse::<f64>()
             .ok()
     };
-    info.zero_point_energy = cap_f(r"(?i)Zero-point correction=\s*([-+\d.Ee]+)");
-    info.thermal_energy = cap_f(r"(?i)Thermal correction to Energy=\s*([-+\d.Ee]+)");
-    info.enthalpy = cap_f(r"(?i)Thermal correction to Enthalpy=\s*([-+\d.Ee]+)");
-    info.gibbs_free_energy = cap_f(r"(?i)Thermal correction to Gibbs Free Energy=\s*([-+\d.Ee]+)");
+    info.zero_point_energy = cap_f(r"(?i)Zero-point correction=\s*([-+\d.Ee]+)")
+        .or_else(|| cap_f(r"(?i)Zero point energy\s*\.+\s*([-+\d.Ee]+)\s*Eh"));
+    info.thermal_energy = cap_f(r"(?i)Thermal correction to Energy=\s*([-+\d.Ee]+)")
+        .or_else(|| cap_f(r"(?i)Total correction\s+([-+\d.Ee]+)\s*Eh"));
+    info.enthalpy = cap_f(r"(?i)Thermal correction to Enthalpy=\s*([-+\d.Ee]+)").or_else(|| {
+        let h_tot = cap_f(r"(?i)Total Enthalpy\s*\.+\s*([-+\d.Ee]+)\s*Eh")?;
+        let e_el = cap_f(r"(?i)Electronic energy\s*\.+\s*([-+\d.Ee]+)\s*Eh")?;
+        Some(h_tot - e_el)
+    });
+    info.gibbs_free_energy = cap_f(r"(?i)Thermal correction to Gibbs Free Energy=\s*([-+\d.Ee]+)")
+        .or_else(|| cap_f(r"(?i)G-E\(el\)\s*\.+\s*([-+\d.Ee]+)\s*Eh"));
     for line in output.lines() {
         let t = line.trim();
         if let Some(rest) = t.strip_prefix("Frequencies --") {
             for tok in rest.split_whitespace() {
                 if let Ok(v) = tok.parse::<f64>() {
                     info.frequencies.push(v);
+                }
+            }
+        }
+    }
+    if info.frequencies.is_empty() && output.contains("VIBRATIONAL FREQUENCIES") {
+        let lines: Vec<&str> = output.lines().collect();
+        if let Some(pos) = lines
+            .iter()
+            .rposition(|l| l.trim().eq_ignore_ascii_case("VIBRATIONAL FREQUENCIES"))
+        {
+            let mut saw_freq = false;
+            for line in lines.iter().skip(pos + 1) {
+                let t = line.trim();
+                if t.is_empty() {
+                    if saw_freq {
+                        break;
+                    }
+                    continue;
+                }
+                if t.starts_with("----") && saw_freq {
+                    break;
+                }
+                let cols: Vec<&str> = t.split_whitespace().collect();
+                if cols.len() >= 3 && cols[0].ends_with(':') && cols[2].starts_with("cm**") {
+                    if let Ok(v) = cols[1].parse::<f64>() {
+                        saw_freq = true;
+                        if v.abs() > 1e-3 {
+                            info.frequencies.push(v);
+                        }
+                    }
                 }
             }
         }
@@ -4071,5 +4536,219 @@ Direct
         let b_arom = compute_bonds(&ring);
         assert_eq!(b_arom.len(), 6);
         assert!(b_arom.iter().all(|b| (b.order - 1.5).abs() < 1e-6));
+    }
+
+    #[test]
+    fn test_decode_text_bytes_utf16_utf8_and_gbk() {
+        let sample = "IR SPECTRUM\n  6:  1306.12  0.0020  10.16  0.0004 (0 0 0)\n";
+        // UTF-16LE with BOM (Windows PowerShell redirection format)
+        let mut u16le = vec![0xFFu8, 0xFEu8];
+        for cu in sample.encode_utf16() {
+            u16le.extend_from_slice(&cu.to_le_bytes());
+        }
+        assert_eq!(decode_text_bytes(&u16le), sample);
+
+        // UTF-16BE with BOM
+        let mut u16be = vec![0xFEu8, 0xFFu8];
+        for cu in sample.encode_utf16() {
+            u16be.extend_from_slice(&cu.to_be_bytes());
+        }
+        assert_eq!(decode_text_bytes(&u16be), sample);
+
+        // UTF-8 BOM
+        let mut u8bom = vec![0xEFu8, 0xBBu8, 0xBFu8];
+        u8bom.extend_from_slice(sample.as_bytes());
+        assert_eq!(decode_text_bytes(&u8bom), sample);
+
+        // GBK Chinese bytes
+        let (gbk_bytes, _, _) = GBK.encode("甲烷频率计算");
+        assert_eq!(decode_text_bytes(&gbk_bytes), "甲烷频率计算");
+    }
+
+    #[test]
+    fn test_parse_orca_ch4_ir_spectrum_ignores_scf_and_orbital_tables() {
+        let orca_ch4 = "\
+                                 * O   R   C   A *
+                         Program Version 6.0.1  -  RELEASE   -
+  1   -40.123456    0.000000    0.010000
+  2   -40.234567   -0.020000    0.008700
+ 12   -40.512345    0.000000    0.000000
+
+----------------
+ORBITAL ENERGIES
+----------------
+  NO   OCC          E(Eh)            E(eV)
+   0   2.0000     -9.894200      -269.2561
+   1   2.0000     -0.623100       -16.9554
+
+-----------------------
+VIBRATIONAL FREQUENCIES
+-----------------------
+     0:       0.00 cm**-1
+     1:       0.00 cm**-1
+     2:       0.00 cm**-1
+     3:       0.00 cm**-1
+     4:       0.00 cm**-1
+     5:       0.00 cm**-1
+     6:    1306.12 cm**-1
+     7:    1306.15 cm**-1
+     8:    1306.18 cm**-1
+     9:    1534.40 cm**-1
+    10:    1534.42 cm**-1
+    11:    2917.05 cm**-1
+    12:    3019.20 cm**-1
+    13:    3019.25 cm**-1
+    14:    3019.30 cm**-1
+
+-----------
+IR SPECTRUM
+-----------
+
+ Mode   freq       eps      Int      T**2         TX        TY        TZ
+       cm**-1   L/(mol*cm) km/mol    a.u.
+----------------------------------------------------------------------------
+  6:   1306.12   0.002910   14.70  0.000695  ( 0.026363  0.000000  0.000000)
+  7:   1306.15   0.002910   14.70  0.000695  ( 0.000000  0.026363  0.000000)
+  8:   1306.18   0.002910   14.70  0.000695  ( 0.000000  0.000000  0.026363)
+  9:   1534.40   0.000000    0.00  0.000000  ( 0.000000  0.000000  0.000000)
+ 10:   1534.42   0.000000    0.00  0.000000  ( 0.000000  0.000000  0.000000)
+ 11:   2917.05   0.000000    0.00  0.000000  ( 0.000000  0.000000  0.000000)
+ 12:   3019.20   0.004420   22.34  0.000456  ( 0.021354  0.000000  0.000000)
+ 13:   3019.25   0.004420   22.34  0.000456  ( 0.000000  0.021354  0.000000)
+ 14:   3019.30   0.004420   22.34  0.000456  ( 0.000000  0.000000  0.021354)
+
+* The epsilon (eps) is given for a Dirac delta lineshape.
+The first frequency considered to be a vibration is 6
+
+Summary of contributions to the inner energy U:
+Electronic energy                ...   -40.51234500 Eh
+Zero point energy                ...     0.04450000 Eh
+Total correction                         0.04730000 Eh
+Total Enthalpy                   ...   -40.46410000 Eh
+Final Gibbs free energy          ...   -40.48520000 Eh
+G-E(el)                          ...     0.02714500 Eh
+";
+        let peaks = parse_spectrum_peaks(orca_ch4, "IR");
+        assert_eq!(peaks.len(), 9, "CH4 has exactly 9 vibrational modes in ORCA IR SPECTRUM");
+        assert_eq!(peaks[0].index, 6);
+        assert!((peaks[0].x_value - 1306.12).abs() < 1e-6);
+        assert!((peaks[0].intensity - 14.70).abs() < 1e-6);
+        assert!((peaks[3].intensity - 0.0).abs() < 1e-6);
+        assert_eq!(peaks[8].index, 14);
+        assert!((peaks[8].x_value - 3019.30).abs() < 1e-6);
+        assert!((peaks[8].intensity - 22.34).abs() < 1e-6);
+
+        let curve = build_spectrum_curve(&peaks, "IR", 20.0, "Gaussian", 300);
+        assert!(curve.y_values.iter().copied().fold(0.0, f64::max) > 40.0);
+
+        let thermo = parse_thermochemistry(orca_ch4);
+        assert_eq!(thermo.frequencies.len(), 9);
+        assert!((thermo.zero_point_energy.unwrap() - 0.0445).abs() < 1e-6);
+        assert!((thermo.thermal_energy.unwrap() - 0.0473).abs() < 1e-6);
+        assert!((thermo.enthalpy.unwrap() - (-40.4641 - -40.512345)).abs() < 1e-6);
+        assert!((thermo.gibbs_free_energy.unwrap() - 0.027145).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_parse_orca_log_without_ir_block_returns_empty_not_garbage() {
+        let orca_sp = "\
+                                 * O   R   C   A *
+  1   -40.123456    0.000000    0.010000
+  2   -40.234567   -0.020000    0.008700
+ORBITAL ENERGIES
+   0   2.0000     -9.894200      -269.2561
+   1   2.0000     -0.623100       -16.9554
+FINAL SINGLE POINT ENERGY -40.512345
+";
+        let peaks = parse_spectrum_peaks(orca_sp, "IR");
+        assert!(peaks.is_empty(), "ORCA log without IR SPECTRUM must not scrape SCF/orbital rows");
+    }
+
+    #[test]
+    fn test_parse_orca_legacy_ir_and_raman_formats() {
+        let orca4_ir = "\
+-----------
+IR SPECTRUM
+-----------
+Mode   freq (cm**-1)   T**2         TX         TY         TZ
+------------------------------------------------------------
+  6:   1306.12         0.000695  ( 0.026363  0.000000  0.000000)
+";
+        let p_ir = parse_spectrum_peaks(orca4_ir, "IR");
+        assert_eq!(p_ir.len(), 1);
+        assert!((p_ir[0].x_value - 1306.12).abs() < 1e-6);
+        assert!((p_ir[0].intensity - 0.000695).abs() < 1e-6);
+        assert!(p_ir[0].label.contains("T²="));
+
+        let orca_raman = "\
+--------------
+RAMAN SPECTRUM
+--------------
+ Mode   freq       Activity     Depolarization
+       cm**-1     A**4/amu
+-----------------------------------------------
+  6:   1306.12      0.543210     0.750000
+ 11:   2917.05    112.400000     0.000000
+";
+        let p_ra = parse_spectrum_peaks(orca_raman, "Raman");
+        assert_eq!(p_ra.len(), 2);
+        assert!((p_ra[1].x_value - 2917.05).abs() < 1e-6);
+        assert!((p_ra[1].intensity - 112.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_parse_orca_uvvis_and_ecd_spectra() {
+        let orca6_td = "\
+                                 * O   R   C   A *
+-----------------------------------------------------------------------------
+         ABSORPTION SPECTRUM VIA TRANSITION ELECTRIC DIPOLE MOMENTS
+-----------------------------------------------------------------------------
+     Transition      Energy     Energy  Wavelength fosc(D2)      D2        DX        DY        DZ
+                      (eV)      (cm-1)    (nm)                 (au**2)    (au)      (au)      (au)
+-----------------------------------------------------------------------------
+0-1A -> 1-1A         3.500000   28229.4   354.2   0.450000000   5.2500   0.1  0.2  2.2
+0-1A -> 2-1A         4.800000   38714.6   258.3   0.120000000   1.0200   0.5  0.1  0.8
+
+-----------
+CD SPECTRUM
+-----------
+     Transition      Energy     Energy  Wavelength    R         MX        MY        MZ
+                      (eV)      (cm-1)    (nm)    (1e-40*cgs)  (au)      (au)      (au)
+-----------------------------------------------------------------------------
+0-1A -> 1-1A         3.500000   28229.4   354.2   -15.2500      0.1       0.2       0.3
+0-1A -> 2-1A         4.800000   38714.6   258.3    22.8000      0.1       0.2       0.3
+";
+        let uv = parse_spectrum_peaks(orca6_td, "UV-Vis");
+        assert_eq!(uv.len(), 2);
+        assert!((uv[0].x_value - 354.2).abs() < 1e-6);
+        assert!((uv[0].intensity - 0.45).abs() < 1e-6);
+
+        let ecd = parse_spectrum_peaks(orca6_td, "ECD");
+        assert_eq!(ecd.len(), 2);
+        assert!((ecd[0].intensity - (-15.25)).abs() < 1e-6);
+        assert!((ecd[1].intensity - 22.80).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_parse_orca_utf16le_coordinates_and_energy() {
+        let orca_ch4 = "\
+                                 * O   R   C   A *
+---------------------------------
+CARTESIAN COORDINATES (ANGSTROEM)
+---------------------------------
+  C      0.000000    0.000000    0.000000
+  H      0.629118    0.629118    0.629118
+  H     -0.629118   -0.629118    0.629118
+  H     -0.629118    0.629118   -0.629118
+  H      0.629118   -0.629118   -0.629118
+
+----------------------------
+FINAL SINGLE POINT ENERGY      -40.5123456789
+";
+        let (atoms, summary, _) =
+            parse_gaussian_log_stream(std::io::Cursor::new(orca_ch4.as_bytes()));
+        assert_eq!(atoms.len(), 5);
+        assert_eq!(summary.formula.as_deref(), Some("CH4"));
+        assert!((summary.total_energy_hartree.unwrap() - (-40.5123456789)).abs() < 1e-9);
     }
 }

@@ -1198,6 +1198,24 @@ export const api = {
       body: JSON.stringify({ dir_path }),
     }),
 
+  buildSupercell: (params: {
+    atoms: import('../types/quantum').Atom3D[];
+    unit_cell: import('../types/quantum').UnitCell;
+    na: number;
+    nb: number;
+    nc: number;
+  }) =>
+    reqJson<{
+      atoms: import('../types/quantum').Atom3D[];
+      bonds: import('../types/quantum').BondLink[];
+      unit_cell: import('../types/quantum').UnitCell;
+      repeats: [number, number, number];
+      formula: string;
+    }>('/pbc/supercell', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }),
+
   downloadUrl: (path: string) =>
     `${BASE}/download?path=${encodeURIComponent(path)}${
       cachedSessionToken ? `&token=${encodeURIComponent(cachedSessionToken)}` : ''

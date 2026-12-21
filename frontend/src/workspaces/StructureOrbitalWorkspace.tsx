@@ -35,6 +35,15 @@ export const StructureOrbitalWorkspace: React.FC<Props> = ({ inspection }) => {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [durationMs, setDurationMs] = useState<number | null>(null);
+  const [scRepeats, setScRepeats] = useState<[number, number, number]>([1, 1, 1]);
+  const [scBusy, setScBusy] = useState(false);
+  const [supercellData, setSupercellData] = useState<{
+    atoms: NonNullable<MoleculeInspection['atoms']>;
+    bonds: NonNullable<MoleculeInspection['bonds']>;
+    unit_cell: NonNullable<NonNullable<MoleculeInspection['summary']>['unit_cell']>;
+    repeats: [number, number, number];
+    formula: string;
+  } | null>(null);
 
   useEffect(() => {
     if (inspection?.summary?.homo_index) {
@@ -45,7 +54,35 @@ export const StructureOrbitalWorkspace: React.FC<Props> = ({ inspection }) => {
     setCubeId(null);
     setIsosurface(null);
     setError(null);
+    setSupercellData(null);
+    setScRepeats([1, 1, 1]);
   }, [inspection?.file_path]);
+
+  const applySupercell = async (na: number, nb: number, nc: number) => {
+    const cell = inspection?.summary?.unit_cell;
+    if (!inspection || !cell) return;
+    setScRepeats([na, nb, nc]);
+    if (na === 1 && nb === 1 && nc === 1) {
+      setSupercellData(null);
+      return;
+    }
+    setScBusy(true);
+    setError(null);
+    try {
+      const res = await api.buildSupercell({
+        atoms: inspection.atoms,
+        unit_cell: cell,
+        na,
+        nb,
+        nc,
+      });
+      setSupercellData(res);
+    } catch (e: any) {
+      setError(e.message || '构建超胞失败');
+    } finally {
+      setScBusy(false);
+    }
+  };
 
   const runOrbitalCube = async (targetOrb?: number) => {
     if (!inspection) return;
@@ -232,10 +269,64 @@ export const StructureOrbitalWorkspace: React.FC<Props> = ({ inspection }) => {
             needs={['orbital_surface']}
             title="当前文件仅支持三维结构与几何测量；HOMO/LUMO 轨道等值面不可用"
           />
+          {inspection?.summary?.unit_cell && (
+            <div className="glass-panel rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 font-mono text-[11px] text-cyan-200">
+                <span className="font-semibold text-cyan-300">晶胞超胞 (PBC)</span>
+                <span>
+                  a={(supercellData?.unit_cell.a ?? inspection.summary.unit_cell.a).toFixed(2)} Å ·
+                  b={(supercellData?.unit_cell.b ?? inspection.summary.unit_cell.b).toFixed(2)} Å ·
+                  c={(supercellData?.unit_cell.c ?? inspection.summary.unit_cell.c).toFixed(2)} Å
+                </span>
+                {supercellData && (
+                  <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/40 text-cyan-200">
+                    {supercellData.repeats.join('×')} · {supercellData.atoms.length} 原子
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5">
+                {(['a', 'b', 'c'] as const).map((axis, idx) => (
+                  <label key={axis} className="flex items-center gap-1 text-[11px] text-slate-300 font-mono">
+                    {axis}
+                    <select
+                      value={scRepeats[idx]}
+                      onChange={(e) => {
+                        const next: [number, number, number] = [...scRepeats] as [number, number, number];
+                        next[idx] = Number(e.target.value);
+                        setScRepeats(next);
+                      }}
+                      className="bg-slate-900 border border-slate-700 rounded px-1 py-0.5 text-slate-100 text-[11px]"
+                    >
+                      {[1, 2, 3, 4, 5].map((n) => (
+                        <option key={n} value={n}>{n}</option>
+                      ))}
+                    </select>
+                  </label>
+                ))}
+                <button
+                  type="button"
+                  disabled={scBusy}
+                  onClick={() => applySupercell(scRepeats[0], scRepeats[1], scRepeats[2])}
+                  className="px-2.5 py-1 rounded-lg bg-cyan-500/20 border border-cyan-400/40 text-cyan-200 hover:bg-cyan-500/30 font-semibold text-[11px] cursor-pointer disabled:opacity-50"
+                >
+                  {scBusy ? '生成中…' : '应用超胞'}
+                </button>
+                {supercellData && (
+                  <button
+                    type="button"
+                    onClick={() => applySupercell(1, 1, 1)}
+                    className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-300 hover:text-white text-[11px] cursor-pointer"
+                  >
+                    还原单胞
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
           <Molecule3DCanvas
-            atoms={inspection?.atoms || []}
-            bonds={inspection?.bonds || []}
-            unitCell={inspection?.summary?.unit_cell}
+            atoms={supercellData?.atoms || inspection?.atoms || []}
+            bonds={supercellData?.bonds || inspection?.bonds || []}
+            unitCell={supercellData?.unit_cell || inspection?.summary?.unit_cell}
             isosurface={isosurface}
             isoOpacity={isoOpacity}
             isoPosColor={isoPosColor}
