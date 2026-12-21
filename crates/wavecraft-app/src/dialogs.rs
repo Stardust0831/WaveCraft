@@ -1,3 +1,4 @@
+#[cfg(windows)]
 use crate::security::strip_matching_outer_quotes;
 use crate::{err_resp, ApiError};
 use axum::http::StatusCode;
