@@ -172,9 +172,21 @@ impl CommandGenerator {
             "RESP" => vec!["7", "18", "1", "y", "0", "0", "q"],
             "Gasteiger" => vec!["7", "19", "y", "0", "q"],
             "MBIS" => vec!["7", "20", "1", "y", "0", "q"],
+            // Multiwfn 2026.12.11+ additive Menu 7 entries (no index conflict with 3.8 / 2026-Jan-7)
+            "HLY" => vec!["7", "27", "1", "y", "0", "0", "q"],
+            "MMFF94" => vec!["7", "28", "0", "y", "-1", "0", "q"],
+            "AM1-BCC" => vec!["7", "29", "0", "y", "-1", "0", "q"],
+            "ABCG2" => vec!["7", "30", "0", "y", "-1", "0", "q"],
             other => return Err(format!("不支持的电荷计算方法: {other}")),
         };
         Ok(cmds.into_iter().map(String::from).collect())
+    }
+
+    /// Returns true if the atomic charge method was introduced in Multiwfn 2026.12+
+    /// (Menu 7 -> 27..30). Running these sequences on legacy Multiwfn 3.8 (2026-Jan-7)
+    /// must be blocked so Multiwfn cannot misinterpret subsequent menu inputs.
+    pub fn charge_requires_2026_12(method: &str) -> bool {
+        matches!(method, "HLY" | "MMFF94" | "AM1-BCC" | "ABCG2")
     }
 
     pub fn bond_order_commands(method: &str) -> Result<Vec<String>, String> {

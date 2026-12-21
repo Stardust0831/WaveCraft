@@ -237,6 +237,34 @@ pub struct MultiwfnVersionInfo {
     pub banner_line: Option<String>,
 }
 
+impl MultiwfnVersionInfo {
+    /// Returns true when the detected Multiwfn version is `2026.12` or newer
+    /// (supporting Menu 7 -> 27 HLY, 28 MMFF94, 29 AM1-BCC, 30 ABCG2).
+    pub fn supports_2026_12_charges(&self) -> bool {
+        let Some(ver) = self.version.as_deref() else {
+            return false;
+        };
+        let parts: Vec<&str> = ver.trim().split('.').collect();
+        if parts.len() >= 2 {
+            if let (Ok(year), Ok(month)) = (parts[0].parse::<u32>(), parts[1].parse::<u32>()) {
+                if year >= 2026 {
+                    return (year, month) >= (2026, 12);
+                }
+            }
+        }
+        false
+    }
+
+    pub fn display_label(&self) -> String {
+        match (self.version.as_deref(), self.release_date.as_deref()) {
+            (Some(v), Some(d)) if v != d => format!("{v} ({d})"),
+            (Some(v), _) => v.to_string(),
+            (None, Some(d)) => d.to_string(),
+            (None, None) => "unknown".to_string(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SelfTestCheck {
     pub id: String,

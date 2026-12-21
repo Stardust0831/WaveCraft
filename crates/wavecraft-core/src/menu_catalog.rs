@@ -216,7 +216,7 @@ pub fn build_full_menu_catalog() -> Vec<MenuCategory> {
         MenuCategory {
             id: "7".into(),
             name: "7 · 原子电荷与布居分析".into(),
-            description: "完整覆盖 16 种量子化学电荷模型（Hirshfeld/ADCH/CM5/RESP 等）".into(),
+            description: "完整覆盖 20 种量子化学电荷模型（含 2026.12+ HLY/MMFF94/AM1-BCC/ABCG2）".into(),
             icon: "Zap".into(),
             items: vec![
                 fn_item("7", "1", "Hirshfeld 电荷", "基于自由原子电子密度比例划分", "charge", vec![], vec!["7", "1", "1", "y", "0", "q"]),
@@ -235,6 +235,10 @@ pub fn build_full_menu_catalog() -> Vec<MenuCategory> {
                 fn_item("7", "18", "RESP 电荷", "力场标准受限静电势拟合电荷", "charge", vec![], vec!["7", "18", "1", "y", "0", "0", "q"]),
                 fn_item("7", "19", "Gasteiger 电荷", "PEOE 电负性迭代电荷", "charge", vec![], vec!["7", "19", "y", "0", "q"]),
                 fn_item("7", "20", "MBIS 电荷", "最小基迭代 Stockholder 电荷", "charge", vec![], vec!["7", "20", "1", "y", "0", "q"]),
+                fn_item("7", "27", "HLY 电荷 [2026.12+]", "Hu-Lu-Yang 加权静电势拟合电荷（需 Multiwfn 2026.12+）", "charge", vec![], vec!["7", "27", "1", "y", "0", "0", "q"]),
+                fn_item("7", "28", "MMFF94 电荷 [2026.12+]", "Merck 分子力场 94 原子电荷（需 Multiwfn 2026.12+）", "charge", vec![], vec!["7", "28", "0", "y", "-1", "0", "q"]),
+                fn_item("7", "29", "AM1-BCC 电荷 [2026.12+]", "AM1 键电荷校正原子电荷（需 Multiwfn 2026.12+）", "charge", vec![], vec!["7", "29", "0", "y", "-1", "0", "q"]),
+                fn_item("7", "30", "ABCG2 电荷 [2026.12+]", "改进版 AM1-BCC 原子电荷（AmberTools 26 参数，需 Multiwfn 2026.12+）", "charge", vec![], vec!["7", "30", "0", "y", "-1", "0", "q"]),
             ],
         },
         MenuCategory {

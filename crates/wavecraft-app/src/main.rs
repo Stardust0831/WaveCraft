@@ -1275,6 +1275,19 @@ async fn charges_handler(
     require_wavefunction_file(&req.file_path, &format!("原子电荷分析 ({})", req.method))?;
     let cmds = CommandGenerator::charge_commands(&req.method)
         .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
+    if CommandGenerator::charge_requires_2026_12(&req.method) {
+        let ver = state.engine.probe_multiwfn_version().await;
+        if ver.version.is_some() && !ver.supports_2026_12_charges() {
+            return Err(err_resp(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "当前 Multiwfn 版本 ({}) 不支持 {} 电荷（需要 Multiwfn 2026.12 或更高版本；旧版 Menu 7 仅支持至 20 MBIS）。请在引擎设置中切换至 Multiwfn 2026.12.11+。",
+                    ver.display_label(),
+                    req.method
+                ),
+            ));
+        }
+    }
     let timeout_secs = resolve_multiwfn_timeout(&state, req.timeout_secs).await;
     let res = state
         .engine
@@ -1335,10 +1348,23 @@ async fn charges_compare_handler(
     require_wavefunction_file(&req.file_path, "多方法原子电荷对比")?;
     let timeout_secs = resolve_multiwfn_timeout(&state, req.timeout_secs).await;
     let mut series = Vec::new();
+    let mut ver_cache: Option<wavecraft_core::engine::MultiwfnVersionInfo> = None;
     for method in req.methods.into_iter().take(6) {
         let Ok(cmds) = CommandGenerator::charge_commands(&method) else {
             continue;
         };
+        if CommandGenerator::charge_requires_2026_12(&method) {
+            let ver = if let Some(ref v) = ver_cache {
+                v.clone()
+            } else {
+                let probed = state.engine.probe_multiwfn_version().await;
+                ver_cache = Some(probed.clone());
+                probed
+            };
+            if ver.version.is_some() && !ver.supports_2026_12_charges() {
+                continue;
+            }
+        }
         if let Ok(res) = state
             .engine
             .run_multiwfn(

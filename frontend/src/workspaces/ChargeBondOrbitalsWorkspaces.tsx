@@ -35,6 +35,10 @@ const CHARGE_METHODS: { id: string; desc: string }[] = [
   { id: 'MBIS', desc: '最小基迭代 Stockholder 电荷' },
   { id: 'EEM', desc: '电负性均衡快速经验电荷' },
   { id: 'Gasteiger', desc: 'PEOE 经验轨道电负性电荷' },
+  { id: 'HLY', desc: 'Hu-Lu-Yang 加权静电势拟合电荷（Multiwfn 2026.12+）' },
+  { id: 'MMFF94', desc: 'Merck 分子力场 94 原子电荷，极速计算（Multiwfn 2026.12+）' },
+  { id: 'AM1-BCC', desc: 'AM1 键电荷校正原子电荷（Multiwfn 2026.12+）' },
+  { id: 'ABCG2', desc: '改进版 AM1-BCC 电荷（AmberTools 26 参数，Multiwfn 2026.12+）' },
 ];
 
 export const ChargeAnalysisWorkspace: React.FC<{

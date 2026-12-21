@@ -34,7 +34,7 @@ export const NAV_ITEMS: NavItem[] = [
   { id: 'file-hub', label: '波函数中心', sublabel: '文件库 · 引擎配置', icon: FolderKanban },
   { id: 'structure-orbital', label: '3D 结构与轨道', sublabel: '几何测量 · MO 等值面', icon: Atom },
   { id: 'realspace', label: '实空间分析', sublabel: '2D 热图 · 3D 体渲染', icon: Box, badge: '14' },
-  { id: 'charges', label: '原子电荷', sublabel: '16 种布居与对比', icon: Zap, badge: '16' },
+  { id: 'charges', label: '原子电荷', sublabel: '20 种布居与对比', icon: Zap, badge: '20' },
   { id: 'bonds', label: '键级分析', sublabel: 'Mayer · Wiberg · Fuzzy', icon: Link2 },
   { id: 'orbitals', label: '轨道成分', sublabel: '能级阶梯 · 原子贡献', icon: Layers },
   { id: 'dos', label: 'DOS 态密度', sublabel: 'TDOS · HOMO/LUMO', icon: Activity },

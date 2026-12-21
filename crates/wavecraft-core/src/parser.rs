@@ -2829,6 +2829,9 @@ pub fn parse_charges(output: &str) -> Vec<ChargeEntry> {
         Regex::new(r"(?m)^\s*Atom\s+(\d+)\(([A-Za-z]+)\s*\):\s+([-+\d.]+)").unwrap(),
         Regex::new(r"(?i)(?:Hirshfeld|ADCH|CM5|CHELPG|MK|RESP|MBIS|Becke|Gasteiger|AIM)\s+(?:atomic\s+)?charge\s+of\s+atom\s+(\d+)\(([A-Za-z]+)\s*\)\s+is\s+([-+\d.]+)").unwrap(),
         Regex::new(r"(?m)^\s*(\d+)\(([A-Za-z]+)\s*\)\s+([-+\d.]+)\s*$").unwrap(),
+        // Multiwfn 2026.12+ AM1-BCC / ABCG2 summary table:
+        //   1(C )   11   -0.153443   0.267900   0.114457
+        Regex::new(r"(?m)^\s*(\d+)\(([A-Za-z]+)\s*\)\s+\d+\s+[-+\d.]+\s+[-+\d.]+\s+([-+\d.]+)\s*$").unwrap(),
         Regex::new(r"(?m)^\s*(\d+)\s+([A-Za-z]{1,3})\s+([-+\d.]+)\s*$").unwrap(),
     ];
 

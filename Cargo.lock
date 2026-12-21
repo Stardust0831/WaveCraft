@@ -1586,7 +1586,7 @@ dependencies = [
 
 [[package]]
 name = "wavecraft-app"
-version = "4.0.33"
+version = "4.0.34"
 dependencies = [
  "axum",
  "chrono",
@@ -1603,7 +1603,7 @@ dependencies = [
 
 [[package]]
 name = "wavecraft-qc-core"
-version = "4.0.33"
+version = "4.0.34"
 dependencies = [
  "chrono",
  "encoding_rs",

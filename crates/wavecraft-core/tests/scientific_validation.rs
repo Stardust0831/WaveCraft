@@ -603,3 +603,106 @@ fn test_zero_byte_gbk_pdb_multibyte_and_weird_filenames() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn test_multiwfn_2026_12_atomic_charges_commands_catalog_and_parsers() {
+    use wavecraft_core::commands::CommandGenerator;
+    use wavecraft_core::engine::MultiwfnVersionInfo;
+    use wavecraft_core::menu_catalog::build_full_menu_catalog;
+    use wavecraft_core::parser::{parse_charges, parse_chg_file};
+
+    // 1. Version gating: 2026.12+ allowed, legacy 3.8 / 2026-Jan-7 / 2026.11.x rejected
+    let v_old = MultiwfnVersionInfo {
+        version: Some("3.8".into()),
+        release_date: Some("2026-Jan-7".into()),
+        banner_line: Some("Version 3.8, update date: 2026-Jan-7".into()),
+    };
+    assert!(!v_old.supports_2026_12_charges());
+    let v_nov = MultiwfnVersionInfo {
+        version: Some("2026.11.26".into()),
+        release_date: Some("2026.11.26".into()),
+        banner_line: None,
+    };
+    assert!(!v_nov.supports_2026_12_charges());
+    let v_dec = MultiwfnVersionInfo {
+        version: Some("2026.12.11".into()),
+        release_date: Some("2026.12.11".into()),
+        banner_line: Some("Version 2026.12.11 (release date is the same as version name)".into()),
+    };
+    assert!(v_dec.supports_2026_12_charges());
+    let v_2027 = MultiwfnVersionInfo {
+        version: Some("2027.1.3".into()),
+        release_date: Some("2027.1.3".into()),
+        banner_line: None,
+    };
+    assert!(v_2027.supports_2026_12_charges());
+    assert!(!MultiwfnVersionInfo::default().supports_2026_12_charges());
+
+    // 2. Exact verified command sequences & menu catalog parity
+    let catalog = build_full_menu_catalog();
+    let cat7 = catalog.iter().find(|c| c.id == "7").expect("Menu 7 missing");
+    let expected = [
+        ("HLY", "27", vec!["7", "27", "1", "y", "0", "0", "q"]),
+        ("MMFF94", "28", vec!["7", "28", "0", "y", "-1", "0", "q"]),
+        ("AM1-BCC", "29", vec!["7", "29", "0", "y", "-1", "0", "q"]),
+        ("ABCG2", "30", vec!["7", "30", "0", "y", "-1", "0", "q"]),
+    ];
+    for (method, sub_id, seq) in expected {
+        assert!(CommandGenerator::charge_requires_2026_12(method));
+        let cmds = CommandGenerator::charge_commands(method).expect("command missing");
+        let exp_vec: Vec<String> = seq.iter().map(|s| s.to_string()).collect();
+        assert_eq!(cmds, exp_vec, "command mismatch for {method}");
+        let item = cat7
+            .items
+            .iter()
+            .find(|i| i.sub_id == sub_id)
+            .unwrap_or_else(|| panic!("Menu 7 -> {sub_id} missing"));
+        assert_eq!(item.command_template, exp_vec, "catalog mismatch for 7->{sub_id}");
+    }
+    assert!(!CommandGenerator::charge_requires_2026_12("ADCH"));
+    assert!(!CommandGenerator::charge_requires_2026_12("MBIS"));
+
+    // 3. Real captured HLY stdout table parser check
+    let hly_stdout = "\
+   Center       Charge
+     1(C )  -0.4770805035
+     2(H )   0.2021633674
+     3(H )   0.2021619721
+     4(H )   0.2021619724
+     5(Cl)  -0.1294068084
+ Sum of charges:  -0.0000000000
+";
+    let hly = parse_charges(hly_stdout);
+    assert_eq!(hly.len(), 5);
+    assert_eq!(hly[0].element, "C");
+    assert!((hly[0].charge - (-0.4770805035)).abs() < 1e-8);
+    let hly_sum: f64 = hly.iter().map(|c| c.charge).sum();
+    assert!(hly_sum.abs() < 1e-6);
+
+    // 4. Real captured ABCG2 stdout table parser check (fallback when .chg absent)
+    let abcg2_stdout = "\
+      Atom  BCC type   AM1 Mulliken    BCC shift       ABCG2
+     1(C )        11      -0.153443     0.267900     0.114457
+     2(H )        91       0.097498    -0.039300     0.058198
+     3(H )        91       0.097498    -0.039300     0.058198
+     4(H )        91       0.097498    -0.039300     0.058198
+     5(Cl)        72      -0.139052    -0.150000    -0.289052
+";
+    let abcg2 = parse_charges(abcg2_stdout);
+    assert_eq!(abcg2.len(), 5);
+    assert!((abcg2[0].charge - 0.114457).abs() < 1e-6);
+    assert!((abcg2[4].charge - (-0.289052)).abs() < 1e-6);
+
+    // 5. Real captured MMFF94 .chg file parser check
+    let mmff_chg = "\
+C     0.000000    0.000000   -1.139253   0.2900000000
+H     0.000000    1.033899   -1.485465   0.0000000000
+H    -0.895383   -0.516950   -1.485465   0.0000000000
+H     0.895383   -0.516950   -1.485465   0.0000000000
+Cl    0.000000    0.000000    0.664230  -0.2900000000
+";
+    let mmff = parse_chg_file(mmff_chg);
+    assert_eq!(mmff.len(), 5);
+    assert!((mmff[0].charge - 0.29).abs() < 1e-8);
+    assert!((mmff[4].charge - (-0.29)).abs() < 1e-8);
+}

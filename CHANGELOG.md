@@ -2,6 +2,18 @@
 
 All notable changes to **WaveCraft** are documented in this file.
 
+## [v4.0.34] - 2026-12-20
+
+- **Multiwfn `2026.12.11` Atomic Charges (`HLY`, `MMFF94`, `AM1-BCC`, `ABCG2`) (`commands.rs`, `menu_catalog.rs`, `parser.rs`, `ChargeBondOrbitalsWorkspaces.tsx`, `Sidebar.tsx`)**:
+  - Added exact, live-probed Menu 7 command sequences for `7 -> 27 HLY` (`["7","27","1","y","0","0","q"]`), `7 -> 28 MMFF94` (`["7","28","0","y","-1","0","q"]`), `7 -> 29 AM1-BCC` (`["7","29","0","y","-1","0","q"]`), and `7 -> 30 ABCG2` (`["7","30","0","y","-1","0","q"]`), expanding WaveCraft's atomic charge suite from 16 to **20 methods**.
+  - Added fallback stdout table parsing for `AM1-BCC` / `ABCG2` multi-column tables and `HLY` `Center/Charge` tables alongside `.chg` parsing.
+  - Verified zero index conflict with legacy Multiwfn `3.8 (2026-Jan-7)` (whose Menu 7 ends at `20 MBIS`).
+- **Fail-Closed Version Guard Preventing Silent Charge Corruption (`engine.rs`, `main.rs`)**:
+  - Added `MultiwfnVersionInfo::supports_2026_12_charges()` and enforced it in `/api/charges` and `/api/charges/compare`: running `HLY`, `MMFF94`, `AM1-BCC`, or `ABCG2` on legacy Multiwfn `3.8 (2026-Jan-7)` now fails closed with an explicit HTTP 400 version message instead of silently falling through to `7 -> 1` (Hirshfeld).
+- **Cross-Platform Validation Note**:
+  - Verified `HLY` and `MMFF94` parity (`max|Δq| = 0.00e+00`) between Windows `2026.12.11` and WSL2 `Linux_noGUI 2026.12.11` on `CH3Cl.fchk`.
+  - Documented an upstream `Multiwfn_noGUI 2026.12.11` (Linux) behavior where single-point AM1 NDDO SCF for `CH3Cl.fchk` converges to `+268.88 eV` (vs `-543.40 eV` on Windows `2026.12.11`) while BCC bond shifts remain identical.
+
 ## [v4.0.33] - 2026-12-20
 
 - **ORCA Spectra, Thermochemistry & UTF-16LE Log Support (`parser.rs`, `lib.rs`, `main.rs`, `DosSpectrumWeakWorkspaces.tsx`)**:
