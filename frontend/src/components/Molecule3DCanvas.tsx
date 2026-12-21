@@ -1,3 +1,7 @@
+import {
+  addIsosurfacePhase, ISOSURFACE_FINISH_OPTIONS, orderLobes,
+  type IsosurfaceFinish, type TranslucentLobe,
+} from './canvas/isosurfaceRendering';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { MolecularControls } from './MolecularControls';
@@ -50,7 +54,6 @@ import type {
   ChargeEntry,
   CriticalPoint,
   DualIsosurfaceResult,
-  IsosurfaceMesh,
   UnitCell,
   VibrationalMode,
 } from '../types/quantum';
@@ -59,7 +62,6 @@ import { ColorPickerDialog, ColorSwatchButton } from './ColorPickerDialog';
 import {
   DEFAULT_DIPOLE_STYLE,
   DEFAULT_PLANARITY_VISUAL,
-  buildMeshGeometry,
   chargeToHexColor,
   deviationToBwrHex,
   formatAtomSelectionRanges,
@@ -221,6 +223,8 @@ interface Molecule3DCanvasProps {
   planarityStyle?: PlanarityVisualConfig;
   unitCell?: UnitCell | null;
   fragmentStyles?: FragmentStyleSpec[];
+  surfaceFinish?: IsosurfaceFinish;
+  onSurfaceFinishChange?: (finish: IsosurfaceFinish) => void;
   isoOpacity?: number;
   isoPosColor?: string;
   isoNegColor?: string;
@@ -294,6 +298,8 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
   planarityStyle,
   unitCell,
   fragmentStyles,
+  surfaceFinish,
+  onSurfaceFinishChange,
   isoOpacity = 0.62,
   isoPosColor = '#0ea5e9',
   isoNegColor = '#f43f5e',
@@ -427,6 +433,10 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
   const pickableObjectsRef = useRef<THREE.Object3D[]>([]);
   const [colorByCharge, setColorByCharge] = useState(false);
   const [showIso, setShowIso] = useState(true);
+  const [localFinish, setLocalFinish] = useState<IsosurfaceFinish>('satin');
+  const finish = surfaceFinish ?? localFinish;
+  const translucentLobesRef = useRef<TranslucentLobe[]>([]);
+  const viewDirection = useMemo(() => new THREE.Vector3(), []);
   const [isoWireframe, setIsoWireframe] = useState(false);
   const [antiClip, setAntiClip] = useState(true);
   const maxMolRadiusRef = useRef<number>(4.0);
@@ -912,6 +922,9 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
         }
       }
 
+      if (translucentLobesRef.current.length) {
+        orderLobes(translucentLobesRef.current, camera.getWorldDirection(viewDirection));
+      }
       renderer.render(scene, camera);
     };
     animate();
@@ -945,24 +958,6 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
     const camera = cameraRef.current;
     const controls = controlsRef.current;
     if (!scene || !camera || !controls) return;
-
-    // Remove previous dynamic group
-    const prevGroup = scene.getObjectByName('wavecraft-mol-group');
-    if (prevGroup) {
-      prevGroup.traverse((obj) => {
-        if ((obj as THREE.Mesh).geometry) (obj as THREE.Mesh).geometry.dispose();
-        const mat = (obj as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
-        const disposeMat = (m: THREE.Material) => {
-          if ((m as THREE.SpriteMaterial).map) {
-            (m as THREE.SpriteMaterial).map?.dispose();
-          }
-          m.dispose();
-        };
-        if (Array.isArray(mat)) mat.forEach(disposeMat);
-        else if (mat) disposeMat(mat);
-      });
-      scene.remove(prevGroup);
-    }
 
     const group = new THREE.Group();
     group.name = 'wavecraft-mol-group';
@@ -1333,53 +1328,14 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
 
     // Dual-phase 3D Marching Cubes Isosurface (Zero-penetration opaque OR 2-pass FrontSide depth-prepass translucent)
     if (showIso && isosurface) {
-      const isOpaque = isoOpacity >= 0.99;
-      const addIsosurfaceLayer = (geom: THREE.BufferGeometry, colorHex: number, hasColors: boolean) => {
-        if (!isOpaque && !isoWireframe) {
-          // Pass 1: Depth Pre-Pass locks ONLY the closest outward shell so back faces & far dimer lobes NEVER stripe or bleed through
-          const depthMat = new THREE.MeshBasicMaterial({
-            colorWrite: false,
-            depthWrite: true,
-            depthTest: true,
-            side: THREE.FrontSide,
-          });
-          const depthMesh = new THREE.Mesh(geom, depthMat);
-          depthMesh.position.set(-center.x, -center.y, -center.z);
-          depthMesh.renderOrder = 10;
-          group.add(depthMesh);
-        }
-
-        const mat = new THREE.MeshPhysicalMaterial({
-          color: hasColors ? 0xffffff : colorHex,
-          vertexColors: hasColors,
-          transparent: !isOpaque,
-          opacity: isOpaque ? 1.0 : isoOpacity,
-          roughness: 0.28,
-          metalness: 0.08,
-          side: isoWireframe ? THREE.DoubleSide : THREE.FrontSide,
-          wireframe: isoWireframe,
-          depthWrite: isOpaque,
-          depthTest: true,
-          depthFunc: isOpaque ? THREE.LessEqualDepth : THREE.LessEqualDepth,
-        });
-        const mesh = new THREE.Mesh(geom, mat);
-        mesh.position.set(-center.x, -center.y, -center.z);
-        mesh.renderOrder = isOpaque ? 2 : 11;
-        group.add(mesh);
-      };
-
-      if (isosurface.positive && isosurface.positive.triangle_count > 0) {
-        const hasColors = !!(isosurface.positive.colors && isosurface.positive.colors.length > 0);
-        const posGeom = buildMeshGeometry(isosurface.positive);
-        const posColorHex = new THREE.Color(isoPosColor || '#0ea5e9').getHex();
-        addIsosurfaceLayer(posGeom, posColorHex, hasColors);
-      }
-
-      if (isosurface.negative && isosurface.negative.triangle_count > 0) {
-        const hasColors = !!(isosurface.negative.colors && isosurface.negative.colors.length > 0);
-        const negGeom = buildMeshGeometry(isosurface.negative);
-        const negColorHex = new THREE.Color(isoNegColor || '#f43f5e').getHex();
-        addIsosurfaceLayer(negGeom, negColorHex, hasColors);
+      for (const [phase, color] of [
+        [isosurface.positive, isoPosColor || '#0ea5e9'],
+        [isosurface.negative, isoNegColor || '#f43f5e'],
+      ] as const) {
+        if (!phase?.triangle_count) continue;
+        addIsosurfacePhase(group, phase, center, {
+          finish, colorHex: new THREE.Color(color).getHex(), opacity: isoOpacity, wireframe: isoWireframe,
+        }, translucentLobesRef.current);
       }
     }
 
@@ -1660,6 +1616,23 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
         });
       }
     }
+
+    return () => {
+      translucentLobesRef.current = [];
+      scene.remove(group);
+      const materials = new Set<THREE.Material>();
+      const geometries = new Set<THREE.BufferGeometry>();
+      group.traverse((obj) => {
+        const { geometry, material } = obj as THREE.Mesh;
+        if (geometry) geometries.add(geometry);
+        if (material) (Array.isArray(material) ? material : [material]).forEach((m) => materials.add(m));
+      });
+      geometries.forEach((geometry) => geometry.dispose());
+      materials.forEach((material) => {
+        (material as THREE.SpriteMaterial).map?.dispose();
+        material.dispose();
+      });
+    };
   }, [
     atoms,
     bonds,
@@ -1671,6 +1644,7 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
     isosurface,
     showIso,
     isoOpacity,
+    finish,
     isoPosColor,
     isoNegColor,
     isoWireframe,
@@ -1986,6 +1960,9 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
     const effectiveScale = Math.max(1, Math.min(4, scaleFactor));
     renderer.setPixelRatio(effectiveScale);
     renderer.setSize(origW, origH, false);
+    if (translucentLobesRef.current.length) {
+      orderLobes(translucentLobesRef.current, camera.getWorldDirection(viewDirection));
+    }
     renderer.render(scene, camera);
 
     const hasMappedScale =
@@ -2037,6 +2014,9 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
     renderer.setSize(origW, origH, false);
     for (const obj of hiddenObjects) obj.visible = true;
     for (const item of restoredEmissives) item.mat.emissiveIntensity = item.intensity;
+    if (translucentLobesRef.current.length) {
+      orderLobes(translucentLobesRef.current, camera.getWorldDirection(viewDirection));
+    }
     renderer.render(scene, camera);
 
     const suffix =
@@ -3122,43 +3102,62 @@ export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({
             )}
           </div>
 
-          {isosurface && onIsoOpacityChange && (
+          {isosurface && (
             <div className="pointer-events-auto flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#0a101e] border border-slate-700/90 text-xs text-slate-200 shadow-lg flex-wrap">
-              <button
-                type="button"
-                onClick={() => setAntiClip((v) => !v)}
-                className={`px-2 py-0.5 rounded-lg border text-[11px] font-semibold cursor-pointer transition ${
-                  antiClip
-                    ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
-                    : 'bg-slate-900 border-slate-700 text-slate-400'
-                }`}
-                title="限制相机最小缩放距离，防止缩进等值面内部引发穿透/截断"
-              >
-                {antiClip ? '防穿透锁定' : '自由穿行'}
-              </button>
-              <button
-                type="button"
-                onClick={() => onIsoOpacityChange(isoOpacity >= 0.99 ? 0.68 : 1.0)}
-                className={`px-2 py-0.5 rounded-lg border text-[11px] font-semibold cursor-pointer transition ${
-                  isoOpacity >= 0.99
-                    ? 'bg-sky-500/25 border-sky-400/60 text-sky-100'
-                    : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-sky-400'
-                }`}
-                title="100% 实心表面不透底；<100% 采用前表面深度预写半透明壳层，背面的轨道/碎片不会穿透前景"
-              >
-                {isoOpacity >= 0.99 ? '实心表面' : '半透壳层'}
-              </button>
-              <span>透明度</span>
-              <input
-                type="range"
-                min={0.15}
-                max={1.0}
-                step={0.05}
-                value={isoOpacity}
-                onChange={(e) => onIsoOpacityChange(parseFloat(e.target.value))}
-                className="w-20 accent-sky-400 cursor-pointer"
-              />
-              <span className="font-mono w-9 text-right">{Math.round(isoOpacity * 100)}%</span>
+              <div role="group" aria-label="等值面材质" className="flex rounded-lg bg-slate-900 p-0.5">
+                {ISOSURFACE_FINISH_OPTIONS.map(({ value, label }) => (
+                  <button
+                    key={value}
+                    type="button"
+                    aria-pressed={finish === value}
+                    onClick={() => {
+                      if (surfaceFinish === undefined) setLocalFinish(value);
+                      onSurfaceFinishChange?.(value);
+                    }}
+                    className="cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-semibold text-slate-400 hover:text-white aria-pressed:bg-sky-500/20 aria-pressed:text-sky-300"
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {onIsoOpacityChange && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setAntiClip((v) => !v)}
+                    className={`px-2 py-0.5 rounded-lg border text-[11px] font-semibold cursor-pointer transition ${
+                      antiClip
+                        ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                        : 'bg-slate-900 border-slate-700 text-slate-400'
+                    }`}
+                    title="限制相机最小缩放距离，防止缩进等值面内部引发穿透/截断"
+                  >
+                    {antiClip ? '防穿透锁定' : '自由穿行'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onIsoOpacityChange(isoOpacity >= 0.99 ? 0.68 : 1.0)}
+                    className={`px-2 py-0.5 rounded-lg border text-[11px] font-semibold cursor-pointer transition ${
+                      isoOpacity >= 0.99
+                        ? 'bg-sky-500/25 border-sky-400/60 text-sky-100'
+                        : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-sky-400'
+                    }`}
+                  >
+                    {isoOpacity >= 0.99 ? '实心表面' : '半透壳层'}
+                  </button>
+                  <span>透明度</span>
+                  <input
+                    type="range"
+                    min={0.15}
+                    max={1.0}
+                    step={0.05}
+                    value={isoOpacity}
+                    onChange={(e) => onIsoOpacityChange(parseFloat(e.target.value))}
+                    className="w-20 accent-sky-400 cursor-pointer"
+                  />
+                  <span className="font-mono w-9 text-right">{Math.round(isoOpacity * 100)}%</span>
+                </>
+              )}
             </div>
           )}
         </div>
