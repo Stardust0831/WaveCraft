@@ -2,6 +2,19 @@
 
 All notable changes to **WaveCraft** are documented in this file.
 
+## [v4.0.33] - 2026-12-20
+
+- **ORCA Spectra, Thermochemistry & UTF-16LE Log Support (`parser.rs`, `lib.rs`, `main.rs`, `DosSpectrumWeakWorkspaces.tsx`)**:
+  - Added dedicated ORCA `IR SPECTRUM` (ORCA 4.0/4.1 legacy `T**2`, 4.2 `Int`, and 5/6/7 `eps + Int` layouts), `RAMAN SPECTRUM`, `ABSORPTION SPECTRUM` (UV-Vis), and `CD SPECTRUM` (ECD) parsers, plus ORCA `THERMOCHEMISTRY` (ZPE, thermal energy, enthalpy, Gibbs correction) and `VIBRATIONAL FREQUENCIES` parsing.
+  - Guarded generic 2/4-column fallback table scraping against raw ORCA logs so SCF iterations and `ORBITAL ENERGIES` are never misread as spectral peaks.
+  - Added UTF-16LE/BE BOM, UTF-8 BOM, and GBK decoding (`decode_text_bytes`) for Windows PowerShell-redirected ORCA `.out`/`.log` outputs across both `/api/inspect` and `/api/spectrum`.
+- **Resizable Plot Floating Card & Literature-Standard Spectrum Axes (`FloatingPlotCard.tsx`, `spectrumPlotSettings.ts`)**:
+  - Added right-edge, bottom-edge, and bottom-right corner drag resizing with viewport clamping and `localStorage` persistence (double-click corner to reset size).
+  - Updated default axis directions to match literature conventions: **IR defaults to inverted X and Y** (high→low cm⁻¹ + downward transmittance-style peaks); VCD/NMR default to inverted X; Raman/UV-Vis/ECD default to standard positive axes.
+- **Multiwfn `2026.12.11` Banner Support & ESP Baseline Upgrade (`engine.rs`, `docs/VALIDATION.md`)**:
+  - Updated `parse_multiwfn_banner()` to cleanly parse the new `Version 2026.12.11 (release date is the same as version name)` banner format.
+  - Verified Menu 12 Libreta ESP parity side-by-side against `2026-Jan-7` (`ΔArea = 0.00000 Å²`, `ΔVol = 0.00000 Å³`, `ΔVs ≤ 0.00025 kcal/mol`, `3.40×` faster on 25-atom `2-pyridoxine_2-aminopyridine.wfn`).
+
 ## [v4.0.32] - 2026-12-19
 
 - **IGMH 3D Color Accuracy, Severed-Bond Guard & Palette Persistence (`Molecule3DCanvas.tsx`, `DosSpectrumWeakWorkspaces.tsx`)**:

@@ -102,7 +102,7 @@ Within this computational chemistry suite, each repository has a clear single re
 
 ## Known Limitations
 
-- **Multiwfn Menu Contract**: Automated command scripts are calibrated against **Multiwfn 3.8 (`2026-Jan-7`)**; older 3.7 builds with different submenu indices should use the *Function Menu / Raw Command* runner.
+- **Multiwfn Menu Contract**: Automated command scripts are calibrated against **Multiwfn `2026.12.11`** (and backward-compatible with `3.8 / 2026-Jan-7`); older 3.7 builds with different submenu indices should use the *Function Menu / Raw Command* runner.
 - **Large Grid Striding**: Volumetric cubes with `max(nx, ny, nz) > 160` stride by 2 during real-time WebGL Marching Cubes rendering; use Multiwfn Menu 12 outputs for exact quantitative surface descriptors.
 - **Periodic Systems**: Solid-state PBC wavefunctions and reciprocal-space band structures are outside the current scope.
 - **External Binary**: WaveCraft does not bundle Multiwfn; install [Multiwfn 3.8](http://sobereva.com/multiwfn/) separately and place it on `PATH` or set `Multiwfnpath`.

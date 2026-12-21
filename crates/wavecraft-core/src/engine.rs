@@ -2286,13 +2286,27 @@ impl MultiwfnEngine {
     }
 }
 
-/// Parse Multiwfn's startup banner (`Version 3.8, update date: 2026-Jan-7` or `release date: ...`).
+/// Parse Multiwfn's startup banner:
+/// - legacy: `Version 3.8, update date: 2026-Jan-7`
+/// - 2026.12+: `Version 2026.12.11 (release date is the same as version name)`
 pub fn parse_multiwfn_banner(output: &str) -> MultiwfnVersionInfo {
     for line in output.lines() {
         let trimmed = line.trim();
         let lower = trimmed.to_ascii_lowercase();
         if lower.starts_with("version ") {
             let after_ver = trimmed[8..].trim();
+            if lower.contains("release date is the same as version") {
+                let ver_tok = after_ver
+                    .split_whitespace()
+                    .next()
+                    .map(|s| s.trim_end_matches(',').to_string())
+                    .filter(|s| !s.is_empty());
+                return MultiwfnVersionInfo {
+                    version: ver_tok.clone(),
+                    release_date: ver_tok,
+                    banner_line: Some(trimmed.to_string()),
+                };
+            }
             let mut parts = after_ver.splitn(2, ',');
             let version = parts
                 .next()
@@ -3468,6 +3482,10 @@ mod tests {
         let b1 = parse_multiwfn_banner(" Multiwfn -- A Multifunctional Wavefunction Analyzer\n Version 3.8, update date: 2026-Jan-7\n");
         assert_eq!(b1.version.as_deref(), Some("3.8"));
         assert_eq!(b1.release_date.as_deref(), Some("2026-Jan-7"));
+
+        let b2 = parse_multiwfn_banner(" Multiwfn -- A Multifunctional Wavefunction Analyzer\n Version 2026.12.11 (release date is the same as version name)\n");
+        assert_eq!(b2.version.as_deref(), Some("2026.12.11"));
+        assert_eq!(b2.release_date.as_deref(), Some("2026.12.11"));
 
         let b2 = parse_multiwfn_banner(" Version 3.8(dev), release date: 2024-Oct-15\n");
         assert_eq!(b2.version.as_deref(), Some("3.8(dev)"));
