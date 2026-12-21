@@ -107,22 +107,49 @@ export function createIsosurfaceMaterial({
     opacity, side, wireframe, depthWrite,
   };
   if (finish === 'unlit') return new THREE.MeshBasicMaterial(common);
-  if (finish === 'chalk') return new THREE.MeshStandardMaterial({ ...common, roughness: 0.92 });
-  const shell = finish === 'translucent_shell';
-  const material = new THREE.MeshPhysicalMaterial({
-    ...common, roughness: shell ? 0.23 : 0.32, metalness: 0,
-    clearcoat: shell ? 0.4 : 0.15, clearcoatRoughness: shell ? 0.2 : 0.35,
-  });
-  if (shell) {
-    material.onBeforeCompile = (shader) => {
-      shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', `
-        float rim = pow(1.0 - clamp(abs(dot(normal, normalize(vViewPosition))), 0.0, 1.0), 2.0);
-        outgoingLight *= 1.0 - 0.32 * rim;
-        diffuseColor.a += diffuseColor.a * (1.0 - diffuseColor.a) * (1.8 * rim - 0.55);
-        #include <opaque_fragment>
-      `);
-    };
+  if (finish === 'chalk') return new THREE.MeshLambertMaterial(common);
+
+  const shell = finish === 'translucent_shell' || (!depthWrite && !hasVertexColors);
+  if (!shell && !hasVertexColors) {
+    return new THREE.MeshStandardMaterial({ ...common, roughness: 0.4, metalness: 0 });
   }
+
+  const material = shell
+    ? new THREE.MeshPhysicalMaterial({
+        ...common, roughness: 0.38, metalness: 0, clearcoat: 0, specularIntensity: 0.5,
+      })
+    : new THREE.MeshBasicMaterial(common);
+
+  material.customProgramCacheKey = () => `iso:${finish}:${shell}:${side}:${depthWrite}`;
+  material.onBeforeCompile = (shader) => {
+    // MeshBasicMaterial omits view-space normals and positions without lighting.
+    if (!shell) {
+      const varyings = 'varying vec3 isoNormal; varying vec3 isoViewPosition;\n';
+      shader.vertexShader = varyings + shader.vertexShader.replace('#include <project_vertex>', `
+        #include <project_vertex>
+        isoNormal = normalMatrix * normal;
+        isoViewPosition = -mvPosition.xyz;
+      `);
+      shader.fragmentShader = varyings + shader.fragmentShader;
+    }
+
+    const vectors = shell ? ['normal', 'vViewPosition'] : ['isoNormal', 'isoViewPosition'];
+    let shading = 'outgoingLight *= facing * 0.3 + 0.7;';
+    if (shell) {
+      shading = 'outgoingLight *= 1.0 - 0.22 * pow(1.0 - facing * facing, 5.4);';
+      if (!depthWrite) {
+        shading += side === THREE.BackSide
+          ? 'diffuseColor.a *= smoothstep(0.0, 0.85, facing);'
+          : `float edge = 1.0 - facing;
+             diffuseColor.a = min(1.0, (edge * edge * 2.0 + 1.0) * diffuseColor.a);`;
+      }
+    }
+    shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', `
+      float facing = clamp(abs(dot(normalize(${vectors[0]}), normalize(${vectors[1]}))), 0.0, 1.0);
+      ${shading}
+      #include <opaque_fragment>
+    `);
+  };
   return material;
 }
 

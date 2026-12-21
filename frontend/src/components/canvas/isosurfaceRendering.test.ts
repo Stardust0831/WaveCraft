@@ -49,11 +49,35 @@ describe('isosurface rendering', () => {
     });
     expect(mat.toneMapped).toBe(false);
     expect(mat.vertexColors).toBe(true);
-    if (finish === 'unlit') expect(mat).toBeInstanceOf(THREE.MeshBasicMaterial);
-    else if (finish === 'chalk') expect(mat).toMatchObject({ roughness: 0.92, metalness: 0 });
-    else {
+    if (finish === 'chalk') expect(mat).toBeInstanceOf(THREE.MeshLambertMaterial);
+    else if (finish === 'translucent_shell') {
       expect(mat).toBeInstanceOf(THREE.MeshPhysicalMaterial);
-      expect(mat).toMatchObject({ clearcoat: finish === 'satin' ? 0.15 : 0.4 });
+      expect(mat).toMatchObject({ roughness: 0.38, metalness: 0, clearcoat: 0, specularIntensity: 0.5 });
+    } else expect(mat).toBeInstanceOf(THREE.MeshBasicMaterial);
+  });
+
+  it('switches solid-color satin to shell shading only for transparent phases', () => {
+    const base = { ...options, side: THREE.FrontSide, hasVertexColors: false };
+    const solid = createIsosurfaceMaterial({ ...base, depthWrite: true, opacity: 1 });
+    expect(solid).toBeInstanceOf(THREE.MeshStandardMaterial);
+    expect(solid).toMatchObject({ roughness: 0.4, metalness: 0 });
+    const shell = createIsosurfaceMaterial({ ...base, depthWrite: false });
+    expect(shell).toBeInstanceOf(THREE.MeshPhysicalMaterial);
+    expect(shell).toMatchObject({ roughness: 0.38 });
+  });
+
+  it('separates shader variants while reusing programs across opacity changes', () => {
+    const keys = new Set<string>();
+    for (const finish of ['satin', 'translucent_shell'] as const) {
+      for (const side of [THREE.FrontSide, THREE.BackSide] as const) {
+        for (const depthWrite of [true, false]) {
+          const base = { ...options, finish, side, depthWrite, hasVertexColors: true };
+          const key = createIsosurfaceMaterial(base).customProgramCacheKey();
+          expect(keys.has(key)).toBe(false);
+          keys.add(key);
+          expect(createIsosurfaceMaterial({ ...base, opacity: 0.5 }).customProgramCacheKey()).toBe(key);
+        }
+      }
     }
   });
 
