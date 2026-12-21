@@ -130,7 +130,7 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
       setSlice(res.slice_2d);
       setIsosurface(res.isosurface);
       setEspShellOptimized(res.shell_optimized === true);
-      setColormap('rdbu');
+      setColormap('bwr');
       setDurationMs(res.duration_ms);
       const detected = res.surface_range_au ?? res.isosurface?.surface_value_range ?? null;
       setEspSurfaceRangeAu(detected);
