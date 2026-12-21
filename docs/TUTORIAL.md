@@ -191,7 +191,11 @@ wavecraft --self-test
 |---|---|
 | 加载 `.gbw` 报 `orca_2mkl` 失败或版本不匹配 | `.gbw` 与本机 `orca_2mkl` 的 ORCA 大版本不一致；请改用计算时同一版本的 ORCA 导出 `.molden.input` 或 `.wfn` 后加载 |
 | 加载 `.chk` 报 `formchk` 失败 | `.chk` 跨平台（Linux → Windows）通常不可直接转换，请在计算机器上运行 `formchk xxx.chk xxx.fchk` 后加载 `.fchk` |
-| 自定义指令报 `forrtl 59` 或 `forrtl 24` | `forrtl 59` 表示某步输入类型与菜单要求不符（例如要求数字却给了字母）；`forrtl 24` 表示指令提前结束或缺少退出指令 `q` |
+| 运行 ESP / 电荷 / 键级 / AIM / IGMH 报 `400` | 当前加载的是纯坐标或日志（`.log`/`.out`/`.xyz`/`.pdb`），不含波函数数据；请先转为 `.fchk`/`.molden.input`/`.wfn` |
+| 选择 `HLY`/`MMFF94`/`AM1-BCC`/`ABCG2` 被拦截 | 这 4 种电荷为 Multiwfn `2026.12.11+` 新增（Menu 7 `27..30`），旧版 `3.8` 会静默退化到 Hirshfeld；请升级至最新版 Multiwfn |
+| 切换顶部文件后多分子对比会不会丢失？ | 不会。`轨道成分 → 多分子 HOMO/LUMO 对比` 与 `光谱分析 → 多分子光谱叠加` 在切换文件时均完整保留已添加列表 |
+| Linux/macOS `pip install` 报 PEP 668 | 系统 Python 受保护；推荐直接运行 `npx @yangdw2024/wavecraft`（自动下载校验三端预编译原生包），或使用 `pipx`/`uv tool` |
+| 自定义指令报 `forrtl 59` 或 `forrtl 24` | `forrtl 59` 表示某步输入类型与菜单要求不符（如偶极参考点 `-10` 需两行：坐标 + 单位 `1/2`）；`forrtl 24` 表示指令提前结束或缺少退出指令 `q` |
 | 某菜单在新版 Multiwfn 中编号变化 | 先运行 `wavecraft --self-test` 确认受影响模块，并临时在「全功能菜单」中通过原始指令模板完成计算，同时欢迎向仓库提交 Issue |
 
 ---

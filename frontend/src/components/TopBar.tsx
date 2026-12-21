@@ -17,6 +17,7 @@ import type { ExampleFileInfo, HealthInfo, MoleculeInspection } from '../types/q
 import { Tooltip } from './Tooltip';
 import { api } from '../api/client';
 import {
+  FONT_PRESETS,
   FONT_SIZE_DEFAULT,
   FONT_SIZE_MAX,
   FONT_SIZE_MIN,
@@ -114,8 +115,17 @@ export const TopBar: React.FC<TopBarProps> = ({
         setAppearanceOpen(false);
       }
     };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setAppearanceOpen(false);
+      }
+    };
     window.addEventListener('mousedown', onPointerDown);
-    return () => window.removeEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [appearanceOpen]);
 
   const updateAppearance = (partial: Partial<AppAppearance>) => {
@@ -125,7 +135,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   };
 
   return (
-    <header className="h-14 shrink-0 border-b border-slate-800 bg-[#080c14] px-4 flex items-center justify-between gap-3 z-30">
+    <header className="relative h-14 shrink-0 border-b border-slate-800 bg-[#080c14] px-4 flex items-center justify-between gap-3 z-[60]">
       {/* Brand */}
       <div className="flex items-center gap-3 min-w-0">
         <div
@@ -272,23 +282,24 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
         </Tooltip>
 
-        {/* Global Appearance: font size + color schemes */}
+        {/* Global Appearance: font size + font family + color schemes */}
         <div className="relative" ref={appearanceRef}>
-          <Tooltip content="全局字体大小与配色方案" title="外观与字体设置" position="bottom">
-            <button
-              onClick={() => setAppearanceOpen((v) => !v)}
-              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs border transition cursor-pointer ${
-                appearanceOpen
-                  ? 'bg-sky-500/20 border-sky-400/50 text-sky-100'
-                  : 'bg-slate-900/90 hover:bg-slate-800 border-slate-700/80 text-slate-300'
-              }`}
-            >
-              <Palette className="w-3.5 h-3.5 text-sky-400" />
-              <span className="hidden lg:inline">外观</span>
-            </button>
-          </Tooltip>
+          <button
+            type="button"
+            onClick={() => setAppearanceOpen((v) => !v)}
+            title={appearanceOpen ? undefined : '全局字体大小、字体与深浅色配色'}
+            aria-expanded={appearanceOpen}
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs border transition cursor-pointer ${
+              appearanceOpen
+                ? 'bg-sky-500/20 border-sky-400/50 text-sky-100'
+                : 'bg-slate-900/90 hover:bg-slate-800 border-slate-700/80 text-slate-300'
+            }`}
+          >
+            <Palette className="w-3.5 h-3.5 text-sky-400" />
+            <span className="hidden lg:inline">外观</span>
+          </button>
           {appearanceOpen && (
-            <div className="absolute right-0 top-full mt-2 w-80 max-w-[calc(100vw-1.5rem)] glass-panel rounded-2xl p-3.5 space-y-3 z-50 border border-sky-500/35 shadow-2xl">
+            <div className="absolute right-0 top-full mt-2 w-[26rem] max-w-[calc(100vw-1.5rem)] max-h-[85vh] overflow-y-auto glass-panel rounded-2xl p-3.5 space-y-2.5 z-[80] border border-sky-500/35 shadow-2xl">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-slate-100 flex items-center gap-1.5">
                   <Type className="w-3.5 h-3.5 text-sky-400" />
@@ -298,9 +309,16 @@ export const TopBar: React.FC<TopBarProps> = ({
                   <span className="text-[11px] font-mono text-sky-300">{appearance.fontSize}px</span>
                   <button
                     type="button"
-                    onClick={() => updateAppearance({ fontSize: FONT_SIZE_DEFAULT, theme: 'deep-space' })}
+                    onClick={() =>
+                      updateAppearance({
+                        fontSize: FONT_SIZE_DEFAULT,
+                        theme: 'deep-space',
+                        fontFamily: 'system',
+                        customFont: '',
+                      })
+                    }
                     className="text-[10px] px-1.5 py-0.5 rounded border border-slate-700 text-slate-400 hover:text-slate-100 hover:border-slate-500 flex items-center gap-0.5 cursor-pointer"
-                    title="恢复默认字号与配色"
+                    title="恢复默认字号、字体与配色"
                   >
                     <RotateCcw className="w-2.5 h-2.5" />
                     重置
@@ -317,33 +335,67 @@ export const TopBar: React.FC<TopBarProps> = ({
                 className="w-full accent-sky-400 cursor-pointer"
                 aria-label="全局字体大小"
               />
-              <div className="flex items-center justify-between gap-1 text-[11px]">
+              <div className="flex items-center justify-between gap-1 text-[10.5px]">
                 {[
                   { label: '紧凑', px: 14 },
                   { label: '标准', px: 16 },
                   { label: '舒适', px: 18 },
-                  { label: '特大', px: 20 },
+                  { label: '大号', px: 20 },
+                  { label: '超大', px: 24 },
                 ].map((item) => (
                   <button
                     key={item.px}
                     type="button"
                     onClick={() => updateAppearance({ fontSize: item.px })}
-                    className={`flex-1 px-1.5 py-1 rounded-lg border transition cursor-pointer ${
+                    className={`flex-1 px-1 py-1 rounded-lg border transition cursor-pointer whitespace-nowrap ${
                       appearance.fontSize === item.px
-                        ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                        ? 'bg-sky-500/20 border-sky-400/50 text-sky-200 font-semibold'
                         : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-slate-200'
                     }`}
                   >
-                    {item.label} {item.px}
+                    {item.px}px
                   </button>
                 ))}
               </div>
+
+              {/* Font Family Selector */}
+              <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
+                <div className="text-xs font-bold text-slate-100 flex items-center gap-1.5">
+                  <Type className="w-3.5 h-3.5 text-sky-400" />
+                  全局字体选择
+                </div>
+                <select
+                  aria-label="全局字体选择"
+                  value={appearance.fontFamily}
+                  onChange={(e) => updateAppearance({ fontFamily: e.target.value })}
+                  className="w-full px-2.5 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-slate-100 focus:outline-none focus:border-sky-400 cursor-pointer"
+                >
+                  {FONT_PRESETS.map((f) => (
+                    <option key={f.id} value={f.id} className="bg-slate-950 text-slate-100">
+                      {f.name} — {f.sample}
+                    </option>
+                  ))}
+                  <option value="custom" className="bg-slate-950 text-slate-100">
+                    自定义系统字体名…
+                  </option>
+                </select>
+                {appearance.fontFamily === 'custom' && (
+                  <input
+                    type="text"
+                    value={appearance.customFont || ''}
+                    onChange={(e) => updateAppearance({ customFont: e.target.value })}
+                    placeholder="例如：Noto Serif SC / HarmonyOS Sans SC / Palatino"
+                    className="w-full px-2.5 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-slate-100 focus:outline-none focus:border-sky-400"
+                  />
+                )}
+              </div>
+
               <div className="pt-2 border-t border-slate-800/80 space-y-2">
                 <div className="text-xs font-bold text-slate-100 flex items-center gap-1.5">
                   <Palette className="w-3.5 h-3.5 text-sky-400" />
-                  全局配色方案
+                  全局配色方案（暗色 6 套 · 亮白 3 套）
                 </div>
-                <div className="grid grid-cols-2 gap-1.5">
+                <div className="grid grid-cols-3 gap-1.5">
                   {THEME_PRESETS.map((theme) => {
                     const active = appearance.theme === theme.id;
                     return (
@@ -362,12 +414,12 @@ export const TopBar: React.FC<TopBarProps> = ({
                             {theme.swatch.map((c) => (
                               <span
                                 key={c}
-                                className="w-3 h-3 rounded-full border border-white/20"
+                                className="w-3 h-3 rounded-full border border-slate-500/40"
                                 style={{ backgroundColor: c }}
                               />
                             ))}
                           </div>
-                          {active && <Check className="w-3 h-3 text-sky-300" />}
+                          {active && <Check className="w-3 h-3 text-sky-400" />}
                         </div>
                         <div className="mt-1 text-[11px] font-semibold text-slate-200">{theme.name}</div>
                         <div className="text-[10px] text-slate-500 leading-tight">{theme.desc}</div>
@@ -376,7 +428,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   })}
                 </div>
                 <p className="text-[10px] text-slate-500 leading-snug">
-                  字体与配色即时生效并自动保存。所有面板、3D 视口与图表容器均保持可拖拽缩放，大字号时可按需拉宽侧栏或面板。
+                  字体、字号（12–26px）与深浅色主题即时生效并自动保存；导出论文图片始终保持纯净独立背景，不受界面外观影响。
                 </p>
               </div>
             </div>
