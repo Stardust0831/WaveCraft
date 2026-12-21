@@ -282,20 +282,16 @@ pub(crate) async fn export_save_handler(
             let obj_path = target_dir.join(format!("{base_stem}_isosurface.obj"));
             let mut obj = format!("# WaveCraft 3D Isosurface Model for {}\n", base_stem);
             obj.push_str(&format!("# Triangles: {}\n", m.triangle_count));
-            let has_colors = m
-                .colors
-                .as_ref()
-                .map(|c| c.len() == m.positions.len())
-                .unwrap_or(false);
+            let colors_opt = m.colors.as_ref().filter(|c| c.len() == m.positions.len());
             let vert_count = m.positions.len() / 3;
             for i in 0..vert_count {
                 let x = m.positions[i * 3];
                 let y = m.positions[i * 3 + 1];
                 let z = m.positions[i * 3 + 2];
-                if has_colors {
-                    let r = m.colors.as_ref().unwrap()[i * 3];
-                    let g = m.colors.as_ref().unwrap()[i * 3 + 1];
-                    let b = m.colors.as_ref().unwrap()[i * 3 + 2];
+                if let Some(cols) = colors_opt {
+                    let r = cols[i * 3];
+                    let g = cols[i * 3 + 1];
+                    let b = cols[i * 3 + 2];
                     obj.push_str(&format!(
                         "v {:.4} {:.4} {:.4} {:.4} {:.4} {:.4}\n",
                         x, y, z, r, g, b

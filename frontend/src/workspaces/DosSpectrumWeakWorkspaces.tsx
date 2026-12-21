@@ -1651,7 +1651,7 @@ export const WeakInteractionWorkspace: React.FC<{
               {/* Scientifically Rigorous Qualitative / Semi-Quantitative Reference (Synced to Active Colorbar) */}
               <div className="glass-panel rounded-2xl p-4 space-y-2.5">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <h3 className="text-xs font-bold text-slate-200 uppercase tracking-wider">
+                  <h3 className="text-xs font-bold text-slate-200 tracking-wide">
                     sign(λ₂)ρ (a.u.) 可视化色标参考（定性/半定量）
                   </h3>
                   <span className="text-[10px] font-mono text-slate-400">

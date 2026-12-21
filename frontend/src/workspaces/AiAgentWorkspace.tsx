@@ -1558,7 +1558,7 @@ export const AiAgentWorkspace: React.FC<AiAgentWorkspaceProps> = ({ inspection }
         {/* Input & Control Dock */}
         <div className="p-3 border-t border-slate-800/80 bg-slate-900/60 space-y-2">
           {/* Quick Command Chips */}
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none text-[11px]">
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
             <span className="text-slate-400 shrink-0">快捷指令:</span>
             {[
               {

@@ -2409,46 +2409,82 @@ async fn esp_surface_handler(
 }
 
 
+fn percent_encode_rfc5987(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.as_bytes() {
+        let ch = *b;
+        let is_unreserved = ch.is_ascii_alphanumeric()
+            || matches!(ch, b'-' | b'_' | b'.' | b'~');
+        if is_unreserved {
+            out.push(ch as char);
+        } else {
+            out.push_str(&format!("%{ch:02X}"));
+        }
+    }
+    out
+}
+
+fn build_content_disposition(fname: &str) -> String {
+    let clean = fname.replace(['"', '\r', '\n', '\\'], "_");
+    let ascii_fallback: String = clean
+        .chars()
+        .map(|c| if c.is_ascii() && !c.is_ascii_control() { c } else { '_' })
+        .collect();
+    let fallback = if ascii_fallback.trim_matches('_').is_empty() {
+        "download.bin".to_string()
+    } else {
+        ascii_fallback
+    };
+    if clean.is_ascii() {
+        format!("attachment; filename=\"{clean}\"")
+    } else {
+        let encoded = percent_encode_rfc5987(&clean);
+        format!("attachment; filename=\"{fallback}\"; filename*=UTF-8''{encoded}")
+    }
+}
+
 async fn download_handler(
     State(state): State<AppState>,
     Query(q): Query<DownloadQuery>,
-) -> impl IntoResponse {
+) -> Response {
     let cfg = state.engine.get_config().await;
     let safe_path = match verify_download_within_workdir(&cfg.work_dir_root, &q.path) {
         Ok(p) => p,
         Err(StatusCode::NOT_FOUND) => {
-            return Response::builder()
-                .status(StatusCode::NOT_FOUND)
-                .body(Body::from("File not found"))
-                .unwrap();
+            return (StatusCode::NOT_FOUND, "File not found").into_response();
         }
         Err(code) => {
-            return Response::builder()
-                .status(code)
-                .body(Body::from("Forbidden: download restricted to WaveCraft workspace_runs"))
-                .unwrap();
+            return (
+                code,
+                "Forbidden: download restricted to WaveCraft workspace_runs",
+            )
+                .into_response();
         }
     };
 
     let fname = safe_path
         .file_name()
         .and_then(|n| n.to_str())
-        .unwrap_or("download.txt")
-        .replace(['"', '\r', '\n', '\\'], "_");
+        .unwrap_or("download.txt");
+    let disposition = build_content_disposition(fname);
     match fs::read(&safe_path) {
-        Ok(bytes) => Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, "application/octet-stream")
-            .header(
-                header::CONTENT_DISPOSITION,
-                format!("attachment; filename=\"{fname}\""),
-            )
-            .body(Body::from(bytes))
-            .unwrap(),
-        Err(e) => Response::builder()
-            .status(StatusCode::INTERNAL_SERVER_ERROR)
-            .body(Body::from(format!("Read error: {e}")))
-            .unwrap(),
+        Ok(bytes) => {
+            let mut resp = Response::new(Body::from(bytes));
+            *resp.status_mut() = StatusCode::OK;
+            resp.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/octet-stream"),
+            );
+            if let Ok(hv) = HeaderValue::from_str(&disposition) {
+                resp.headers_mut().insert(header::CONTENT_DISPOSITION, hv);
+            }
+            resp
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Read error: {e}"),
+        )
+            .into_response(),
     }
 }
 
@@ -3138,5 +3174,21 @@ mod tests {
             Some(0.217)
         );
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_content_disposition_rfc5987_chinese_and_injection() {
+        assert_eq!(
+            build_content_disposition("report.xyz"),
+            "attachment; filename=\"report.xyz\""
+        );
+        assert_eq!(
+            build_content_disposition("bad\"\r\nname.txt"),
+            "attachment; filename=\"bad___name.txt\""
+        );
+        let cn = build_content_disposition("苯_报告.txt");
+        assert!(cn.contains("filename*=UTF-8''"), "missing RFC 5987 UTF-8 param: {cn}");
+        assert!(cn.contains("%E8%8B%AF"), "expected UTF-8 percent-encoding for 苯: {cn}");
+        assert!(cn.is_ascii(), "header value must remain pure ASCII: {cn}");
     }
 }

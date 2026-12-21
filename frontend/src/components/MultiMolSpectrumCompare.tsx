@@ -418,8 +418,8 @@ export const MultiMolSpectrumCompare: React.FC<{
             <span className="text-[11px] text-slate-500">默认开启 0–1 归一化对比，可像 Nature Communications 论文一样直接叠加比较红移/蓝移趋势。</span>
           </div>
         ) : (
-          <div className="inline-block rounded-xl border border-slate-300/80 shadow-lg" style={{ backgroundColor: exportBg === 'transparent' ? 'transparent' : '#ffffff' }}>
-            <svg ref={svgRef} width={svgW} height={svgH} viewBox={`0 0 ${svgW} ${svgH}`} xmlns="http://www.w3.org/2000/svg" style={{ fontFamily: 'Arial, Helvetica, sans-serif' }}>
+          <div className="w-full max-w-full rounded-xl border border-slate-300/80 shadow-lg overflow-hidden" style={{ backgroundColor: exportBg === 'transparent' ? 'transparent' : '#ffffff' }}>
+            <svg ref={svgRef} width={svgW} height={svgH} viewBox={`0 0 ${svgW} ${svgH}`} className="w-full h-auto block" xmlns="http://www.w3.org/2000/svg" style={{ fontFamily: 'Arial, Helvetica, sans-serif' }}>
               <defs>
                 <clipPath id="wc-multi-spec-clip">
                   <rect x={padL} y={padT} width={plotW} height={plotH} />
