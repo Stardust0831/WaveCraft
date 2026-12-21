@@ -14,6 +14,7 @@ import { api } from '../api/client';
 import type { MoleculeInspection } from '../types/quantum';
 import { ExportToolbar } from './ExportToolbar';
 import { FloatingPlotCard } from './FloatingPlotCard';
+import { extractHomoLumoEv, niceStep } from '../utils/plotMath';
 
 export interface EnergyLevelItem {
   id: string;
@@ -41,16 +42,6 @@ const DEFAULT_MOL_PALETTE = [
 ];
 
 type DiagramStyle = 'levels' | 'bars-hollow' | 'bars-filled';
-
-function niceStep(range: number, targetTicks = 6): number {
-  const rough = Math.max(1e-6, range / Math.max(2, targetTicks));
-  const pow = Math.pow(10, Math.floor(Math.log10(rough)));
-  const frac = rough / pow;
-  if (frac <= 1.5) return 1 * pow;
-  if (frac <= 3) return 2 * pow;
-  if (frac <= 7) return 5 * pow;
-  return 10 * pow;
-}
 
 export const MultiMolEnergyDiagram: React.FC<{
   currentInspection: MoleculeInspection | null;
@@ -108,25 +99,16 @@ export const MultiMolEnergyDiagram: React.FC<{
 
   const extractItem = (ins: MoleculeInspection, colorIdx: number): EnergyLevelItem | null => {
     const s = ins.summary;
-    let homo = s.homo_energy_ev ?? null;
-    let lumo = s.lumo_energy_ev ?? null;
-    if (homo === null || lumo === null) {
-      const occ = ins.orbitals.filter((o) => o.occupancy > 1e-4);
-      const virt = ins.orbitals.filter((o) => o.occupancy <= 1e-4);
-      if (homo === null && occ.length > 0) homo = occ[occ.length - 1].energy_ev;
-      if (lumo === null && virt.length > 0) lumo = virt[0].energy_ev;
-    }
-    if (homo === null || lumo === null || !Number.isFinite(homo) || !Number.isFinite(lumo)) {
-      return null;
-    }
+    const hl = extractHomoLumoEv(ins);
+    if (!hl) return null;
     const cleanName = ins.file_name.replace(/\.[^.]+$/, '');
     return {
       id: `${ins.file_path}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       filePath: ins.file_path,
       label: cleanName,
-      homoEv: homo,
-      lumoEv: lumo,
-      gapEv: Math.max(0, lumo - homo),
+      homoEv: hl.homoEv,
+      lumoEv: hl.lumoEv,
+      gapEv: Math.max(0, hl.gapEv),
       color: DEFAULT_MOL_PALETTE[colorIdx % DEFAULT_MOL_PALETTE.length],
       homoIndex: s.homo_index ?? null,
       lumoIndex: s.lumo_index ?? null,

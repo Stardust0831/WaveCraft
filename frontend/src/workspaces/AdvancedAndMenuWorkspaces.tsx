@@ -27,6 +27,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { autoSplitFragmentExpr } from '../utils/fragments';
 import type {
   AromaticityResult,
   BatchJobRecord,
@@ -1436,60 +1437,11 @@ echo "All molecules completed."
                     type="button"
                     disabled={!inspection || inspection.atoms.length < 2}
                     onClick={() => {
-                      const atoms = inspection!.atoms;
-                      const bonds = inspection!.bonds || [];
-                      // BFS connected-component detection so dimers/complexes (e.g. C2H4_HF -> 1-6; 7-8)
-                      // never get split blindly in half across covalent bonds.
-                      const adj = new Map<number, number[]>();
-                      for (const a of atoms) adj.set(a.index, []);
-                      for (const b of bonds) {
-                        if (adj.has(b.atom1) && adj.has(b.atom2)) {
-                          adj.get(b.atom1)!.push(b.atom2);
-                          adj.get(b.atom2)!.push(b.atom1);
-                        }
-                      }
-                      const visited = new Set<number>();
-                      const comps: number[][] = [];
-                      for (const a of atoms) {
-                        if (visited.has(a.index)) continue;
-                        const comp: number[] = [];
-                        const q: number[] = [a.index];
-                        visited.add(a.index);
-                        while (q.length > 0) {
-                          const cur = q.shift()!;
-                          comp.push(cur);
-                          for (const nb of adj.get(cur) || []) {
-                            if (!visited.has(nb)) {
-                              visited.add(nb);
-                              q.push(nb);
-                            }
-                          }
-                        }
-                        comp.sort((x, y) => x - y);
-                        comps.push(comp);
-                      }
-                      const toRanges = (ids: number[]) => {
-                        if (ids.length === 0) return '';
-                        const out: string[] = [];
-                        let s = ids[0];
-                        let e = ids[0];
-                        for (let i = 1; i < ids.length; i++) {
-                          if (ids[i] === e + 1) e = ids[i];
-                          else {
-                            out.push(s === e ? `${s}` : `${s}-${e}`);
-                            s = e = ids[i];
-                          }
-                        }
-                        out.push(s === e ? `${s}` : `${s}-${e}`);
-                        return out.join(',');
-                      };
-                      if (comps.length >= 2) {
-                        setFragExpr(comps.slice(0, 8).map(toRanges).join('; '));
-                      } else {
-                        const n = atoms.length;
-                        const half = Math.floor(n / 2);
-                        setFragExpr(`1-${half}; ${half + 1}-${n}`);
-                      }
+                      const expr = autoSplitFragmentExpr(
+                        inspection!.atoms,
+                        inspection!.bonds || [],
+                      );
+                      if (expr) setFragExpr(expr);
                     }}
                     className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300 hover:text-white cursor-pointer disabled:opacity-40"
                     title="优先按共价键连通分子自动识别独立片段（如 C2H4_HF → 1-6; 7-8）；单连通分子则按原子序号对半拆分"

@@ -1,0 +1,196 @@
+name: Release Prebuilt Binaries
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-frontend:
+    name: Build Frontend Bundle
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run typecheck
+      - run: pnpm test
+      - run: pnpm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+          retention-days: 3
+
+  build-native:
+    name: Build & Smoke Test (${{ matrix.label }})
+    needs: build-frontend
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            label: windows-x86_64
+            ext: .zip
+            bin: wavecraft-app.exe
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            label: linux-x86_64
+            ext: .tar.gz
+            bin: wavecraft-app
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            label: macos-arm64
+            ext: .tar.gz
+            bin: wavecraft-app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build release binary
+        run: cargo build --release --locked -p wavecraft-app --target ${{ matrix.target }}
+      - name: Stage, archive, and smoke-test bundle
+        shell: python
+        env:
+          LABEL: ${{ matrix.label }}
+          TARGET: ${{ matrix.target }}
+          EXT: ${{ matrix.ext }}
+          BIN: ${{ matrix.bin }}
+        run: |
+          import hashlib, os, pathlib, shutil, subprocess, sys, tarfile, tempfile, time, urllib.request, zipfile
+
+          ref_name = os.environ.get("GITHUB_REF_NAME", "")
+          version = ref_name[1:] if ref_name.startswith("v") else ""
+          if not version:
+              for line in pathlib.Path("Cargo.toml").read_text(encoding="utf-8").splitlines():
+                  if line.strip().startswith("version ="):
+                      version = line.split('"')[1]
+                      break
+
+          stage_name = f"wavecraft-v{version}-{os.environ['LABEL']}"
+          dist_dir = pathlib.Path("release_artifacts")
+          dist_dir.mkdir(parents=True, exist_ok=True)
+          stage_dir = dist_dir / stage_name
+          if stage_dir.exists():
+              shutil.rmtree(stage_dir)
+          (stage_dir / "frontend").mkdir(parents=True)
+          (stage_dir / "scripts").mkdir(parents=True)
+
+          bin_src = pathlib.Path("target") / os.environ["TARGET"] / "release" / os.environ["BIN"]
+          bin_dst = stage_dir / os.environ["BIN"]
+          shutil.copy2(bin_src, bin_dst)
+          if os.name != "nt":
+              os.chmod(bin_dst, 0o755)
+
+          shutil.copytree("frontend/dist", stage_dir / "frontend" / "dist")
+          shutil.copy2("scripts/linux_bridge.py", stage_dir / "scripts" / "linux_bridge.py")
+          for doc in ("README.md", "README_ZH.md", "LICENSE"):
+              p = pathlib.Path(doc)
+              if p.is_file():
+                  shutil.copy2(p, stage_dir / doc)
+
+          archive_path = dist_dir / f"{stage_name}{os.environ['EXT']}"
+          if os.environ["EXT"] == ".zip":
+              with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                  for f in sorted(stage_dir.rglob("*")):
+                      if f.is_file():
+                          zf.write(f, f.relative_to(dist_dir))
+          else:
+              with tarfile.open(archive_path, "w:gz") as tf:
+                  tf.add(stage_dir, arcname=stage_name)
+
+          # Clean-room post-package smoke check
+          with tempfile.TemporaryDirectory() as td:
+              td_path = pathlib.Path(td)
+              if os.environ["EXT"] == ".zip":
+                  with zipfile.ZipFile(archive_path, "r") as zf:
+                      zf.extractall(td_path)
+              else:
+                  with tarfile.open(archive_path, "r:gz") as tf:
+                      tf.extractall(td_path)
+              exe = td_path / stage_name / os.environ["BIN"]
+              if os.name != "nt":
+                  os.chmod(exe, 0o755)
+              proc = subprocess.Popen(
+                  [str(exe), "--port", "18499", "--no-open"],
+                  cwd=str(exe.parent),
+                  stdout=subprocess.PIPE,
+                  stderr=subprocess.PIPE,
+              )
+              try:
+                  ok = False
+                  for _ in range(40):
+                      try:
+                          with urllib.request.urlopen("http://127.0.0.1:18499/api/health", timeout=2) as r:
+                              if r.status == 200 and version in r.read().decode("utf-8", errors="ignore"):
+                                  ok = True
+                                  break
+                      except Exception:
+                          time.sleep(0.25)
+                  assert ok, "Smoke check failed: /api/health did not return 200 with matching version"
+                  with urllib.request.urlopen("http://127.0.0.1:18499/", timeout=2) as r:
+                      html = r.read().decode("utf-8", errors="ignore").lower()
+                      assert r.status == 200 and "<div id=\"root\"" in html, "Smoke check failed: / missing SPA root"
+                  print(f"[PASS] Smoke check succeeded for {archive_path.name}")
+              finally:
+                  proc.terminate()
+                  try:
+                      proc.wait(timeout=5)
+                  except subprocess.TimeoutExpired:
+                      proc.kill()
+
+          shutil.rmtree(stage_dir)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.label }}
+          path: release_artifacts/*
+          retention-days: 3
+
+  publish-release:
+    name: Generate SHA256SUMS & Upload Release Assets
+    needs: build-native
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd dist
+          sha256sum wavecraft-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Upload assets to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: false

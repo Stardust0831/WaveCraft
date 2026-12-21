@@ -12,6 +12,7 @@ import {
 import { api } from '../api/client';
 import type { MoleculeInspection, SpectrumCurve } from '../types/quantum';
 import { FloatingPlotCard } from './FloatingPlotCard';
+import { niceStep, normalizeCurveValues } from '../utils/plotMath';
 
 export interface SpectrumSeriesItem {
   id: string;
@@ -33,16 +34,6 @@ const SERIES_PALETTE = [
   '#ec4899', // pink
   '#eab308', // amber
 ];
-
-function niceStep(range: number, targetTicks = 6): number {
-  const rough = Math.max(1e-6, range / Math.max(2, targetTicks));
-  const pow = Math.pow(10, Math.floor(Math.log10(rough)));
-  const frac = rough / pow;
-  if (frac <= 1.5) return 1 * pow;
-  if (frac <= 3) return 2 * pow;
-  if (frac <= 7) return 5 * pow;
-  return 10 * pow;
-}
 
 export const MultiMolSpectrumCompare: React.FC<{
   currentInspection: MoleculeInspection | null;
@@ -144,10 +135,10 @@ export const MultiMolSpectrumCompare: React.FC<{
     for (const s of visibleSeries) {
       const xs = s.curve.x_values;
       const ys = s.curve.y_values;
-      const maxAbs = Math.max(1e-12, ...ys.map((v) => Math.abs(v)));
+      const normYs = normalizeCurveValues(ys, normalize);
       for (let i = 0; i < xs.length; i++) {
         const xv = xs[i];
-        const yv = normalize ? ys[i] / maxAbs : ys[i];
+        const yv = normYs[i];
         if (Number.isFinite(xv) && Number.isFinite(yv)) {
           if (xv < loX) loX = xv;
           if (xv > hiX) hiX = xv;
@@ -450,11 +441,11 @@ export const MultiMolSpectrumCompare: React.FC<{
                 {visibleSeries.map((s) => {
                   const xs = s.curve.x_values;
                   const ys = s.curve.y_values;
-                  const maxAbs = Math.max(1e-12, ...ys.map((v) => Math.abs(v)));
+                  const normYs = normalizeCurveValues(ys, normalize);
                   const pts: string[] = [];
                   for (let i = 0; i < xs.length; i++) {
                     const xv = xs[i];
-                    const yv = normalize ? ys[i] / maxAbs : ys[i];
+                    const yv = normYs[i];
                     if (Number.isFinite(xv) && Number.isFinite(yv)) {
                       pts.push(`${mapX(xv).toFixed(2)},${mapY(yv).toFixed(2)}`);
                     }

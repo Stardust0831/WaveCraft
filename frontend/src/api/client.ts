@@ -87,14 +87,15 @@ async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
     }
   }
   const text = await res.text();
-  let data: any;
+  let data: Record<string, unknown>;
   try {
-    data = text ? JSON.parse(text) : {};
+    data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
   } catch {
     throw new Error(text || `HTTP ${res.status}`);
   }
   if (!res.ok) {
-    throw new Error(data?.error || `请求失败 (${res.status})`);
+    const errMsg = typeof data?.error === 'string' ? data.error : '';
+    throw new Error(errMsg || `请求失败 (${res.status})`);
   }
   return data as T;
 }
