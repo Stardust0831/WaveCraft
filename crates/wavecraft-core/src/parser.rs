@@ -1,5 +1,14 @@
 use encoding_rs::{GBK, UTF_16BE, UTF_16LE};
 use regex::Regex;
+use std::sync::OnceLock;
+
+/// Compile a static regex exactly once using OnceLock (zero repeated compile overhead).
+macro_rules! cached_re {
+    ($pat:expr) => {{
+        static RE: OnceLock<Regex> = OnceLock::new();
+        RE.get_or_init(|| Regex::new($pat).expect("valid static regex"))
+    }};
+}
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -752,7 +761,7 @@ pub fn parse_xyz_text(text: &str) -> Vec<Atom3D> {
     }
 
     // Fallback generic "Elem X Y Z" line match
-    let re = Regex::new(r"^\s*([A-Za-z]{1,3})\s+([-+]?\d*\.?\d+(?:[eEdD][-+]?\d+)?)\s+([-+]?\d*\.?\d+(?:[eEdD][-+]?\d+)?)\s+([-+]?\d*\.?\d+(?:[eEdD][-+]?\d+)?)\s*$").unwrap();
+    let re = cached_re!(r"^\s*([A-Za-z]{1,3})\s+([-+]?\d*\.?\d+(?:[eEdD][-+]?\d+)?)\s+([-+]?\d*\.?\d+(?:[eEdD][-+]?\d+)?)\s+([-+]?\d*\.?\d+(?:[eEdD][-+]?\d+)?)\s*$");
     for line in lines {
         if let Some(caps) = re.captures(line) {
             let sym = &caps[1];
@@ -1244,7 +1253,7 @@ fn parse_xyz_stream<R: BufRead>(reader: R) -> (Vec<Atom3D>, WavefunctionSummary,
             }
         }
     } else {
-        let re = Regex::new(r"^\s*([A-Za-z]{1,3})\s+([-+]?\d*\.?\d+(?:[eEdD][-+]?\d+)?)\s+([-+]?\d*\.?\d+(?:[eEdD][-+]?\d+)?)\s+([-+]?\d*\.?\d+(?:[eEdD][-+]?\d+)?)\s*$").unwrap();
+        let re = cached_re!(r"^\s*([A-Za-z]{1,3})\s+([-+]?\d*\.?\d+(?:[eEdD][-+]?\d+)?)\s+([-+]?\d*\.?\d+(?:[eEdD][-+]?\d+)?)\s+([-+]?\d*\.?\d+(?:[eEdD][-+]?\d+)?)\s*$");
         if let Some(caps) = re.captures(&first_line) {
             let sym = &caps[1];
             let x = caps[2].replace(['d', 'D'], "e").parse::<f64>().unwrap_or(0.0);
@@ -1662,17 +1671,11 @@ fn parse_wfn_stream<R: BufRead>(reader: R) -> (Vec<Atom3D>, WavefunctionSummary,
     let mut atoms = Vec::new();
     let mut orbitals = Vec::new();
 
-    let re_atom = Regex::new(
-        r"^\s*([A-Za-z]{1,2})\s+\d+\s+\(CENTRE\s+\d+\)\s+([-+]?\d+\.?\d*(?:[eEdD][-+]?\d+)?)\s+([-+]?\d+\.?\d*(?:[eEdD][-+]?\d+)?)\s+([-+]?\d+\.?\d*(?:[eEdD][-+]?\d+)?)\s+CHARGE\s*=\s*([-+]?\d+\.?\d*)",
-    )
-    .unwrap();
+    let re_atom = cached_re!(r"^\s*([A-Za-z]{1,2})\s+\d+\s+\(CENTRE\s+\d+\)\s+([-+]?\d+\.?\d*(?:[eEdD][-+]?\d+)?)\s+([-+]?\d+\.?\d*(?:[eEdD][-+]?\d+)?)\s+([-+]?\d+\.?\d*(?:[eEdD][-+]?\d+)?)\s+CHARGE\s*=\s*([-+]?\d+\.?\d*)");
 
-    let re_mo = Regex::new(
-        r"^\s*MO\s+(\d+)\s+(?:MO\s+[\d.]+\s+)?OCC\s+NO\s*=\s*([-+]?\d+\.?\d*)\s+ORB\.\s*ENERGY\s*=\s*([-+]?\d+\.?\d*(?:[eEdD][-+]?\d+)?)",
-    )
-    .unwrap();
+    let re_mo = cached_re!(r"^\s*MO\s+(\d+)\s+(?:MO\s+[\d.]+\s+)?OCC\s+NO\s*=\s*([-+]?\d+\.?\d*)\s+ORB\.\s*ENERGY\s*=\s*([-+]?\d+\.?\d*(?:[eEdD][-+]?\d+)?)");
 
-    let re_energy = Regex::new(r"TOTAL\s+ENERGY\s*=\s*([-+]?\d+\.?\d*(?:[eEdD][-+]?\d+)?)").unwrap();
+    let re_energy = cached_re!(r"TOTAL\s+ENERGY\s*=\s*([-+]?\d+\.?\d*(?:[eEdD][-+]?\d+)?)");
 
     for line in LossyLines::new(reader) {
         if line.contains("MOL ORBITALS") && line.contains("NUCLEI") {
@@ -1900,11 +1903,8 @@ fn parse_wfx_stream<R: BufRead>(reader: R) -> (Vec<Atom3D>, WavefunctionSummary,
 
 fn parse_gjf_stream<R: BufRead>(reader: R) -> (Vec<Atom3D>, WavefunctionSummary, Vec<OrbitalInfo>) {
     let mut summary = WavefunctionSummary::default();
-    let re_charge_mult = Regex::new(r"^\s*([-+]?\d+)\s+(\d+)\s*$").unwrap();
-    let re_geom = Regex::new(
-        r"^\s*([A-Za-z]{1,2})\s+([-+]?\d+\.?\d*(?:[eEdD][-+]?\d+)?)\s+([-+]?\d+\.?\d*(?:[eEdD][-+]?\d+)?)\s+([-+]?\d+\.?\d*(?:[eEdD][-+]?\d+)?)\s*$",
-    )
-    .unwrap();
+    let re_charge_mult = cached_re!(r"^\s*([-+]?\d+)\s+(\d+)\s*$");
+    let re_geom = cached_re!(r"^\s*([A-Za-z]{1,2})\s+([-+]?\d+\.?\d*(?:[eEdD][-+]?\d+)?)\s+([-+]?\d+\.?\d*(?:[eEdD][-+]?\d+)?)\s+([-+]?\d+\.?\d*(?:[eEdD][-+]?\d+)?)\s*$");
 
     let mut found_cm = false;
     let mut atoms = Vec::new();
@@ -2427,16 +2427,12 @@ pub fn parse_wfn_info(output: &str) -> WavefunctionSummary {
     }
     info.title = cap_str(r"(?i)Title line of this file:\s*(.+)");
 
-    if let Some(caps) = Regex::new(r"(?i)Orbitals from\s+(\d+)\s+to\s+(\d+)\s+are occupied")
-        .unwrap()
+    if let Some(caps) = cached_re!(r"(?i)Orbitals from\s+(\d+)\s+to\s+(\d+)\s+are occupied")
         .captures(output)
     {
         info.occ_start = caps[1].parse().ok();
         info.occ_end = caps[2].parse().ok();
-    } else if let Some(caps) = Regex::new(
-        r"(?i)Orbitals from\s+\d+\s+to\s+\d+\s+are alpha,\s*from\s+(\d+)\s+to\s+(\d+)\s+are occupied",
-    )
-    .unwrap()
+    } else if let Some(caps) = cached_re!(r"(?i)Orbitals from\s+\d+\s+to\s+\d+\s+are alpha,\s*from\s+(\d+)\s+to\s+(\d+)\s+are occupied")
     .captures(output)
     {
         info.occ_start = caps[1].parse().ok();
@@ -2573,7 +2569,7 @@ pub fn parse_fuzzy_lidi(output: &str) -> FuzzyResult {
         while end > 0 && !slice.is_char_boundary(end) {
             end -= 1;
         }
-        let re = Regex::new(r"(\d+)\(([A-Za-z]+)\s*\):\s*([-+\d.]+)").unwrap();
+        let re = cached_re!(r"(\d+)\(([A-Za-z]+)\s*\):\s*([-+\d.]+)");
         for caps in re.captures_iter(&slice[..end]) {
             if let (Ok(i), Ok(v)) = (caps[1].parse::<usize>(), caps[3].parse::<f64>()) {
                 res.li_entries.push(FuzzyLiEntry {
@@ -2606,10 +2602,7 @@ pub fn parse_fuzzy_lidi(output: &str) -> FuzzyResult {
 
 pub fn parse_multipole(output: &str) -> MultipoleResult {
     let mut res = MultipoleResult::default();
-    if let Some(caps) = Regex::new(
-        r"(?i)Dipole moment \(Debye\):\s*([-+\d.Ee]+)\s+([-+\d.Ee]+)\s+([-+\d.Ee]+)",
-    )
-    .unwrap()
+    if let Some(caps) = cached_re!(r"(?i)Dipole moment \(Debye\):\s*([-+\d.Ee]+)\s+([-+\d.Ee]+)\s+([-+\d.Ee]+)")
     .captures(output)
     {
         if let (Ok(x), Ok(y), Ok(z)) = (
@@ -2620,19 +2613,16 @@ pub fn parse_multipole(output: &str) -> MultipoleResult {
             res.dipole_xyz_debye = Some([x, y, z]);
         }
     }
-    if let Some(caps) = Regex::new(r"(?i)Magnitude of dipole moment:\s*[-+\d.]+\s*a\.u\.\s*([-+\d.]+)\s*Debye")
-        .unwrap()
+    if let Some(caps) = cached_re!(r"(?i)Magnitude of dipole moment:\s*[-+\d.]+\s*a\.u\.\s*([-+\d.]+)\s*Debye")
         .captures(output)
     {
         res.dipole_debye = caps[1].parse::<f64>().ok();
-    } else if let Some(caps) = Regex::new(r"(?i)Norm of dipole moment:\s*[-+\d.]+\s*a\.u\.\s*([-+\d.]+)\s*Debye")
-        .unwrap()
+    } else if let Some(caps) = cached_re!(r"(?i)Norm of dipole moment:\s*[-+\d.]+\s*a\.u\.\s*([-+\d.]+)\s*Debye")
         .captures(output)
     {
         res.dipole_debye = caps[1].parse::<f64>().ok();
     }
-    if let Some(caps) = Regex::new(r"(?i)Electronic spatial extent\s*<R\^2>:\s*([-+\d.Ee]+)")
-        .unwrap()
+    if let Some(caps) = cached_re!(r"(?i)Electronic spatial extent\s*<R\^2>:\s*([-+\d.Ee]+)")
         .captures(output)
     {
         res.spatial_extent_r2 = caps[1].parse::<f64>().ok();
@@ -2640,9 +2630,9 @@ pub fn parse_multipole(output: &str) -> MultipoleResult {
     // Parse Standard Cartesian Quadrupole XX, YY, ZZ
     let mut in_std_quad = false;
     let (mut qxx, mut qyy, mut qzz) = (None, None, None);
-    let re_xx = Regex::new(r"(?i)\bXX=\s*([-+\d.Ee]+)").unwrap();
-    let re_yy = Regex::new(r"(?i)\bYY=\s*([-+\d.Ee]+)").unwrap();
-    let re_zz = Regex::new(r"(?i)\bZZ=\s*([-+\d.Ee]+)").unwrap();
+    let re_xx = cached_re!(r"(?i)\bXX=\s*([-+\d.Ee]+)");
+    let re_yy = cached_re!(r"(?i)\bYY=\s*([-+\d.Ee]+)");
+    let re_zz = cached_re!(r"(?i)\bZZ=\s*([-+\d.Ee]+)");
     for line in output.lines() {
         let t = line.trim();
         if t.contains("Quadrupole moments (Standard Cartesian form)") {
@@ -2688,29 +2678,20 @@ pub fn parse_fuzzy_fragment_multipole(stdout: &str) -> FuzzyFragmentDipole {
         .map(|i| &stdout[i..])
         .unwrap_or(stdout);
 
-    if let Some(c) = Regex::new(
-        r"(?i)Total number of electrons:\s*([-+\d.Ee]+)\s+Net charge:\s*([-+\d.Ee]+)",
-    )
-    .unwrap()
+    if let Some(c) = cached_re!(r"(?i)Total number of electrons:\s*([-+\d.Ee]+)\s+Net charge:\s*([-+\d.Ee]+)")
     .captures(tail)
     {
         res.num_electrons = c[1].parse().ok();
         res.net_charge = c[2].parse().ok();
     }
-    if let Some(c) = Regex::new(
-        r"(?i)Molecular dipole moment \(a\.u\.\):\s*([-+\d.Ee]+)\s+([-+\d.Ee]+)\s+([-+\d.Ee]+)",
-    )
-    .unwrap()
+    if let Some(c) = cached_re!(r"(?i)Molecular dipole moment \(a\.u\.\):\s*([-+\d.Ee]+)\s+([-+\d.Ee]+)\s+([-+\d.Ee]+)")
     .captures(tail)
     {
         if let (Ok(x), Ok(y), Ok(z)) = (c[1].parse(), c[2].parse(), c[3].parse()) {
             res.dipole_xyz_au = Some([x, y, z]);
         }
     }
-    if let Some(c) = Regex::new(
-        r"(?i)Molecular dipole moment \(Debye\):\s*([-+\d.Ee]+)\s+([-+\d.Ee]+)\s+([-+\d.Ee]+)",
-    )
-    .unwrap()
+    if let Some(c) = cached_re!(r"(?i)Molecular dipole moment \(Debye\):\s*([-+\d.Ee]+)\s+([-+\d.Ee]+)\s+([-+\d.Ee]+)")
     .captures(tail)
     {
         if let (Ok(x), Ok(y), Ok(z)) = (c[1].parse::<f64>(), c[2].parse::<f64>(), c[3].parse::<f64>()) {
@@ -2718,10 +2699,7 @@ pub fn parse_fuzzy_fragment_multipole(stdout: &str) -> FuzzyFragmentDipole {
             res.dipole_debye = Some((x * x + y * y + z * z).sqrt());
         }
     }
-    if let Some(c) = Regex::new(
-        r"(?i)Magnitude of molecular dipole moment \(a\.u\.&Debye\):\s*[-+\d.Ee]+\s+([-+\d.Ee]+)",
-    )
-    .unwrap()
+    if let Some(c) = cached_re!(r"(?i)Magnitude of molecular dipole moment \(a\.u\.&Debye\):\s*[-+\d.Ee]+\s+([-+\d.Ee]+)")
     .captures(tail)
     {
         if let Ok(mag) = c[1].parse::<f64>() {
@@ -2729,8 +2707,7 @@ pub fn parse_fuzzy_fragment_multipole(stdout: &str) -> FuzzyFragmentDipole {
         }
     }
     if let Some(c) =
-        Regex::new(r"(?i)Molecular electronic spatial extent\s*<r\^2>:\s*([-+\d.Ee]+)")
-            .unwrap()
+        cached_re!(r"(?i)Molecular electronic spatial extent\s*<r\^2>:\s*([-+\d.Ee]+)")
             .captures(tail)
     {
         res.spatial_extent_r2 = c[1].parse().ok();
@@ -2740,10 +2717,7 @@ pub fn parse_fuzzy_fragment_multipole(stdout: &str) -> FuzzyFragmentDipole {
 
 pub fn parse_cdft_fukui(output: &str) -> Vec<CdftAtomEntry> {
     let mut entries = Vec::new();
-    let re = Regex::new(
-        r"^\s*(\d+)\(([A-Za-z]+)\s*\)\s+([-+\d.]+)\s+([-+\d.]+)\s+([-+\d.]+)\s+([-+\d.]+)",
-    )
-    .unwrap();
+    let re = cached_re!(r"^\s*(\d+)\(([A-Za-z]+)\s*\)\s+([-+\d.]+)\s+([-+\d.]+)\s+([-+\d.]+)\s+([-+\d.]+)");
     for line in output.lines() {
         if let Some(caps) = re.captures(line) {
             if let Ok(idx) = caps[1].parse::<usize>() {
@@ -2764,18 +2738,12 @@ pub fn parse_cdft_fukui(output: &str) -> Vec<CdftAtomEntry> {
 pub fn parse_orbitals(output: &str) -> Vec<OrbitalInfo> {
     // 1. Restricted format (Multiwfn 3.8):
     //    Orb:    13 Ene(au/eV):  -0.296447   -8.0667 Occ: 2.000000 Type:A+B
-    let re_restricted = Regex::new(
-        r"Orb:\s*(\d+)\s+Ene\(au/eV\):\s*([-+\d.Ee]+)\s+([-+\d.Ee]+)\s+Occ:\s*([-+\d.Ee]+)\s+Type:\s*(\S+)",
-    )
-    .unwrap();
+    let re_restricted = cached_re!(r"Orb:\s*(\d+)\s+Ene\(au/eV\):\s*([-+\d.Ee]+)\s+([-+\d.Ee]+)\s+Occ:\s*([-+\d.Ee]+)\s+Type:\s*(\S+)");
 
     // 2. Unrestricted format (Multiwfn 3.8):
     //    5          E(au/eV):    -0.11244      -3.0597 Occ: 1.000000 Typ: A
     //   25 (     4) E(au/eV):    -0.39259     -10.6828 Occ: 1.000000 Typ: B
-    let re_unrestricted = Regex::new(
-        r"(?m)^\s*(\d+)\s*(?:\(\s*\d+\s*\))?\s+E(?:ne)?\(au/eV\):\s*([-+\d.Ee]+)\s+([-+\d.Ee]+)\s+Occ:\s*([-+\d.Ee]+)\s+Typ(?:e)?:\s*(\S+)",
-    )
-    .unwrap();
+    let re_unrestricted = cached_re!(r"(?m)^\s*(\d+)\s*(?:\(\s*\d+\s*\))?\s+E(?:ne)?\(au/eV\):\s*([-+\d.Ee]+)\s+([-+\d.Ee]+)\s+Occ:\s*([-+\d.Ee]+)\s+Typ(?:e)?:\s*(\S+)");
 
     let normalize_spin = |raw_spin: &str| -> String {
         match raw_spin.trim().to_uppercase().as_str() {
@@ -2842,15 +2810,15 @@ pub fn parse_orbitals(output: &str) -> Vec<OrbitalInfo> {
 
 pub fn parse_charges(output: &str) -> Vec<ChargeEntry> {
     let patterns = [
-        Regex::new(r"(?i)Atom\s+(\d+)\(([A-Za-z]+)\s*\).*?Net charge:\s*([-+\d.]+)").unwrap(),
-        Regex::new(r"(?i)Atom\s+(\d+)\(([A-Za-z]+)\s*\).*?Atomic charge:\s*([-+\d.]+)").unwrap(),
-        Regex::new(r"(?m)^\s*Atom\s+(\d+)\(([A-Za-z]+)\s*\):\s+([-+\d.]+)").unwrap(),
-        Regex::new(r"(?i)(?:Hirshfeld|ADCH|CM5|CHELPG|MK|RESP|MBIS|Becke|Gasteiger|AIM)\s+(?:atomic\s+)?charge\s+of\s+atom\s+(\d+)\(([A-Za-z]+)\s*\)\s+is\s+([-+\d.]+)").unwrap(),
-        Regex::new(r"(?m)^\s*(\d+)\(([A-Za-z]+)\s*\)\s+([-+\d.]+)\s*$").unwrap(),
+        cached_re!(r"(?i)Atom\s+(\d+)\(([A-Za-z]+)\s*\).*?Net charge:\s*([-+\d.]+)"),
+        cached_re!(r"(?i)Atom\s+(\d+)\(([A-Za-z]+)\s*\).*?Atomic charge:\s*([-+\d.]+)"),
+        cached_re!(r"(?m)^\s*Atom\s+(\d+)\(([A-Za-z]+)\s*\):\s+([-+\d.]+)"),
+        cached_re!(r"(?i)(?:Hirshfeld|ADCH|CM5|CHELPG|MK|RESP|MBIS|Becke|Gasteiger|AIM)\s+(?:atomic\s+)?charge\s+of\s+atom\s+(\d+)\(([A-Za-z]+)\s*\)\s+is\s+([-+\d.]+)"),
+        cached_re!(r"(?m)^\s*(\d+)\(([A-Za-z]+)\s*\)\s+([-+\d.]+)\s*$"),
         // Multiwfn 2026.12+ AM1-BCC / ABCG2 summary table:
         //   1(C )   11   -0.153443   0.267900   0.114457
-        Regex::new(r"(?m)^\s*(\d+)\(([A-Za-z]+)\s*\)\s+\d+\s+[-+\d.]+\s+[-+\d.]+\s+([-+\d.]+)\s*$").unwrap(),
-        Regex::new(r"(?m)^\s*(\d+)\s+([A-Za-z]{1,3})\s+([-+\d.]+)\s*$").unwrap(),
+        cached_re!(r"(?m)^\s*(\d+)\(([A-Za-z]+)\s*\)\s+\d+\s+[-+\d.]+\s+[-+\d.]+\s+([-+\d.]+)\s*$"),
+        cached_re!(r"(?m)^\s*(\d+)\s+([A-Za-z]{1,3})\s+([-+\d.]+)\s*$"),
     ];
 
     for pat in &patterns {
@@ -2910,10 +2878,7 @@ pub fn parse_bond_orders(output: &str) -> Vec<BondOrderEntry> {
     // Multiwfn standard & Laplacian (LBO):
     //   #    1:         1(C )    2(H )    0.93327430
     //   #    1:    1(C )    2(H ):  0.826834
-    let re1 = Regex::new(
-        r"#\s*\d+:\s*(\d+)\(([A-Za-z]+)\s*\)\s+(\d+)\(([A-Za-z]+)\s*\):?\s+([-+\d.]+)",
-    )
-    .unwrap();
+    let re1 = cached_re!(r"#\s*\d+:\s*(\d+)\(([A-Za-z]+)\s*\)\s+(\d+)\(([A-Za-z]+)\s*\):?\s+([-+\d.]+)");
     for caps in re1.captures_iter(output) {
         if let (Ok(a1), Ok(a2), Ok(bo)) = (
             caps[1].parse::<usize>(),
@@ -2933,10 +2898,7 @@ pub fn parse_bond_orders(output: &str) -> Vec<BondOrderEntry> {
     if entries.is_empty() {
         // Multiwfn IBSI (Menu 9 -> 10):
         //    1(C )    2(H )  Dist:  1.0903   Int(dg_pair): 0.45052   IBSI: 0.66878
-        let re_ibsi = Regex::new(
-            r"(?m)^\s*(\d+)\(([A-Za-z]+)\s*\)\s+(\d+)\(([A-Za-z]+)\s*\)\s+Dist:\s*[-+\d.]+\s+Int\([^)]*\):\s*[-+\d.]+\s+IBSI:\s*([-+\d.]+)",
-        )
-        .unwrap();
+        let re_ibsi = cached_re!(r"(?m)^\s*(\d+)\(([A-Za-z]+)\s*\)\s+(\d+)\(([A-Za-z]+)\s*\)\s+Dist:\s*[-+\d.]+\s+Int\([^)]*\):\s*[-+\d.]+\s+IBSI:\s*([-+\d.]+)");
         for caps in re_ibsi.captures_iter(output) {
             if let (Ok(a1), Ok(a2), Ok(bo)) = (
                 caps[1].parse::<usize>(),
@@ -2955,10 +2917,7 @@ pub fn parse_bond_orders(output: &str) -> Vec<BondOrderEntry> {
     }
 
     if entries.is_empty() {
-        let re2 = Regex::new(
-            r"(?i)bond order\s+between\s+atom\s+(\d+)\s+and\s+(\d+).*?:\s*([-+\d.]+)",
-        )
-        .unwrap();
+        let re2 = cached_re!(r"(?i)bond order\s+between\s+atom\s+(\d+)\s+and\s+(\d+).*?:\s*([-+\d.]+)");
         for caps in re2.captures_iter(output) {
             if let (Ok(a1), Ok(a2), Ok(bo)) = (
                 caps[1].parse::<usize>(),
@@ -2987,7 +2946,7 @@ pub fn parse_bond_orders(output: &str) -> Vec<BondOrderEntry> {
 pub fn parse_orbital_composition(output: &str) -> Vec<OrbitalCompositionEntry> {
     let mut items = Vec::new();
     // Matches lines like: " Atom     1(C ) :    52.34 %   s: 12.3%   p: 40.0%" or "   1(C ) :   52.34%"
-    let re = Regex::new(r"(?m)^\s*(?:Atom\s+)?(\d+)\(([A-Za-z]+)\s*\)\s*[: ]\s*([\d.]+)\s*%").unwrap();
+    let re = cached_re!(r"(?m)^\s*(?:Atom\s+)?(\d+)\(([A-Za-z]+)\s*\)\s*[: ]\s*([\d.]+)\s*%");
     for caps in re.captures_iter(output) {
         if let (Ok(idx), Ok(pct)) = (caps[1].parse::<usize>(), caps[3].parse::<f64>()) {
             items.push(OrbitalCompositionEntry {
@@ -3054,10 +3013,10 @@ pub fn parse_critical_points(
     if let Some(prop_txt) = cpprop_txt {
         // Parse density, Laplacian & ELF per CP from *CPprop.txt line-by-line.
         // Header format in Multiwfn 3.8: " ----------------   CP     1,     Type (3,-3)   ----------------"
-        let re_cp_hdr = Regex::new(r"CP\s+(\d+)\s*,\s*Type\s*\(").unwrap();
-        let re_rho = Regex::new(r"Density of all electrons:\s*([-+\d.Ee]+)").unwrap();
-        let re_lap = Regex::new(r"Laplacian of electron density:\s*([-+\d.Ee]+)").unwrap();
-        let re_elf = Regex::new(r"Electron localization function \(ELF\):\s*([-+\d.Ee]+)").unwrap();
+        let re_cp_hdr = cached_re!(r"CP\s+(\d+)\s*,\s*Type\s*\(");
+        let re_rho = cached_re!(r"Density of all electrons:\s*([-+\d.Ee]+)");
+        let re_lap = cached_re!(r"Laplacian of electron density:\s*([-+\d.Ee]+)");
+        let re_elf = cached_re!(r"Electron localization function \(ELF\):\s*([-+\d.Ee]+)");
         let mut current_idx: Option<usize> = None;
         for raw_line in prop_txt.lines() {
             let line = raw_line.trim_end_matches('\r');
@@ -3091,10 +3050,7 @@ pub fn parse_critical_points(
     }
 
     if cps.is_empty() {
-        let re = Regex::new(
-            r"(?i)CP\s*#?\s*(\d+).*?([-+\d.Ee]+)\s+([-+\d.Ee]+)\s+([-+\d.Ee]+)",
-        )
-        .unwrap();
+        let re = cached_re!(r"(?i)CP\s*#?\s*(\d+).*?([-+\d.Ee]+)\s+([-+\d.Ee]+)\s+([-+\d.Ee]+)");
         for caps in re.captures_iter(output) {
             if let (Ok(idx), Ok(x), Ok(y), Ok(z)) = (
                 caps[1].parse::<usize>(),
@@ -3482,7 +3438,7 @@ pub fn parse_nci_points_raw_xy(content: &str) -> (Vec<f32>, bool) {
 
 pub fn parse_aromaticity(output: &str) -> AromaticityResult {
     let mut res = AromaticityResult::default();
-    let nics_re = Regex::new(r"(?i)NICS(?:\(\d+\))?(?:_ZZ)?\s*[:=]\s*([-+\d.]+)").unwrap();
+    let nics_re = cached_re!(r"(?i)NICS(?:\(\d+\))?(?:_ZZ)?\s*[:=]\s*([-+\d.]+)");
     for caps in nics_re.captures_iter(output) {
         if let Ok(v) = caps[1].parse::<f64>() {
             res.nics_values.push(v);
@@ -3797,10 +3753,7 @@ pub fn parse_spectrum_peaks(text: &str, spec_type: &str) -> Vec<SpectrumPeak> {
     let st_upper = spec_type.to_uppercase();
 
     // 1. Gaussian TDDFT excited states (UV-Vis uses oscillator strength f; ECD uses R(length) / R(velocity))
-    let exc_re = Regex::new(
-        r"(?i)Excited\s+State\s+(\d+)\s*:.*?([-+\d.Ee]+)\s+eV\s+([-+\d.Ee]+)\s+nm\s+f=([-+\d.Ee]+)",
-    )
-    .unwrap();
+    let exc_re = cached_re!(r"(?i)Excited\s+State\s+(\d+)\s*:.*?([-+\d.Ee]+)\s+eV\s+([-+\d.Ee]+)\s+nm\s+f=([-+\d.Ee]+)");
     let is_ecd = st_upper.contains("ECD");
     if st_upper.contains("UV") || is_ecd || exc_re.is_match(text) {
         let mut rot_length: std::collections::HashMap<usize, f64> = std::collections::HashMap::new();
@@ -4572,18 +4525,12 @@ pub struct PlanarityResult {
 
 pub fn parse_mpp_planarity(stdout: &str) -> PlanarityResult {
     let mut res = PlanarityResult::default();
-    let re_mpp = Regex::new(r"Molecular planarity parameter \(MPP\) is\s+([-+\d.]+)").unwrap();
-    let re_sdp = Regex::new(r"Span of deviation from plane \(SDP\) is\s+([-+\d.]+)").unwrap();
-    let re_pos = Regex::new(r"Maximal positive deviation.*?:\s+([-+\d.]+)").unwrap();
-    let re_neg = Regex::new(r"Maximal negative deviation.*?:\s+([-+\d.]+)").unwrap();
-    let re_plane = Regex::new(
-        r"Plane equation:\s*A=\s*([-+\d.Ee]+)\s+B=\s*([-+\d.Ee]+)\s+C=\s*([-+\d.Ee]+)\s+D=\s*([-+\d.Ee]+)",
-    )
-    .unwrap();
-    let re_atom = Regex::new(
-        r"Deviation of atom\s+(\d+)\(\s*([A-Za-z]+)\s*\)\s+to the plane:\s+([-+\d.]+)",
-    )
-    .unwrap();
+    let re_mpp = cached_re!(r"Molecular planarity parameter \(MPP\) is\s+([-+\d.]+)");
+    let re_sdp = cached_re!(r"Span of deviation from plane \(SDP\) is\s+([-+\d.]+)");
+    let re_pos = cached_re!(r"Maximal positive deviation.*?:\s+([-+\d.]+)");
+    let re_neg = cached_re!(r"Maximal negative deviation.*?:\s+([-+\d.]+)");
+    let re_plane = cached_re!(r"Plane equation:\s*A=\s*([-+\d.Ee]+)\s+B=\s*([-+\d.Ee]+)\s+C=\s*([-+\d.Ee]+)\s+D=\s*([-+\d.Ee]+)");
+    let re_atom = cached_re!(r"Deviation of atom\s+(\d+)\(\s*([A-Za-z]+)\s*\)\s+to the plane:\s+([-+\d.]+)");
 
     if let Some(c) = re_plane.captures(stdout) {
         if let (Ok(a), Ok(b), Ok(cc), Ok(d)) = (

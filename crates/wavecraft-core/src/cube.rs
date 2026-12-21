@@ -70,7 +70,38 @@ pub fn available_system_memory_bytes() -> Option<u64> {
             None
         }
     }
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn sysctlbyname(
+                name: *const core::ffi::c_char,
+                oldp: *mut core::ffi::c_void,
+                oldlenp: *mut usize,
+                newp: *mut core::ffi::c_void,
+                newlen: usize,
+            ) -> core::ffi::c_int;
+        }
+        let mut total_bytes: u64 = 0;
+        let mut size = std::mem::size_of::<u64>();
+        let key = b"hw.memsize\0";
+        // SAFETY: `key` is NUL-terminated ASCII, `oldp`/`oldlenp` point to initialized stack storage.
+        let rc = unsafe {
+            sysctlbyname(
+                key.as_ptr() as *const core::ffi::c_char,
+                (&mut total_bytes as *mut u64).cast(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc == 0 && total_bytes > 0 {
+            // Conservatively estimate 50% of physical RAM available when vm_statistics64 is not queried.
+            Some(total_bytes / 2)
+        } else {
+            None
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
         None
     }
