@@ -141,7 +141,7 @@ export function chargeToHexColor(q: number): number {
   return c.getHex();
 }
 
-export function buildMeshGeometry(mesh: IsosurfaceMesh): THREE.BufferGeometry {
+export function buildMeshGeometry(mesh: IsosurfaceMesh, indices?: Uint32Array): THREE.BufferGeometry {
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.Float32BufferAttribute(mesh.positions, 3));
   if (mesh.normals.length === mesh.positions.length) {
@@ -156,7 +156,7 @@ export function buildMeshGeometry(mesh: IsosurfaceMesh): THREE.BufferGeometry {
     }
     geom.setAttribute('color', new THREE.Float32BufferAttribute(lin, 3));
   }
-  geom.setIndex(mesh.indices);
+  geom.setIndex(indices ? new THREE.BufferAttribute(indices, 1) : mesh.indices);
   if (mesh.normals.length !== mesh.positions.length) {
     geom.computeVertexNormals();
   }
