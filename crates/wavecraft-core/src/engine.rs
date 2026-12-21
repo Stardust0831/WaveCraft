@@ -359,8 +359,51 @@ pub struct MultiwfnEngine {
     pub tasks: RwLock<Vec<TaskRecord>>,
     pub cube_cache: RwLock<HashMap<String, Arc<CubeData>>>,
     pub version_cache: RwLock<Option<(String, MultiwfnVersionInfo)>>,
-    pub active_runs: RwLock<HashMap<String, ActiveTaskSlot>>,
+    pub active_runs: Arc<RwLock<HashMap<String, ActiveTaskSlot>>>,
     pub interactive_sessions: RwLock<HashMap<String, InteractiveSessionHandle>>,
+}
+
+/// RAII guard that guarantees an entry inserted into `active_runs` is removed even if
+/// the owning request Future is cancelled/dropped mid-flight (e.g. browser reload or
+/// client disconnect) or panics.
+struct ActiveRunGuard {
+    active_runs: Arc<RwLock<HashMap<String, ActiveTaskSlot>>>,
+    task_id: String,
+    cleared: bool,
+}
+
+impl ActiveRunGuard {
+    fn new(active_runs: Arc<RwLock<HashMap<String, ActiveTaskSlot>>>, task_id: String) -> Self {
+        Self {
+            active_runs,
+            task_id,
+            cleared: false,
+        }
+    }
+
+    async fn remove_now(&mut self) {
+        if !self.cleared {
+            self.cleared = true;
+            self.active_runs.write().await.remove(&self.task_id);
+        }
+    }
+}
+
+impl Drop for ActiveRunGuard {
+    fn drop(&mut self) {
+        if !self.cleared {
+            self.cleared = true;
+            if let Ok(mut guard) = self.active_runs.try_write() {
+                guard.remove(&self.task_id);
+            } else if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let map = Arc::clone(&self.active_runs);
+                let id = std::mem::take(&mut self.task_id);
+                handle.spawn(async move {
+                    map.write().await.remove(&id);
+                });
+            }
+        }
+    }
 }
 
 fn strip_matching_quotes(s: &str) -> &str {
@@ -381,7 +424,7 @@ impl MultiwfnEngine {
             tasks: RwLock::new(Vec::new()),
             cube_cache: RwLock::new(HashMap::new()),
             version_cache: RwLock::new(None),
-            active_runs: RwLock::new(HashMap::new()),
+            active_runs: Arc::new(RwLock::new(HashMap::new())),
             interactive_sessions: RwLock::new(HashMap::new()),
         }
     }
@@ -1329,6 +1372,8 @@ impl MultiwfnEngine {
                 );
             }
 
+            let mut active_guard = ActiveRunGuard::new(Arc::clone(&self.active_runs), task_id.clone());
+
             let exec_res = self
                 .spawn_and_stream_multiwfn(
                     mwfn_path,
@@ -1341,7 +1386,7 @@ impl MultiwfnEngine {
                 )
                 .await;
 
-            self.active_runs.write().await.remove(&task_id);
+            active_guard.remove_now().await;
 
             let (out_str, err_str, code, ok) = match exec_res {
                 Ok(v) => v,
@@ -3520,5 +3565,41 @@ mod tests {
         assert_eq!(b2.release_date.as_deref(), Some("2024-Oct-15"));
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn test_active_run_guard_cleans_up_on_drop() {
+        let engine = MultiwfnEngine::new(WaveCraftConfig::default());
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        {
+            let mut active = engine.active_runs.write().await;
+            active.insert(
+                "ghost_task_1".to_string(),
+                ActiveTaskSlot {
+                    progress: ActiveTaskProgress {
+                        task_id: "ghost_task_1".to_string(),
+                        name: "test".to_string(),
+                        input_file: "mol.fchk".to_string(),
+                        started_at: "now".to_string(),
+                        elapsed_ms: 0,
+                        latest_line: "running".to_string(),
+                        progress_pct: None,
+                        low_mem_retry: false,
+                    },
+                    started_instant: Instant::now(),
+                    cancel_tx: Some(tx),
+                },
+            );
+        }
+        assert_eq!(engine.list_active_tasks().await.len(), 1);
+        {
+            // Simulate Axum dropping an in-flight handler future on browser reload/disconnect
+            let _guard = ActiveRunGuard::new(Arc::clone(&engine.active_runs), "ghost_task_1".to_string());
+        }
+        assert_eq!(
+            engine.list_active_tasks().await.len(),
+            0,
+            "ActiveRunGuard Drop must remove cancelled task from active_runs"
+        );
     }
 }

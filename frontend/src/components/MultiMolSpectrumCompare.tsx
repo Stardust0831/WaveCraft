@@ -118,11 +118,12 @@ export const MultiMolSpectrumCompare: React.FC<{
   const visibleSeries = useMemo(() => series.filter((s) => s.visible), [series]);
 
   const svgW = 780;
-  const svgH = 440;
+  const svgH = 420;
   const padL = 78;
   const padR = 28;
-  const padT = 26;
-  const padB = 62;
+  const legendRows = showLegend && visibleSeries.length > 0 ? Math.ceil(visibleSeries.length / 3) : 0;
+  const padT = legendRows > 0 ? 26 + legendRows * 18 : 24;
+  const padB = 56;
   const plotW = svgW - padL - padR;
   const plotH = svgH - padT - padB;
 
@@ -419,7 +420,7 @@ export const MultiMolSpectrumCompare: React.FC<{
           </div>
         ) : (
           <div className="w-full max-w-full rounded-xl border border-slate-300/80 shadow-lg overflow-hidden" style={{ backgroundColor: exportBg === 'transparent' ? 'transparent' : '#ffffff' }}>
-            <svg ref={svgRef} width={svgW} height={svgH} viewBox={`0 0 ${svgW} ${svgH}`} className="w-full h-auto block" xmlns="http://www.w3.org/2000/svg" style={{ fontFamily: 'Arial, Helvetica, sans-serif' }}>
+            <svg ref={svgRef} width={svgW} height={svgH} viewBox={`0 0 ${svgW} ${svgH}`} className="w-full max-h-[62vh] h-auto block" xmlns="http://www.w3.org/2000/svg" style={{ fontFamily: 'Arial, Helvetica, sans-serif' }}>
               <defs>
                 <clipPath id="wc-multi-spec-clip">
                   <rect x={padL} y={padT} width={plotW} height={plotH} />
@@ -509,17 +510,23 @@ export const MultiMolSpectrumCompare: React.FC<{
                 {yLabel}
               </text>
 
-              {/* Legend */}
-              {showLegend && (
-                <g transform={`translate(${padL + 16}, ${padT + 16})`}>
-                  {visibleSeries.map((s, i) => (
-                    <g key={`leg-${s.id}`} transform={`translate(0, ${i * 20})`}>
-                      <line x1={0} y1={0} x2={22} y2={0} stroke={s.color} strokeWidth={2.5} />
-                      <text x={28} y={4} fontSize={fontSize - 1} fontWeight="bold" fill="#0f172a">
-                        {s.label}
-                      </text>
-                    </g>
-                  ))}
+              {/* Legend anchored cleanly above plot area (never occludes peaks) */}
+              {showLegend && visibleSeries.length > 0 && (
+                <g transform={`translate(${padL}, 18)`}>
+                  {visibleSeries.map((s, i) => {
+                    const colCount = Math.max(1, Math.min(visibleSeries.length, 3));
+                    const colW = plotW / colCount;
+                    const cx = (i % colCount) * colW;
+                    const cy = Math.floor(i / colCount) * 16;
+                    return (
+                      <g key={`leg-${s.id}`} transform={`translate(${cx}, ${cy})`}>
+                        <line x1={0} y1={0} x2={22} y2={0} stroke={s.color} strokeWidth={2.6} />
+                        <text x={28} y={4} fontSize={Math.max(10, fontSize - 1)} fontWeight="bold" fill="#0f172a">
+                          {s.label.length > 26 ? `${s.label.slice(0, 25)}…` : s.label}
+                        </text>
+                      </g>
+                    );
+                  })}
                 </g>
               )}
             </svg>

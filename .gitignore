@@ -19,6 +19,7 @@ wavecraft_gui/assets/
 # Runtime & Legacy Artifacts
 workspace_runs/
 wavecraft_exports/
+docs/showcase_capture/
 config/
 remote_servers.json
 custom_templates.json

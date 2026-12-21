@@ -122,7 +122,7 @@ export const THEME_PRESETS: ThemePreset[] = [
   {
     id: 'light-pure',
     name: '科研纯白',
-    desc: '明亮通透 · 投影/截图首选',
+    desc: '明亮通透 · 投影首选',
     scheme: 'light',
     swatch: ['#f4f7fb', '#ffffff', '#0284c7'],
   },
