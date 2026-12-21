@@ -1233,6 +1233,56 @@ export const api = {
       body: JSON.stringify(params),
     }),
 
+  loadEspSuiteFolder: (params: {
+    dir_path: string;
+    bin_width?: number;
+    x_min?: number;
+    x_max?: number;
+    isovalue?: number;
+    color_low_au?: number;
+    color_high_au?: number;
+  }) =>
+    reqJson<import('../types/quantum').EspSuiteDataset>('/esp-suite/load-folder', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }),
+
+  rebinEspSuite: (params: {
+    vtx_pdb_path: string;
+    bin_width?: number;
+    x_min?: number;
+    x_max?: number;
+  }) =>
+    reqJson<{
+      ok: boolean;
+      histogram: import('../types/quantum').EspHistogramBin[];
+      vtx_count: number;
+      vtx_min_kcal?: number | null;
+      vtx_max_kcal?: number | null;
+    }>('/esp-suite/rebin', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }),
+
+  generateEspSuiteVmdTcl: (params: {
+    prefix: string;
+    isovalue?: number;
+    color_low_au?: number;
+    color_high_au?: number;
+    mol_pdb?: string;
+    density_cub?: string;
+    totesp_cub?: string;
+    surfanalysis_pdb?: string;
+  }) =>
+    reqJson<{
+      ok: boolean;
+      filename: string;
+      vmd_tcl: string;
+    }>('/esp-suite/vmd-tcl', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }),
+
   downloadUrl: (path: string) =>
     `${BASE}/download?path=${encodeURIComponent(path)}${
       cachedSessionToken ? `&token=${encodeURIComponent(cachedSessionToken)}` : ''

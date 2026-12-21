@@ -512,15 +512,71 @@ export interface EspSurfaceResult {
   overall_area_angstrom2?: number | null;
   positive_area_angstrom2?: number | null;
   negative_area_angstrom2?: number | null;
+  overall_avg_kcal?: number | null;
+  positive_avg_kcal?: number | null;
+  negative_avg_kcal?: number | null;
   sigma2_tot_kcal2?: number | null;
   sigma2_pos_kcal2?: number | null;
   sigma2_neg_kcal2?: number | null;
   balance_nu?: number | null;
+  sigma2_nu_product_kcal2?: number | null;
   internal_charge_sep_pi_kcal?: number | null;
   mpi_ev?: number | null;
   mpi_kcal?: number | null;
+  nonpolar_area_angstrom2?: number | null;
   nonpolar_area_pct?: number | null;
+  polar_area_angstrom2?: number | null;
   polar_area_pct?: number | null;
+  overall_skewness?: number | null;
+  positive_skewness?: number | null;
+  negative_skewness?: number | null;
+}
+
+export interface EspHistogramBin {
+  begin_kcal: number;
+  end_kcal: number;
+  center_kcal: number;
+  area_angstrom2?: number | null;
+  count: number;
+  pct: number;
+}
+
+export interface EspSurfaceExtremum {
+  index: number;
+  kind: 'max' | 'min' | string;
+  x: number;
+  y: number;
+  z: number;
+  value_kcal: number;
+}
+
+export interface EspSuiteDataset {
+  ok: boolean;
+  label: string;
+  dir_path: string;
+  files: {
+    sum_txt?: string | null;
+    surfarea_txt?: string | null;
+    vtx_pdb?: string | null;
+    surfanalysis_pdb?: string | null;
+    mol_pdb?: string | null;
+    density_cub?: string | null;
+    totesp_cub?: string | null;
+    fchk?: string | null;
+  };
+  descriptors: EspSurfaceResult;
+  histogram: EspHistogramBin[];
+  surfarea_bins: EspHistogramBin[];
+  vtx_count: number;
+  vtx_min_kcal?: number | null;
+  vtx_max_kcal?: number | null;
+  extrema: EspSurfaceExtremum[];
+  extrema_stats?: {
+    total: number;
+    max_count: number;
+    min_count: number;
+  };
+  vmd_tcl: string;
 }
 
 export interface BatchWorkflowRow {

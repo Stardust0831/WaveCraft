@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Box, Loader2, Play, Sliders, TrendingUp } from 'lucide-react';
+import { BarChart3, Box, Loader2, Play, Sliders, TrendingUp } from 'lucide-react';
 import { api } from '../api/client';
 import type {
   DualIsosurfaceResult,
@@ -14,6 +14,7 @@ import { LineProfileChart } from '../components/ScientificChart';
 import { ExportToolbar } from '../components/ExportToolbar';
 import { ResizableSplitPane } from '../components/ResizableSplitPane';
 import { CapabilityNotice } from '../components/CapabilityNotice';
+import { EspSuitePanel } from '../components/EspSuitePanel';
 
 interface Props {
   inspection: MoleculeInspection | null;
@@ -23,6 +24,7 @@ interface Props {
 const HARTREE_TO_KCAL = 627.509474;
 
 export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) => {
+  const [subTab, setSubTab] = useState<'field' | 'esp-suite'>('field');
   const [funcId, setFuncId] = useState<string>('density');
   const [gridQuality, setGridQuality] = useState<string>('Coarse');
   const [plane, setPlane] = useState<string>('xy');
@@ -301,6 +303,42 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
 
   return (
     <div className="space-y-4">
+      {/* Mode Switcher */}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="inline-flex rounded-2xl p-1 bg-slate-950 border border-slate-800 gap-1">
+          <button
+            type="button"
+            onClick={() => setSubTab('field')}
+            className={`px-4 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition ${
+              subTab === 'field'
+                ? 'bg-sky-500/20 text-sky-200 border border-sky-400/40'
+                : 'text-slate-400 hover:text-slate-200 border border-transparent'
+            }`}
+          >
+            <Box className="w-3.5 h-3.5" />
+            <span>2D/3D 实空间场 & ESP 映射</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('esp-suite')}
+            className={`px-4 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition ${
+              subTab === 'esp-suite'
+                ? 'bg-rose-500/20 text-rose-200 border border-rose-400/40'
+                : 'text-slate-400 hover:text-slate-200 border border-transparent'
+            }`}
+          >
+            <BarChart3 className="w-3.5 h-3.5" />
+            <span>ESP 出版级套件（直方图 / 描述符 / 多分子对比 / VMD）</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Keep EspSuitePanel mounted so loaded ESP datasets persist across tab switches */}
+      <div className={subTab === 'esp-suite' ? 'block' : 'hidden'}>
+        <EspSuitePanel />
+      </div>
+
+      <div className={subTab === 'field' ? 'space-y-4' : 'hidden'}>
       <CapabilityNotice
         inspection={inspection}
         needs={['realspace']}
@@ -718,6 +756,7 @@ export const RealSpaceWorkspace: React.FC<Props> = ({ inspection, functions }) =
             选择起止原子序号后点击「提取 1D 线性质曲线」，自动导出并绘制 1D 物理量曲线
           </div>
         )}
+      </div>
       </div>
     </div>
   );

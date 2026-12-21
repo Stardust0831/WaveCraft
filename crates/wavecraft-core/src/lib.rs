@@ -14,11 +14,14 @@ pub use engine::{
 };
 pub use menu_catalog::{MenuCategory, MenuFunctionTemplate, MenuParam};
 pub use parser::{
-    decode_text_bytes, parse_fuzzy_fragment_multipole, AromaticityResult, Atom3D, AtomDeviation,
-    BondLink, BondOrderEntry, CdftAtomEntry, ChargeEntry, CriticalPoint, DosCurve, DosPoint,
-    FormatCapabilities, FormatMarkers, FuzzyFragmentDipole, FuzzyLiEntry, FuzzyResult, LinePoint,
-    MultipoleResult, NciPoint, OrbitalCompositionEntry, OrbitalInfo, PlanarityResult,
-    SpectrumCurve, SpectrumPeak, ThermochemistryInfo, UnitCell, VibrationalMode, WavefunctionSummary,
+    compute_esp_histogram_from_vtx_pdb, decode_text_bytes, generate_vmd_esp_tcl,
+    generate_vmd_esp_tcl_with_files, parse_esp_extrema_from_pdb, parse_esp_surfarea_txt,
+    parse_fuzzy_fragment_multipole, AromaticityResult, Atom3D, AtomDeviation, BondLink, BondOrderEntry, CdftAtomEntry,
+    ChargeEntry, CriticalPoint, DosCurve, DosPoint, EspHistogramBin, EspSurfaceExtremum,
+    EspSurfaceResult, FormatCapabilities, FormatMarkers, FuzzyFragmentDipole, FuzzyLiEntry,
+    FuzzyResult, LinePoint, MultipoleResult, NciPoint, OrbitalCompositionEntry, OrbitalInfo,
+    PlanarityResult, SpectrumCurve, SpectrumPeak, ThermochemistryInfo, UnitCell, VibrationalMode,
+    WavefunctionSummary,
 };
 pub use pbc::{
     build_supercell, expand_cif_symmetry, parse_cif_symop, parse_cp2k_pdos, parse_vasp_doscar,

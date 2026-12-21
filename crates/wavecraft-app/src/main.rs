@@ -15,6 +15,9 @@ use routes::batch::{
     batch_workflow_handler,
 };
 use routes::docs::{manual_info_handler, sobko_search_handler};
+use routes::esp_suite::{
+    esp_suite_load_folder_handler, esp_suite_rebin_handler, esp_suite_vmd_tcl_handler,
+};
 use routes::interactive::{
     cancel_task_handler, interactive_export_files_handler, interactive_poll_handler,
     interactive_send_handler, interactive_start_handler, interactive_stop_handler,
@@ -2751,6 +2754,9 @@ async fn main() {
         .route("/pbc/supercell", post(pbc_supercell_handler))
         .route("/pbc/parse-electronic", post(pbc_parse_electronic_handler))
         .route("/esp-surface", post(esp_surface_handler))
+        .route("/esp-suite/load-folder", post(esp_suite_load_folder_handler))
+        .route("/esp-suite/rebin", post(esp_suite_rebin_handler))
+        .route("/esp-suite/vmd-tcl", post(esp_suite_vmd_tcl_handler))
         .route("/workflow/osc-batch", post(batch_workflow_handler))
         .route("/batch/scan-dir", post(batch_scan_dir_handler))
         .route("/batch/jobs", get(batch_jobs_list_handler).post(batch_job_create_handler))

@@ -798,3 +798,125 @@ IR SPECTRUM
     };
     assert!(build_supercell(&[atom], &flat_cell, 2, 2, 1).is_err());
 }
+
+#[test]
+fn test_publication_esp_suite_parsers_and_portable_tcl() {
+    use std::io::{BufReader, Cursor};
+    use wavecraft_core::parser::{
+        compute_esp_histogram_from_vtx_pdb, generate_vmd_esp_tcl, generate_vmd_esp_tcl_with_files,
+        parse_esp_extrema_from_pdb, parse_esp_surfarea_txt, parse_esp_surface,
+    };
+
+    // 1. Multiwfn Menu 12 sum.txt with full extended descriptors
+    let sum_txt = r#"
+       ================= Summary of surface analysis =================
+
+ Volume: 12514.19226 Bohr^3  (1854.41197 Angstrom^3)
+ Estimated density according to mass and volume (M/V):    1.3798 g/cm^3
+ Minimal value:    -32.30360 kcal/mol   Maximal value:     26.66921 kcal/mol
+ Overall surface area:        5369.16065 Bohr^2  (1503.51811 Angstrom^2)
+ Positive surface area:       3886.99082 Bohr^2  (1088.46829 Angstrom^2)
+ Negative surface area:       1482.16983 Bohr^2  ( 415.04982 Angstrom^2)
+ Overall average value:    0.00563320 a.u. (      3.53489 kcal/mol)
+ Positive average value:   0.01199856 a.u. (      7.52922 kcal/mol)
+ Negative average value:  -0.01105995 a.u. (     -6.94023 kcal/mol)
+ Overall variance (sigma^2_tot):  0.00019843 a.u.^2 (    78.13643 (kcal/mol)^2)
+ Positive variance:        0.00006396 a.u.^2 (     25.18715 (kcal/mol)^2)
+ Negative variance:        0.00013447 a.u.^2 (     52.94928 (kcal/mol)^2)
+ Balance of charges (nu):   0.21843990
+ Product of sigma^2_tot and nu:   0.00004335 a.u.^2 (   17.06811 (kcal/mol)^2)
+ Internal charge separation (Pi):   0.01018840 a.u. (      6.39332 kcal/mol)
+ Molecular polarity index (MPI):   0.31944678 eV (      7.36662 kcal/mol)
+ Nonpolar surface area (|ESP| <= 10 kcal/mol):   1082.00 Angstrom^2  ( 71.96 %)
+ Polar surface area (|ESP| > 10 kcal/mol):        421.52 Angstrom^2  ( 28.04 %)
+ Overall skewness:        -0.8613583375
+ Positive skewness:        0.7451547084
+ Negative skewness:       -1.4207973994
+"#;
+    let desc = parse_esp_surface(sum_txt);
+    assert!((desc.vs_min_kcal.unwrap() - (-32.30360)).abs() < 1e-5);
+    assert!((desc.vs_max_kcal.unwrap() - 26.66921).abs() < 1e-5);
+    assert!((desc.overall_area_angstrom2.unwrap() - 1503.51811).abs() < 1e-4);
+    assert!((desc.overall_avg_kcal.unwrap() - 3.53489).abs() < 1e-5);
+    assert!((desc.positive_avg_kcal.unwrap() - 7.52922).abs() < 1e-5);
+    assert!((desc.negative_avg_kcal.unwrap() - (-6.94023)).abs() < 1e-5);
+    assert!((desc.sigma2_nu_product_kcal2.unwrap() - 17.06811).abs() < 1e-5);
+    assert!((desc.nonpolar_area_angstrom2.unwrap() - 1082.00).abs() < 1e-2);
+    assert!((desc.polar_area_angstrom2.unwrap() - 421.52).abs() < 1e-2);
+    assert!((desc.overall_skewness.unwrap() - (-0.8613583375)).abs() < 1e-8);
+    assert!((desc.positive_skewness.unwrap() - 0.7451547084).abs() < 1e-8);
+    assert!((desc.negative_skewness.unwrap() - (-1.4207973994)).abs() < 1e-8);
+
+    // 2. surfarea.txt parser
+    let surfarea_txt = r#"
+ Note: Area unit is in Angstrom^2
+      Begin        End       Center       Area         %
+     -7.0000      0.0000     -3.5000    282.8442     18.8122
+      0.0000      7.0000      3.5000    553.0426     36.7832
+      7.0000     14.0000     10.5000    416.6713     27.7131
+ Sum:                                  1252.5581     83.3085
+"#;
+    let sa_bins = parse_esp_surfarea_txt(surfarea_txt);
+    assert_eq!(sa_bins.len(), 3);
+    assert!((sa_bins[1].center_kcal - 3.5).abs() < 1e-6);
+    assert!((sa_bins[1].pct - 36.7832).abs() < 1e-4);
+    assert!((sa_bins[1].area_angstrom2.unwrap() - 553.0426).abs() < 1e-4);
+
+    // 3. Streaming vtx.pdb histogram (exact B-factor col 60..66 parsing + malformed resilience)
+    let vtx_pdb = concat!(
+        "HETATM    1  C   MOL A   1       0.000   0.000   0.000  1.00-12.50          C \n",
+        "HETATM    2  C   MOL A   1       1.000   0.000   0.000  1.00  2.50          C \n",
+        "HETATM    3  C   MOL A   1       2.000   0.000   0.000  1.00  3.50          C \n",
+        "HETATM    4  C   MOL A   1       3.000   0.000   0.000  1.00 17.50          C \n",
+        "HETATM    5  C   MOL A   1       4.000   0.000   0.000  1.00   NaN          C \n",
+        "HETATM SHORT\n",
+        "END\n",
+    );
+    let (bins, count, vmin, vmax) =
+        compute_esp_histogram_from_vtx_pdb(BufReader::new(Cursor::new(vtx_pdb)), 5.0, -20.0, 20.0);
+    assert_eq!(count, 4);
+    assert!((vmin - (-12.5)).abs() < 1e-6);
+    assert!((vmax - 17.5).abs() < 1e-6);
+    assert_eq!(bins.len(), 8);
+    let pct_sum: f64 = bins.iter().map(|b| b.pct).sum();
+    assert!((pct_sum - 100.0).abs() < 1e-6);
+    // [0, 5) bin holds 2.50 and 3.50 => 50%
+    let peak = bins.iter().find(|b| (b.begin_kcal - 0.0).abs() < 1e-6).unwrap();
+    assert_eq!(peak.count, 2);
+    assert!((peak.pct - 50.0).abs() < 1e-6);
+
+    // 4. surfanalysis.pdb extrema parser (name C = max, name O = min)
+    let ext_pdb = concat!(
+        "HETATM    1  C   MOL A   1       1.234   2.345   3.456  1.00 26.67          C \n",
+        "HETATM    2  O   MOL A   1      -1.000   0.500   0.250  1.00-32.30          O \n",
+        "HETATM    3  N   MOL A   1       0.000   0.000   0.000  1.00  1.00          N \n",
+    );
+    let extrema = parse_esp_extrema_from_pdb(ext_pdb);
+    assert_eq!(extrema.len(), 2);
+    assert_eq!(extrema[0].kind, "max");
+    assert!((extrema[0].value_kcal - 26.67).abs() < 1e-2);
+    assert_eq!(extrema[1].kind, "min");
+    assert!((extrema[1].value_kcal - (-32.30)).abs() < 1e-2);
+
+    // 5. Portable relative-path VMD TCL (zero hardcoded drive letters)
+    let tcl = generate_vmd_esp_tcl("sample;mol 1", 0.001, -0.042, 0.028);
+    assert!(tcl.contains("mol new sample_mol_1_mol.pdb"));
+    assert!(tcl.contains("color scale method BWR"));
+    assert!(!tcl.contains(":\\"));
+    assert!(!tcl.contains(":/"));
+
+    let tcl_custom = generate_vmd_esp_tcl_with_files(
+        "HDO4Cl",
+        0.001,
+        -0.055,
+        0.038,
+        Some("dir/HDO4Cl_mol.pdb"),
+        Some("density.cub"),
+        Some("ESP.cub"),
+        Some("HDO4Cl_surfanalysis.pdb"),
+    );
+    assert!(tcl_custom.contains("mol new HDO4Cl_mol.pdb"));
+    assert!(tcl_custom.contains("mol new density.cub"));
+    assert!(tcl_custom.contains("mol addfile ESP.cub"));
+    assert!(tcl_custom.contains("mol scaleminmax $cubid 0 -0.0550 0.0380"));
+}
