@@ -2,6 +2,19 @@
 
 All notable changes to **WaveCraft** are documented in this file.
 
+## [v4.0.35] - 2026-12-20
+
+- **GaussView-Style Synchronized 3D Vibrational Mode Animation (`parser.rs`, `lib.rs`, `main.rs`, `Molecule3DCanvas.tsx`, `DosSpectrumWeakWorkspaces.tsx`)**:
+  - Added zero-dependency `parse_normal_modes()` supporting both **Gaussian `.log/.out`** (`Frequencies --` / `Atom AN X Y Z` 1–3 column blocks) and **ORCA 4/5/6/7 `.out`** (`VIBRATIONAL FREQUENCIES` + `NORMAL MODES` matrix, automatically skipping translational/rotational zero modes), bounded to `≤ 2000` atoms and `≤ 3N` modes with finite-float checks.
+  - Extended `POST /api/spectrum` to return `normal_modes` alongside `curve` and `thermochemistry` (verified live on ORCA 7.0.0 `CH4.out` 9/9 modes and Gaussian `NH3BF3_freq.out` 18/18 modes).
+  - Upgraded `Molecule3DCanvas` with zero-allocation 60 fps sinusoidal oscillation of atom spheres and bond cylinders (single/double/triple/aromatic) plus decoupled equilibrium displacement vector arrows (cyan for real modes, amber for imaginary modes) while preserving camera orientation across mode switches.
+  - Upgraded `SpectrumWorkspace` so clicking any row in the right-hand peak table (or using `↑`/`↓`/`Space`) immediately highlights the mode, switches the synchronized 3D viewer, and plays/pauses the vibration with amplitude, speed, and vector-arrow controls.
+- **Large-System Memory Budget, Binary Cube Streaming & Singular PBC Guard (`cube.rs`, `pbc.rs`, `main.rs`, `docs/THIRD_PARTY_ATTRIBUTION.md`)**:
+  - Added cross-platform system RAM headroom probing (`GlobalMemoryStatusEx` on Windows, `/proc/meminfo` on Linux) reserving `max(2 GiB, 20% available RAM)` before allocating volumetric grids (`GET /api/system/memory` + enforced inside `CubeData::parse`).
+  - Added bounded binary `float32`-LE chunked streaming endpoint `GET /api/cube/{cube_id}/stream?offset=&limit=` (capped at 4 MiB / 1M voxels per chunk) with `x-cube-dims`, `x-cube-total-voxels`, `x-cube-next-offset`, and `x-cube-eof` headers.
+  - Added `lattice_determinant()` and `SINGULAR_CELL_EPS` guard in `build_supercell()` rejecting degenerate/coplanar periodic unit cells with HTTP 400.
+  - Added `docs/THIRD_PARTY_ATTRIBUTION.md` crediting architectural ideas inspired by `Stardust0831/Multiwfn` (`https://github.com/Stardust0831/Multiwfn`).
+
 ## [v4.0.34] - 2026-12-20
 
 - **Multiwfn `2026.12.11` Atomic Charges (`HLY`, `MMFF94`, `AM1-BCC`, `ABCG2`) (`commands.rs`, `menu_catalog.rs`, `parser.rs`, `ChargeBondOrbitalsWorkspaces.tsx`, `Sidebar.tsx`)**:

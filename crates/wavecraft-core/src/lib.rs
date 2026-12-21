@@ -18,7 +18,7 @@ pub use parser::{
     BondLink, BondOrderEntry, CdftAtomEntry, ChargeEntry, CriticalPoint, DosCurve, DosPoint,
     FormatCapabilities, FormatMarkers, FuzzyFragmentDipole, FuzzyLiEntry, FuzzyResult, LinePoint,
     MultipoleResult, NciPoint, OrbitalCompositionEntry, OrbitalInfo, PlanarityResult,
-    SpectrumCurve, SpectrumPeak, ThermochemistryInfo, UnitCell, WavefunctionSummary,
+    SpectrumCurve, SpectrumPeak, ThermochemistryInfo, UnitCell, VibrationalMode, WavefunctionSummary,
 };
 pub use pbc::{
     build_supercell, expand_cif_symmetry, parse_cif_symop, parse_cp2k_pdos, parse_vasp_doscar,

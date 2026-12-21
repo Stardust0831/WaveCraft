@@ -312,6 +312,16 @@ export interface SpectrumPeak {
   label: string;
 }
 
+export interface VibrationalMode {
+  index: number;
+  frequency_cm1: number;
+  ir_intensity?: number | null;
+  raman_activity?: number | null;
+  is_imaginary: boolean;
+  label: string;
+  displacements: [number, number, number][];
+}
+
 export interface SpectrumCurve {
   x_values: number[];
   y_values: number[];

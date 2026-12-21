@@ -195,6 +195,18 @@ pub struct SupercellResult {
     pub formula: String,
 }
 
+pub const SINGULAR_CELL_EPS: f64 = 1e-8;
+
+/// Signed determinant (cell volume in Å³) of the 3×3 lattice vector matrix.
+/// Guarding `|det| > SINGULAR_CELL_EPS` prevents degenerate/coplanar periodic cell crashes
+/// (inspired by https://github.com/Stardust0831/Multiwfn).
+pub fn lattice_determinant(vectors: &[[f64; 3]; 3]) -> f64 {
+    let [a, b, c] = *vectors;
+    a[0] * (b[1] * c[2] - b[2] * c[1])
+        - a[1] * (b[0] * c[2] - b[2] * c[0])
+        + a[2] * (b[0] * c[1] - b[1] * c[0])
+}
+
 /// Tile a periodic unit cell into an `na × nb × nc` supercell with strict safety bounds.
 pub fn build_supercell(
     atoms: &[Atom3D],
@@ -209,6 +221,12 @@ pub fn build_supercell(
     if na > MAX_SUPERCELL_AXIS || nb > MAX_SUPERCELL_AXIS || nc > MAX_SUPERCELL_AXIS {
         return Err(format!(
             "单轴超胞重复倍数上限为 {MAX_SUPERCELL_AXIS}（当前请求 {na}×{nb}×{nc}）"
+        ));
+    }
+    let det = lattice_determinant(&unit_cell.vectors);
+    if !det.is_finite() || det.abs() <= SINGULAR_CELL_EPS {
+        return Err(format!(
+            "晶胞晶格矢量奇异或共面（体积 det = {det:.3e} Å³），无法安全构建超胞"
         ));
     }
     let total = atoms

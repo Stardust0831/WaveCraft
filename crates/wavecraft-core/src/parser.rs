@@ -362,6 +362,23 @@ pub struct ThermochemistryInfo {
     pub frequencies: Vec<f64>,
 }
 
+/// Normal-mode vibrational eigenvector parsed from Gaussian `.log`/`.out` or ORCA `.out`.
+/// Validation bounds (`<= 2000` atoms, `<= 3N` modes) inspired by MatterViz frequency viewer
+/// (https://github.com/Stardust0831/Multiwfn).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VibrationalMode {
+    pub index: usize,
+    pub frequency_cm1: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ir_intensity: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raman_activity: Option<f64>,
+    pub is_imaginary: bool,
+    pub label: String,
+    /// Per-atom Cartesian displacement vectors `[dx, dy, dz]` in atom order.
+    pub displacements: Vec<[f64; 3]>,
+}
+
 pub struct ElementMeta {
     pub z: u8,
     pub symbol: &'static str,
@@ -2447,6 +2464,7 @@ pub fn parse_wfn_info(output: &str) -> WavefunctionSummary {
     info
 }
 
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LinePoint {
     pub x_angstrom: f64,
@@ -4214,6 +4232,325 @@ pub fn parse_thermochemistry(output: &str) -> ThermochemistryInfo {
         }
     }
     info
+}
+
+const MAX_VIB_ATOMS: usize = 2_000;
+
+/// Parse vibrational normal-mode displacement vectors from Gaussian or ORCA frequency logs.
+/// Bounded to `<= 2000` atoms and `<= 3N` modes with finite-float checks so untrusted/huge logs
+/// cannot trigger excessive memory allocation.
+pub fn parse_normal_modes(output: &str) -> Vec<VibrationalMode> {
+    let gaussian = parse_gaussian_normal_modes(output);
+    if !gaussian.is_empty() {
+        return gaussian;
+    }
+    parse_orca_normal_modes(output)
+}
+
+fn parse_gaussian_normal_modes(output: &str) -> Vec<VibrationalMode> {
+    let mut modes = Vec::new();
+    let lines: Vec<&str> = output.lines().collect();
+    let mut i = 0usize;
+    while i < lines.len() {
+        let t = lines[i].trim();
+        let Some(freq_rest) = t.strip_prefix("Frequencies --") else {
+            i += 1;
+            continue;
+        };
+        let freqs: Vec<f64> = freq_rest
+            .split_whitespace()
+            .filter_map(|s| s.parse::<f64>().ok())
+            .filter(|v| v.is_finite())
+            .collect();
+        if freqs.is_empty() || freqs.len() > 3 {
+            i += 1;
+            continue;
+        }
+        let n_cols = freqs.len();
+        let mut ir_ints: Vec<Option<f64>> = vec![None; n_cols];
+        let mut raman_acts: Vec<Option<f64>> = vec![None; n_cols];
+        let mut j = i + 1;
+        let mut found_atom_header = false;
+        while j < lines.len() && j <= i + 40 {
+            let lt = lines[j].trim();
+            if let Some(rest) = lt.strip_prefix("IR Inten    --") {
+                for (k, tok) in rest.split_whitespace().take(n_cols).enumerate() {
+                    ir_ints[k] = tok.parse::<f64>().ok().filter(|v| v.is_finite());
+                }
+            } else if let Some(rest) = lt.strip_prefix("Raman Activ --") {
+                for (k, tok) in rest.split_whitespace().take(n_cols).enumerate() {
+                    raman_acts[k] = tok.parse::<f64>().ok().filter(|v| v.is_finite());
+                }
+            } else if lt.starts_with("Atom") && lt.contains("AN") && lt.contains('X') && lt.contains('Z') {
+                found_atom_header = true;
+                j += 1;
+                break;
+            } else if lt.starts_with("Frequencies --") {
+                break;
+            }
+            j += 1;
+        }
+        if !found_atom_header {
+            i = j;
+            continue;
+        }
+
+        let mut disps: Vec<Vec<[f64; 3]>> = vec![Vec::new(); n_cols];
+        let need_cols = 2 + 3 * n_cols;
+        let mut atom_count = 0usize;
+        while j < lines.len() && atom_count < MAX_VIB_ATOMS {
+            let cols: Vec<&str> = lines[j].split_whitespace().collect();
+            if cols.len() < need_cols {
+                break;
+            }
+            let Ok(_atom_idx) = cols[0].parse::<usize>() else {
+                break;
+            };
+            let Ok(_an) = cols[1].parse::<u32>() else {
+                break;
+            };
+            let mut parsed_row: Vec<[f64; 3]> = Vec::with_capacity(n_cols);
+            let mut ok = true;
+            for c in 0..n_cols {
+                let base = 2 + c * 3;
+                match (
+                    cols[base].parse::<f64>(),
+                    cols[base + 1].parse::<f64>(),
+                    cols[base + 2].parse::<f64>(),
+                ) {
+                    (Ok(x), Ok(y), Ok(z)) if x.is_finite() && y.is_finite() && z.is_finite() => {
+                        parsed_row.push([x, y, z]);
+                    }
+                    _ => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if !ok {
+                break;
+            }
+            for (c, v) in parsed_row.into_iter().enumerate() {
+                disps[c].push(v);
+            }
+            atom_count += 1;
+            j += 1;
+        }
+
+        if atom_count > 0 {
+            let max_modes = atom_count.saturating_mul(3);
+            for c in 0..n_cols {
+                if modes.len() >= max_modes {
+                    break;
+                }
+                let idx = modes.len() + 1;
+                let freq = freqs[c];
+                let is_imag = freq < 0.0;
+                modes.push(VibrationalMode {
+                    index: idx,
+                    frequency_cm1: freq,
+                    ir_intensity: ir_ints[c],
+                    raman_activity: raman_acts[c],
+                    is_imaginary: is_imag,
+                    label: if is_imag {
+                        format!("Mode {idx} ({freq:.1} cm⁻¹ 虚频)")
+                    } else {
+                        format!("Mode {idx} ({freq:.1} cm⁻¹)")
+                    },
+                    displacements: std::mem::take(&mut disps[c]),
+                });
+            }
+        }
+        i = j;
+    }
+    modes
+}
+
+fn parse_orca_normal_modes(output: &str) -> Vec<VibrationalMode> {
+    if !output.contains("NORMAL MODES") || !output.contains("VIBRATIONAL FREQUENCIES") {
+        return Vec::new();
+    }
+    let lines: Vec<&str> = output.lines().collect();
+
+    // 1. Parse raw mode_id -> frequency_cm1 from the last VIBRATIONAL FREQUENCIES block.
+    let mut freq_map: BTreeMap<usize, f64> = BTreeMap::new();
+    if let Some(pos) = lines
+        .iter()
+        .rposition(|l| l.trim().eq_ignore_ascii_case("VIBRATIONAL FREQUENCIES"))
+    {
+        let mut saw_freq = false;
+        for line in lines.iter().skip(pos + 1) {
+            let t = line.trim();
+            if t.is_empty() {
+                if saw_freq {
+                    break;
+                }
+                continue;
+            }
+            if t.starts_with("----") && saw_freq {
+                break;
+            }
+            let cols: Vec<&str> = t.split_whitespace().collect();
+            if cols.len() >= 3 && cols[0].ends_with(':') && cols[2].starts_with("cm**") {
+                if let (Ok(id), Ok(val)) = (
+                    cols[0].trim_end_matches(':').parse::<usize>(),
+                    cols[1].parse::<f64>(),
+                ) {
+                    if val.is_finite() {
+                        saw_freq = true;
+                        freq_map.insert(id, val);
+                    }
+                }
+            }
+        }
+    }
+    if freq_map.is_empty() {
+        return Vec::new();
+    }
+
+    // 2. Parse the last NORMAL MODES matrix: mode_id -> Vec<f64> (length 3N).
+    let Some(nm_pos) = lines
+        .iter()
+        .rposition(|l| l.trim().eq_ignore_ascii_case("NORMAL MODES"))
+    else {
+        return Vec::new();
+    };
+
+    let mut matrix: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
+    let mut max_coord = 0usize;
+    let mut i = nm_pos + 1;
+    let mut saw_matrix = false;
+    while i < lines.len() {
+        let t = lines[i].trim();
+        if t.is_empty() {
+            i += 1;
+            continue;
+        }
+        if t.starts_with("----") {
+            if saw_matrix {
+                break;
+            }
+            i += 1;
+            continue;
+        }
+        if t.starts_with("IR SPECTRUM")
+            || t.starts_with("RAMAN SPECTRUM")
+            || t.starts_with("THERMOCHEMISTRY")
+            || t.starts_with("TIMINGS")
+        {
+            break;
+        }
+        // Header row of integer column indices: "0   1   2   3   4   5"
+        let hdr_cols: Vec<&str> = t.split_whitespace().collect();
+        let col_ids: Vec<usize> = hdr_cols
+            .iter()
+            .filter_map(|s| s.parse::<usize>().ok())
+            .collect();
+        if !col_ids.is_empty() && col_ids.len() == hdr_cols.len() {
+            if i + 1 < lines.len() {
+                let next_cols: Vec<&str> = lines[i + 1].split_whitespace().collect();
+                if next_cols.len() == 1 + col_ids.len()
+                    && next_cols[0].parse::<usize>().ok() == Some(0)
+                {
+                    saw_matrix = true;
+                    i += 1;
+                    while i < lines.len() {
+                        let rc: Vec<&str> = lines[i].split_whitespace().collect();
+                        if rc.len() != 1 + col_ids.len() {
+                            break;
+                        }
+                        let Ok(coord_idx) = rc[0].parse::<usize>() else {
+                            break;
+                        };
+                        if coord_idx >= MAX_VIB_ATOMS * 3 {
+                            return Vec::new();
+                        }
+                        let mut vals_ok = true;
+                        let mut parsed = Vec::with_capacity(col_ids.len());
+                        for v in &rc[1..] {
+                            match v.parse::<f64>() {
+                                Ok(f) if f.is_finite() => parsed.push(f),
+                                _ => {
+                                    vals_ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if !vals_ok {
+                            break;
+                        }
+                        for (c_pos, &mode_id) in col_ids.iter().enumerate() {
+                            let vec_ref = matrix.entry(mode_id).or_default();
+                            if vec_ref.len() <= coord_idx {
+                                vec_ref.resize(coord_idx + 1, 0.0);
+                            }
+                            vec_ref[coord_idx] = parsed[c_pos];
+                        }
+                        if coord_idx + 1 > max_coord {
+                            max_coord = coord_idx + 1;
+                        }
+                        i += 1;
+                    }
+                    continue;
+                }
+            }
+        } else if saw_matrix {
+            break;
+        }
+        i += 1;
+    }
+
+    if max_coord == 0 || !max_coord.is_multiple_of(3) {
+        return Vec::new();
+    }
+    let n_atoms = max_coord / 3;
+    if n_atoms == 0 || n_atoms > MAX_VIB_ATOMS {
+        return Vec::new();
+    }
+
+    let ir_peaks = parse_orca_ir_peaks(output);
+    let raman_peaks = parse_orca_raman_peaks(output);
+    let match_int = |peaks: &[SpectrumPeak], f: f64| -> Option<f64> {
+        peaks
+            .iter()
+            .min_by(|a, b| (a.x_value - f).abs().total_cmp(&(b.x_value - f).abs()))
+            .filter(|p| (p.x_value - f).abs() <= 1.0)
+            .map(|p| p.intensity)
+    };
+
+    let mut modes = Vec::new();
+    for (mode_id, freq) in freq_map {
+        // Skip pure translational/rotational zero modes
+        if freq.abs() <= 1e-3 {
+            continue;
+        }
+        let Some(raw) = matrix.get(&mode_id) else {
+            continue;
+        };
+        if raw.len() < n_atoms * 3 {
+            continue;
+        }
+        let mut displacements = Vec::with_capacity(n_atoms);
+        for a in 0..n_atoms {
+            displacements.push([raw[a * 3], raw[a * 3 + 1], raw[a * 3 + 2]]);
+        }
+        let idx = modes.len() + 1;
+        let is_imag = freq < 0.0;
+        modes.push(VibrationalMode {
+            index: idx,
+            frequency_cm1: freq,
+            ir_intensity: match_int(&ir_peaks, freq),
+            raman_activity: match_int(&raman_peaks, freq),
+            is_imaginary: is_imag,
+            label: if is_imag {
+                format!("Mode {idx} ({freq:.1} cm⁻¹ 虚频)")
+            } else {
+                format!("Mode {idx} ({freq:.1} cm⁻¹)")
+            },
+            displacements,
+        });
+    }
+    modes
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

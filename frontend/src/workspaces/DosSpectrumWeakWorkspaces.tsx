@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Activity, AlertTriangle, Columns, LayoutGrid, Loader2, Play, Rows, Sparkles, Waves } from 'lucide-react';
+import { Activity, AlertTriangle, ChevronLeft, ChevronRight, Columns, LayoutGrid, Loader2, MoveUpRight, Pause, Play, Rows, Sparkles, Waves } from 'lucide-react';
 import { api } from '../api/client';
 import type {
   DosCurve,
@@ -9,6 +9,7 @@ import type {
   NciPoint,
   OrbitalInfo,
   SpectrumCurve,
+  VibrationalMode,
 } from '../types/quantum';
 import {
   DosChart,
@@ -210,12 +211,40 @@ export const SpectrumWorkspace: React.FC<{
   const [broadening, setBroadening] = useState<'Gaussian' | 'Lorentzian'>('Gaussian');
   const [fwhm, setFwhm] = useState(20);
   const [curve, setCurve] = useState<SpectrumCurve | null>(null);
+  const [normalModes, setNormalModes] = useState<VibrationalMode[]>([]);
+  const [selectedModeIdx, setSelectedModeIdx] = useState<number | null>(null);
+  const [vibPlaying, setVibPlaying] = useState(false);
+  const [vibAmplitude, setVibAmplitude] = useState(1.2);
+  const [vibSpeed, setVibSpeed] = useState(1.0);
+  const [vibShowVectors, setVibShowVectors] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const activeMode =
+    selectedModeIdx !== null && selectedModeIdx >= 0 && selectedModeIdx < normalModes.length
+      ? normalModes[selectedModeIdx]
+      : null;
+
+  const findMatchingModeIndex = (freq: number): number | null => {
+    if (normalModes.length === 0) return null;
+    let bestIdx = -1;
+    let bestDiff = Infinity;
+    for (let i = 0; i < normalModes.length; i++) {
+      const diff = Math.abs(normalModes[i].frequency_cm1 - freq);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        bestIdx = i;
+      }
+    }
+    return bestDiff <= 2.5 ? bestIdx : null;
+  };
 
   // Clear stale spectrum data and auto-match vibrational/electronic mode when switching files
   useEffect(() => {
     setCurve(null);
+    setNormalModes([]);
+    setSelectedModeIdx(null);
+    setVibPlaying(false);
     setError(null);
     if (!inspection) return;
     const caps = inspection.capabilities;
@@ -270,6 +299,25 @@ export const SpectrumWorkspace: React.FC<{
         broadening,
       });
       setCurve(res.curve);
+      const modes = res.normal_modes || [];
+      setNormalModes(modes);
+      if (modes.length > 0) {
+        // Default to the strongest active peak (pause-first like MatterViz; user clicks row or Play)
+        let best = 0;
+        let bestScore = -1;
+        modes.forEach((m, i) => {
+          const s = (specType === 'Raman' ? m.raman_activity : m.ir_intensity) ?? 0;
+          if (s > bestScore) {
+            bestScore = s;
+            best = i;
+          }
+        });
+        setSelectedModeIdx(best);
+        setVibPlaying(false);
+      } else {
+        setSelectedModeIdx(null);
+        setVibPlaying(false);
+      }
       if (res.peak_count === 0) {
         setError(
           '当前文件未检测到可用的振动频率（Gaussian IR Inten / ORCA IR SPECTRUM / RAMAN SPECTRUM）或激发态跃迁数据。请确认计算任务已包含 # freq 或 ! Freq / ! NumFreq，或从上方推荐示例一键切换测试。'
@@ -412,12 +460,134 @@ export const SpectrumWorkspace: React.FC<{
         storageKey="spectrum_workspace"
         defaultSplit={66}
         left={
-          <div className="glass-panel rounded-2xl p-4">
-            {curve && curve.peaks.length > 0 ? (
-              <SpectrumChart curve={curve} />
-            ) : (
-              <div className="min-h-[240px] h-[340px] resize-y overflow-auto flex items-center justify-center text-xs text-slate-500">
-                选择含频率/TDDFT 激发态的 .out/.log 文件并点击「模拟展宽光谱」
+          <div className="space-y-4">
+            <div className="glass-panel rounded-2xl p-4">
+              {curve && curve.peaks.length > 0 ? (
+                <SpectrumChart curve={curve} />
+              ) : (
+                <div className="min-h-[240px] h-[340px] resize-y overflow-auto flex items-center justify-center text-xs text-slate-500">
+                  选择含频率/TDDFT 激发态的 .out/.log 文件并点击「模拟展宽光谱」
+                </div>
+              )}
+            </div>
+
+            {normalModes.length > 0 && inspection && inspection.atoms.length > 0 && (
+              <div className="glass-panel rounded-2xl p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-xs font-bold text-cyan-300">
+                      3D 分子振动模式联动（GaussView 模式）
+                    </span>
+                    {activeMode && (
+                      <span
+                        className={`text-[11px] font-mono px-2 py-0.5 rounded-full border ${
+                          activeMode.is_imaginary
+                            ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                            : 'bg-cyan-500/15 border-cyan-400/40 text-cyan-200'
+                        }`}
+                      >
+                        Mode {activeMode.index} · {activeMode.frequency_cm1.toFixed(2)} cm⁻¹
+                        {activeMode.is_imaginary ? ' · 虚频' : ''}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5 flex-wrap text-xs">
+                    <button
+                      onClick={() =>
+                        setSelectedModeIdx((prev) =>
+                          prev === null ? 0 : (prev - 1 + normalModes.length) % normalModes.length
+                        )
+                      }
+                      className="p-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 hover:border-cyan-400/60 cursor-pointer"
+                      title="上一振动模式"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      onClick={() => setVibPlaying((p) => !p)}
+                      className={`px-3 py-1 rounded-lg border font-semibold flex items-center gap-1 cursor-pointer ${
+                        vibPlaying
+                          ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
+                          : 'bg-cyan-500/20 border-cyan-400/60 text-cyan-200'
+                      }`}
+                    >
+                      {vibPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                      <span>{vibPlaying ? '暂停' : '播放振动'}</span>
+                    </button>
+                    <button
+                      onClick={() =>
+                        setSelectedModeIdx((prev) =>
+                          prev === null ? 0 : (prev + 1) % normalModes.length
+                        )
+                      }
+                      className="p-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 hover:border-cyan-400/60 cursor-pointer"
+                      title="下一振动模式"
+                    >
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      onClick={() => setVibShowVectors((v) => !v)}
+                      className={`px-2.5 py-1 rounded-lg border flex items-center gap-1 cursor-pointer ${
+                        vibShowVectors
+                          ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                          : 'bg-slate-900 border-slate-700 text-slate-400'
+                      }`}
+                      title="显示/隐藏位移矢量箭头"
+                    >
+                      <MoveUpRight className="w-3.5 h-3.5" />
+                      <span>矢量箭头</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-300">
+                  <label className="flex items-center gap-2">
+                    <span className="text-slate-400">振幅</span>
+                    <input
+                      type="range"
+                      min={0.2}
+                      max={3.0}
+                      step={0.1}
+                      value={vibAmplitude}
+                      onChange={(e) => setVibAmplitude(Number(e.target.value))}
+                      className="w-24 accent-cyan-400"
+                    />
+                    <span className="font-mono w-9">{vibAmplitude.toFixed(1)}×</span>
+                  </label>
+                  <label className="flex items-center gap-2">
+                    <span className="text-slate-400">速度</span>
+                    <input
+                      type="range"
+                      min={0.4}
+                      max={2.5}
+                      step={0.1}
+                      value={vibSpeed}
+                      onChange={(e) => setVibSpeed(Number(e.target.value))}
+                      className="w-24 accent-cyan-400"
+                    />
+                    <span className="font-mono w-9">{vibSpeed.toFixed(1)}×</span>
+                  </label>
+                  <span className="text-slate-500">
+                    提示：点击右侧振动峰表格任意行（或聚焦表格按 ↑/↓）即可实时切换振动模式并保持当前视角。
+                  </span>
+                </div>
+
+                <Molecule3DCanvas
+                  atoms={inspection.atoms}
+                  bonds={inspection.bonds}
+                  vibrationalMode={activeMode}
+                  vibPlaying={vibPlaying}
+                  vibAmplitude={vibAmplitude}
+                  vibSpeed={vibSpeed}
+                  vibShowVectors={vibShowVectors}
+                  title={
+                    activeMode
+                      ? `振动预览 · Mode ${activeMode.index} (${activeMode.frequency_cm1.toFixed(1)} cm⁻¹)`
+                      : '振动预览'
+                  }
+                  heightClass="h-[340px]"
+                  defaultHeight={340}
+                />
               </div>
             )}
           </div>
@@ -427,6 +597,11 @@ export const SpectrumWorkspace: React.FC<{
             <div className="flex items-center justify-between gap-2 mb-2.5 flex-wrap">
               <h3 className="text-xs font-bold text-slate-200 uppercase tracking-wider">
                 跃迁 / 振动峰列表 ({curve?.peaks.length || 0})
+                {normalModes.length > 0 && (
+                  <span className="ml-2 text-[10px] normal-case text-cyan-300">
+                    点击行同步 3D 振动
+                  </span>
+                )}
               </h3>
               <ExportToolbar
                 title={`${inspection?.file_name || 'spec'}_${specType}_peaks`}
@@ -437,27 +612,95 @@ export const SpectrumWorkspace: React.FC<{
                 }))}
               />
             </div>
-            <div className="min-h-[180px] max-h-[70vh] resize-y overflow-y-auto rounded-xl border border-slate-800">
+            <div
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (normalModes.length === 0) return;
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setSelectedModeIdx((prev) =>
+                    prev === null ? 0 : Math.min(normalModes.length - 1, prev + 1)
+                  );
+                  setVibPlaying(true);
+                } else if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setSelectedModeIdx((prev) =>
+                    prev === null ? 0 : Math.max(0, prev - 1)
+                  );
+                  setVibPlaying(true);
+                } else if (e.key === ' ') {
+                  e.preventDefault();
+                  setVibPlaying((p) => !p);
+                }
+              }}
+              className="min-h-[180px] max-h-[75vh] resize-y overflow-y-auto rounded-xl border border-slate-800 focus:outline-none focus:ring-1 focus:ring-cyan-500/40"
+            >
               <table className="w-full text-xs font-mono">
                 <thead className="bg-slate-900 text-slate-400 sticky top-0">
                   <tr>
                     <th className="py-1.5 px-2 text-left">#</th>
                     <th className="py-1.5 px-2 text-right">位置</th>
                     <th className="py-1.5 px-2 text-right">强度</th>
+                    {normalModes.length > 0 && (
+                      <th className="py-1.5 px-2 text-center">模式</th>
+                    )}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60">
-                  {(curve?.peaks || []).map((p, idx) => (
-                    <tr key={`${p.index}-${idx}`} className="hover:bg-slate-800/40">
-                      <td className="py-1 px-2 text-slate-400">{p.index}</td>
-                      <td className="py-1 px-2 text-right text-violet-300">
-                        {p.x_value.toFixed(2)}
-                      </td>
-                      <td className="py-1 px-2 text-right text-slate-200">
-                        {p.intensity.toFixed(4)}
-                      </td>
-                    </tr>
-                  ))}
+                  {(curve?.peaks || []).map((p, idx) => {
+                    const matchedIdx = findMatchingModeIndex(p.x_value);
+                    const isSelected = matchedIdx !== null && matchedIdx === selectedModeIdx;
+                    const isImag = p.x_value < 0;
+                    return (
+                      <tr
+                        key={`${p.index}-${idx}`}
+                        onClick={() => {
+                          if (matchedIdx !== null) {
+                            setSelectedModeIdx(matchedIdx);
+                            setVibPlaying(true);
+                          }
+                        }}
+                        className={`transition ${
+                          matchedIdx !== null ? 'cursor-pointer' : ''
+                        } ${
+                          isSelected
+                            ? 'bg-cyan-500/20 text-cyan-100 ring-1 ring-inset ring-cyan-400/50'
+                            : 'hover:bg-slate-800/50'
+                        }`}
+                      >
+                        <td className="py-1 px-2 text-slate-400">{p.index}</td>
+                        <td
+                          className={`py-1 px-2 text-right ${
+                            isImag ? 'text-amber-300 font-semibold' : 'text-violet-300'
+                          }`}
+                        >
+                          {p.x_value.toFixed(2)}
+                        </td>
+                        <td className="py-1 px-2 text-right text-slate-200">
+                          {p.intensity.toFixed(4)}
+                        </td>
+                        {normalModes.length > 0 && (
+                          <td className="py-1 px-2 text-center">
+                            {matchedIdx !== null ? (
+                              <span
+                                className={`inline-block px-1.5 py-0.5 rounded text-[10px] ${
+                                  isSelected
+                                    ? 'bg-cyan-400/30 text-cyan-100 font-bold'
+                                    : isImag
+                                      ? 'bg-amber-500/20 text-amber-200'
+                                      : 'bg-slate-800 text-slate-400'
+                                }`}
+                              >
+                                {isSelected ? (vibPlaying ? '振动中' : '已选中') : isImag ? '虚频' : '联动'}
+                              </span>
+                            ) : (
+                              <span className="text-slate-600">-</span>
+                            )}
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

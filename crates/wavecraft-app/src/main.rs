@@ -1616,6 +1616,85 @@ fn parse_custom_stops(
     Some([l, m, h])
 }
 
+#[derive(Deserialize)]
+struct CubeStreamQuery {
+    /// Start voxel index (0-based).
+    offset: Option<usize>,
+    /// Max number of voxels to return (capped at 1,048,576 voxels = 4 MiB float32 LE per chunk).
+    limit: Option<usize>,
+}
+
+const MAX_CUBE_STREAM_CHUNK_VOXELS: usize = 1_048_576; // 4 MiB float32 LE per request
+
+/// Bounded binary float32-LE chunked volume endpoint for large/periodic cubes.
+/// Eliminates massive JSON serialization spikes (inspired by MatterViz stream broker:
+/// https://github.com/Stardust0831/Multiwfn).
+async fn cube_stream_handler(
+    State(state): State<AppState>,
+    AxumPath(cube_id): AxumPath<String>,
+    Query(q): Query<CubeStreamQuery>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ApiError>)> {
+    let cube = state
+        .engine
+        .get_cached_cube(&cube_id)
+        .await
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Cube 缓存不存在或已过期"))?;
+    let total = cube.values.len();
+    let offset = q.offset.unwrap_or(0).min(total);
+    let limit = q
+        .limit
+        .unwrap_or(MAX_CUBE_STREAM_CHUNK_VOXELS)
+        .clamp(1, MAX_CUBE_STREAM_CHUNK_VOXELS);
+    let end = offset.saturating_add(limit).min(total);
+
+    let mut bytes = Vec::with_capacity((end - offset) * 4);
+    for &v in &cube.values[offset..end] {
+        bytes.extend_from_slice(&(v as f32).to_le_bytes());
+    }
+    let next_offset = if end < total { end } else { total };
+    let eof = end >= total;
+
+    Ok((
+        StatusCode::OK,
+        [
+            (axum::http::header::CONTENT_TYPE, "application/octet-stream".to_string()),
+            (
+                axum::http::header::HeaderName::from_static("x-cube-dims"),
+                format!("{},{},{}", cube.dims[0], cube.dims[1], cube.dims[2]),
+            ),
+            (
+                axum::http::header::HeaderName::from_static("x-cube-total-voxels"),
+                total.to_string(),
+            ),
+            (
+                axum::http::header::HeaderName::from_static("x-cube-offset"),
+                offset.to_string(),
+            ),
+            (
+                axum::http::header::HeaderName::from_static("x-cube-next-offset"),
+                next_offset.to_string(),
+            ),
+            (
+                axum::http::header::HeaderName::from_static("x-cube-eof"),
+                eof.to_string(),
+            ),
+            (
+                axum::http::header::HeaderName::from_static("x-cube-min"),
+                format!("{:.8e}", cube.min_value),
+            ),
+            (
+                axum::http::header::HeaderName::from_static("x-cube-max"),
+                format!("{:.8e}", cube.max_value),
+            ),
+        ],
+        bytes,
+    ))
+}
+
+async fn system_memory_handler() -> impl IntoResponse {
+    Json(wavecraft_core::cube::current_memory_budget())
+}
+
 async fn cube_isosurface_handler(
     State(state): State<AppState>,
     AxumPath(cube_id): AxumPath<String>,
@@ -1858,6 +1937,12 @@ async fn spectrum_handler(
 
     let peaks = parse_spectrum_peaks(&content, &req.spec_type);
     let thermo = parse_thermochemistry(&content);
+    let st_upper = req.spec_type.to_ascii_uppercase();
+    let normal_modes = if st_upper.contains("IR") || st_upper.contains("RAMAN") || st_upper.contains("VCD") {
+        wavecraft_core::parser::parse_normal_modes(&content)
+    } else {
+        Vec::new()
+    };
     let curve = build_spectrum_curve(&peaks, &req.spec_type, fwhm, &broadening, num_points);
     if !curve.x_values.is_empty() {
         let mut csv = format!("x_{},intensity\n", req.spec_type.to_lowercase());
@@ -1878,6 +1963,7 @@ async fn spectrum_handler(
         "curve": curve,
         "thermochemistry": thermo,
         "peak_count": peaks.len(),
+        "normal_modes": normal_modes,
     })))
 }
 
@@ -6684,6 +6770,8 @@ async fn main() {
         .route("/realspace/esp-mapped", post(esp_mapped_surface_handler))
         .route("/cube/{cube_id}/slice", get(cube_slice_handler))
         .route("/cube/{cube_id}/isosurface", get(cube_isosurface_handler))
+        .route("/cube/{cube_id}/stream", get(cube_stream_handler))
+        .route("/system/memory", get(system_memory_handler))
         .route("/dos", post(dos_handler))
         .route("/spectrum", post(spectrum_handler))
         .route("/weak-interaction", post(weak_interaction_handler))

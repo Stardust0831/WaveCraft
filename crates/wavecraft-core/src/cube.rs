@@ -8,6 +8,121 @@ pub const HARTREE_TO_KCAL: f64 = 627.509_474_063_1;
 pub const HARTREE_TO_EV: f64 = 27.211_386_245_988;
 pub const MAX_CUBE_ATOMS: usize = 200_000;
 pub const MAX_CUBE_VOXELS: usize = 32_000_000;
+pub const MEMORY_RESERVE_MIN_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB
+
+/// Snapshot of system memory headroom used to guard large volumetric grid operations.
+/// Inspired by MatterViz's dynamic memory budget guard (https://github.com/Stardust0831/Multiwfn).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemoryBudgetInfo {
+    pub available_bytes: Option<u64>,
+    pub reserve_bytes: u64,
+    pub usable_bytes: Option<u64>,
+    pub max_cube_voxels: usize,
+    pub safe_cube_voxels: usize,
+}
+
+/// Probe currently available physical memory without external dependencies.
+pub fn available_system_memory_bytes() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let content = fs::read_to_string("/proc/meminfo").ok()?;
+        for line in content.lines() {
+            if let Some(rest) = line.strip_prefix("MemAvailable:") {
+                let kb: u64 = rest.split_whitespace().next()?.parse().ok()?;
+                return Some(kb.saturating_mul(1024));
+            }
+        }
+        None
+    }
+    #[cfg(target_os = "windows")]
+    {
+        #[repr(C)]
+        struct MemoryStatusEx {
+            dw_length: u32,
+            dw_memory_load: u32,
+            ull_total_phys: u64,
+            ull_avail_phys: u64,
+            ull_total_page_file: u64,
+            ull_avail_page_file: u64,
+            ull_total_virtual: u64,
+            ull_avail_virtual: u64,
+            ull_avail_extended_virtual: u64,
+        }
+        extern "system" {
+            fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+        }
+        let mut status = MemoryStatusEx {
+            dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
+            dw_memory_load: 0,
+            ull_total_phys: 0,
+            ull_avail_phys: 0,
+            ull_total_page_file: 0,
+            ull_avail_page_file: 0,
+            ull_total_virtual: 0,
+            ull_avail_virtual: 0,
+            ull_avail_extended_virtual: 0,
+        };
+        // SAFETY: `status` is properly initialized with `dw_length` set to its exact struct size.
+        let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
+        if ok != 0 && status.ull_avail_phys > 0 {
+            Some(status.ull_avail_phys)
+        } else {
+            None
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        None
+    }
+}
+
+/// Compute the safe memory budget, reserving `max(2 GiB, 20% of available RAM)`.
+pub fn current_memory_budget() -> MemoryBudgetInfo {
+    let available = available_system_memory_bytes();
+    let (reserve_bytes, usable_bytes, safe_cube_voxels) = match available {
+        Some(avail) => {
+            let reserve = MEMORY_RESERVE_MIN_BYTES.max(avail / 5);
+            let usable = avail.saturating_sub(reserve);
+            // Budget ~16 bytes/voxel (f32 grid + working buffer for marching cubes / coloring).
+            let safe_voxels = (usable / 16).min(MAX_CUBE_VOXELS as u64) as usize;
+            (reserve, Some(usable), safe_voxels)
+        }
+        None => (MEMORY_RESERVE_MIN_BYTES, None, MAX_CUBE_VOXELS),
+    };
+    MemoryBudgetInfo {
+        available_bytes: available,
+        reserve_bytes,
+        usable_bytes,
+        max_cube_voxels: MAX_CUBE_VOXELS,
+        safe_cube_voxels,
+    }
+}
+
+/// Fail-closed check ensuring a cube allocation fits inside both static limits and live RAM headroom.
+pub fn check_cube_memory_budget(voxel_count: usize, atom_count: usize) -> Result<(), String> {
+    if atom_count > MAX_CUBE_ATOMS {
+        return Err(format!(
+            "Cube 原子数 ({atom_count}) 超出安全上限 {MAX_CUBE_ATOMS}"
+        ));
+    }
+    if voxel_count > MAX_CUBE_VOXELS {
+        return Err(format!(
+            "Cube 体素数 ({voxel_count}) 超出安全上限 {MAX_CUBE_VOXELS}"
+        ));
+    }
+    let budget = current_memory_budget();
+    if let Some(usable) = budget.usable_bytes {
+        let est_bytes = (voxel_count as u64).saturating_mul(16);
+        if est_bytes > usable {
+            return Err(format!(
+                "当前可用内存不足以安全载入该 Cube（预估需 {:.1} MB，保留系统缓冲后可用 {:.1} MB）。请改用较粗网格或关闭其他占内存程序。",
+                est_bytes as f64 / (1024.0 * 1024.0),
+                usable as f64 / (1024.0 * 1024.0)
+            ));
+        }
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CubeAtom {
@@ -370,11 +485,7 @@ impl CubeData {
         if expected == 0 {
             return Err("Cube 网格尺寸不能为 0".to_string());
         }
-        if expected > MAX_CUBE_VOXELS {
-            return Err(format!(
-                "Cube 网格总点数 ({expected}) 超过安全上限 ({MAX_CUBE_VOXELS})"
-            ));
-        }
+        check_cube_memory_budget(expected, natoms)?;
 
         let origin_scale = if origin_in_angstrom {
             1.0

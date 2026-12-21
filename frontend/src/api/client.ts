@@ -365,6 +365,7 @@ export const api = {
       curve: SpectrumCurve;
       thermochemistry: Record<string, any>;
       peak_count: number;
+      normal_modes?: import('../types/quantum').VibrationalMode[];
     }>('/spectrum', {
       method: 'POST',
       body: JSON.stringify(params),

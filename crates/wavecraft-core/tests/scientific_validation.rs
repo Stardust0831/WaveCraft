@@ -706,3 +706,95 @@ Cl    0.000000    0.000000    0.664230  -0.2900000000
     assert!((mmff[0].charge - 0.29).abs() < 1e-8);
     assert!((mmff[4].charge - (-0.29)).abs() < 1e-8);
 }
+
+#[test]
+fn test_normal_modes_gaussian_and_orca_and_memory_pbc_guards() {
+    use wavecraft_core::cube::{check_cube_memory_budget, current_memory_budget, MEMORY_RESERVE_MIN_BYTES};
+    use wavecraft_core::parser::{parse_normal_modes, Atom3D, UnitCell};
+    use wavecraft_core::pbc::{build_supercell, lattice_determinant};
+
+    // 1. Gaussian 3-column freq block (including an imaginary negative mode)
+    let gauss_sample = "\
+ Harmonic frequencies (cm**-1), IR intensities (KM/Mole), Raman scattering
+ Frequencies --  -125.4300               262.5790               262.5836
+ Red. masses --     1.0338                 3.7168                 3.7169
+ Frc consts  --     0.0105                 0.1510                 0.1510
+ IR Inten    --     5.2100                11.5696                11.5660
+  Atom  AN      X      Y      Z        X      Y      Z        X      Y      Z
+     1   7     0.00   0.00   0.00     0.02   0.22   0.00     0.22  -0.02   0.00
+     2   1    -0.30   0.49   0.00     0.03   0.41  -0.28     0.40  -0.05  -0.38
+     3   1     0.58   0.01   0.00     0.04   0.39   0.47     0.42  -0.04  -0.05
+";
+    let gm = parse_normal_modes(gauss_sample);
+    assert_eq!(gm.len(), 3);
+    assert!(gm[0].is_imaginary);
+    assert!((gm[0].frequency_cm1 - (-125.43)).abs() < 1e-4);
+    assert_eq!(gm[0].displacements.len(), 3);
+    assert!((gm[0].displacements[1][0] - (-0.30)).abs() < 1e-6);
+    assert!(!gm[1].is_imaginary);
+    assert!((gm[1].ir_intensity.unwrap() - 11.5696).abs() < 1e-4);
+
+    // 2. ORCA VIBRATIONAL FREQUENCIES + NORMAL MODES matrix (skips 0.00 zero modes)
+    let orca_sample = "\
+VIBRATIONAL FREQUENCIES
+-----------------------
+   0:      0.00 cm**-1
+   1:      0.00 cm**-1
+   2:   1299.12 cm**-1
+   3:   3020.45 cm**-1
+
+NORMAL MODES
+------------
+                  0          1          2          3
+      0       0.000000   0.000000   0.117748  -0.041726
+      1       0.000000   0.000000   0.029502   0.083258
+      2       0.000000   0.000000   0.029502   0.083259
+      3       0.000000   0.000000  -0.200000   0.500000
+      4       0.000000   0.000000   0.100000  -0.300000
+      5       0.000000   0.000000  -0.050000   0.150000
+
+IR SPECTRUM
+-----------
+  2:  1299.12   1.000   24.50   0.01   0.00  0.00  0.00
+  3:  3020.45   1.000   12.30   0.01   0.00  0.00  0.00
+";
+    let om = parse_normal_modes(orca_sample);
+    assert_eq!(om.len(), 2);
+    assert!((om[0].frequency_cm1 - 1299.12).abs() < 1e-2);
+    assert_eq!(om[0].displacements.len(), 2);
+    assert!((om[0].displacements[0][0] - 0.117748).abs() < 1e-6);
+    assert!((om[0].displacements[1][1] - 0.100000).abs() < 1e-6);
+    assert!((om[0].ir_intensity.unwrap() - 24.50).abs() < 1e-2);
+
+    // 3. System memory budget guard
+    let mem = current_memory_budget();
+    assert!(mem.reserve_bytes >= MEMORY_RESERVE_MIN_BYTES);
+    assert!(check_cube_memory_budget(100_000_000, 1).is_err());
+
+    // 4. Singular / coplanar periodic cell rejection
+    let flat_cell = UnitCell {
+        a: 5.0,
+        b: 5.0,
+        c: 5.0,
+        alpha: 90.0,
+        beta: 90.0,
+        gamma: 90.0,
+        vectors: [[5.0, 0.0, 0.0], [5.0, 0.0, 0.0], [0.0, 0.0, 5.0]],
+        space_group: None,
+        source: "test".into(),
+    };
+    assert!(lattice_determinant(&flat_cell.vectors).abs() < 1e-8);
+    let atom = Atom3D {
+        index: 1,
+        symbol: "C".into(),
+        atomic_number: 6,
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+        color: "#808080".into(),
+        covalent_radius: 0.76,
+        vdw_radius: 1.7,
+        charge: Some(0.0),
+    };
+    assert!(build_supercell(&[atom], &flat_cell, 2, 2, 1).is_err());
+}
