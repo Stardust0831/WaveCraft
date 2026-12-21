@@ -795,8 +795,13 @@ export const OrbitalAnalysisWorkspace: React.FC<{
   const [error, setError] = useState<string | null>(null);
 
   React.useEffect(() => {
+    setComps([]);
+    setStdout('');
+    setError(null);
     if (inspection?.summary?.homo_index) {
       setOrbitalIdx(inspection.summary.homo_index);
+    } else {
+      setOrbitalIdx(1);
     }
   }, [inspection?.file_path, inspection?.summary?.homo_index]);
 

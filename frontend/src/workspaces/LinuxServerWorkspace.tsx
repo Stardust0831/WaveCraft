@@ -1,3 +1,4 @@
+import { getErrorMessage } from '../utils/error';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
@@ -35,103 +36,27 @@ import { Tooltip } from '../components/Tooltip';
 import { ResizableSplitPane } from '../components/ResizableSplitPane';
 import { ResizablePanel } from '../components/ResizablePanel';
 import type { MoleculeInspection, RemoteFileInfo, RemoteServerProfile } from '../types/quantum';
+import {
+  EDITABLE_EXTS,
+  EMPTY_SERVER,
+  HISTORY_KEY,
+  LOADABLE_EXTS,
+  baseName,
+  extLower,
+  isJobInputCompatible,
+  jobInputRule,
+  joinRemotePath,
+  normalizeScheduler,
+  resolveDirTarget,
+  shDirArg,
+  shQuote,
+} from '../utils/remoteHelpers';
+import type { JobSoftware, QuickCmd, SchedulerKind } from '../utils/remoteHelpers';
 
 interface LinuxServerWorkspaceProps {
   inspection: MoleculeInspection | null;
   onSelectFile?: (path: string) => void;
 }
-
-type JobSoftware = 'gaussian' | 'multiwfn' | 'orca' | 'gromacs';
-type SchedulerKind = 'slurm' | 'sge' | 'pbs' | 'none' | 'unknown';
-
-interface QuickCmd {
-  label: string;
-  cmd: string;
-}
-
-const EMPTY_SERVER: RemoteServerProfile = {
-  id: 'unconfigured',
-  name: '未检测到预置集群 (点击「+ 新增 SSH 节点」或配置 ~/.ssh/config)',
-  host: '',
-  port: 22,
-  username: '',
-  password: '',
-  key_path: '',
-  remote_work_dir: '~',
-  remote_multiwfn_path: '',
-  is_wsl: false,
-};
-
-const HISTORY_KEY = 'wavecraft_linux_term_history_v1';
-const LOADABLE_EXTS = new Set([
-  '.fchk', '.fch', '.wfn', '.wfx', '.mwfn', '.molden', '.gbw', '.xyz', '.mol2', '.pdb',
-]);
-const EDITABLE_EXTS = new Set([
-  '.gjf', '.com', '.inp', '.sh', '.bash', '.txt', '.log', '.out', '.xyz', '.py', '.job',
-  '.slurm', '.sge', '.pbs', '.in', '.md', '.pml', '.dat', '.c', '.h', '.fch',
-]);
-
-const extLower = (name: string): string => {
-  const base = name.replace(/\\/g, '/').split('/').pop() || name;
-  const i = base.lastIndexOf('.');
-  return i >= 0 ? base.slice(i).toLowerCase() : '';
-};
-
-const baseName = (p: string): string => p.replace(/\\/g, '/').split('/').filter(Boolean).pop() || p;
-
-const joinRemotePath = (dir: string, name: string): string => {
-  if (!dir || dir === '~') return `~/${name}`;
-  return `${dir.replace(/\/+$/, '')}/${name}`;
-};
-
-const shQuote = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
-
-const shDirArg = (target: string): string => {
-  const t = (target || '').trim();
-  if (!t || t === '~') return '"$HOME"';
-  if (t.startsWith('~/')) {
-    const rest = t.slice(2).replace(/\/+$/, '');
-    return rest ? `"$HOME"/${shQuote(rest)}` : '"$HOME"';
-  }
-  return shQuote(t);
-};
-
-const resolveDirTarget = (target: string, cwd: string, home: string): string => {
-  let raw = (target || '').trim();
-  if ((raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))) {
-    raw = raw.slice(1, -1);
-  }
-  if (!raw || raw === '~') return home || '~';
-  if (raw.startsWith('~/')) return `${(home || '~').replace(/\/+$/, '')}/${raw.slice(2)}`;
-  if (raw.startsWith('/')) return raw;
-  const base = cwd && cwd !== '~' ? cwd : home || '~';
-  return `${base.replace(/\/+$/, '')}/${raw}`;
-};
-
-const isJobInputCompatible = (software: JobSoftware, fileName: string): boolean => {
-  const ext = extLower(fileName);
-  if (software === 'gaussian') return ['.gjf', '.com', '.gau'].includes(ext);
-  if (software === 'orca') return ext === '.inp';
-  if (software === 'multiwfn') {
-    return ['.fchk', '.fch', '.wfn', '.wfx', '.mwfn', '.molden', '.gbw', '.chg'].includes(ext);
-  }
-  if (software === 'gromacs') return ext === '.tpr' || ext === '.edr' || ext === '';
-  return true;
-};
-
-const jobInputRule = (software: JobSoftware): string => {
-  if (software === 'gaussian') return 'Gaussian 16 输入文件（.gjf / .com / .gau）';
-  if (software === 'orca') return 'ORCA 输入文件（.inp）';
-  if (software === 'multiwfn') return 'Multiwfn 波函数文件（.fchk / .fch / .wfn / .wfx / .mwfn / .molden / .gbw）';
-  return 'GROMACS 运行拓扑（.tpr / .edr 前缀）';
-};
-
-const normalizeScheduler = (raw?: string | null): SchedulerKind => {
-  const v = (raw || '').toLowerCase();
-  if (v === 'slurm' || v === 'sge' || v === 'pbs') return v;
-  if (v === 'none') return 'none';
-  return 'unknown';
-};
 
 export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
   inspection,
@@ -516,8 +441,8 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
       await api.saveRemoteConfig({ servers });
       setStatusMsg('远程配置保存成功！');
       setTimeout(() => setStatusMsg(''), 3000);
-    } catch (e: any) {
-      alert(`保存失败: ${e.message}`);
+    } catch (e: unknown) {
+      alert(`保存失败: ${getErrorMessage(e)}`);
     }
   };
 
@@ -537,7 +462,7 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
         setCurrentRemoteDir(res.current_dir || dir);
         if (connected === null) setConnected(true);
       }
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.warn('获取远程文件列表失败:', e);
     } finally {
       setLoadingFiles(false);
@@ -593,9 +518,9 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
         setConnected(false);
         setStatusMsg(res.error || '连接被拒绝');
       }
-    } catch (e: any) {
+    } catch (e: unknown) {
       setConnected(false);
-      setStatusMsg(`连接异常: ${e.message}`);
+      setStatusMsg(`连接异常: ${getErrorMessage(e)}`);
     } finally {
       setTesting(false);
     }
@@ -643,8 +568,8 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
       setHpcProbeOut(
         `[只读探针] 通道: ${res.transport} | 调度器: ${res.scheduler}\n主机: ${res.host_info}\n\n--- 节点与资源 ---\n${res.nodes_raw || '(无输出)'}\n\n--- 个人队列 ---\n${res.queue_raw || '(当前无排队/运行作业)'}\n\n--- 已探测计算软件 ---\n${swLines || '(未在 PATH 检测到常用计算软件)'}`
       );
-    } catch (e: any) {
-      setHpcProbeOut(`❌ 只读探针失败: ${e.message || '请检查 SSH 免密配置或 WSL 状态'}`);
+    } catch (e: unknown) {
+      setHpcProbeOut(`❌ 只读探针失败: ${getErrorMessage(e) || '请检查 SSH 免密配置或 WSL 状态'}`);
     } finally {
       setProbingHpc(false);
     }
@@ -670,8 +595,8 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
       } else {
         setFetchNotice(`拉取失败: ${res.error}`);
       }
-    } catch (e: any) {
-      setFetchNotice(`拉取失败: ${e.message}`);
+    } catch (e: unknown) {
+      setFetchNotice(`拉取失败: ${getErrorMessage(e)}`);
     } finally {
       setFetchingFile(null);
     }
@@ -700,8 +625,8 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
       setFetchNotice(res.message || fallbackLabel);
       refreshRemoteFiles(effectiveRemoteDir);
       return res;
-    } catch (e: any) {
-      setFetchNotice(`上传失败: ${e.message}`);
+    } catch (e: unknown) {
+      setFetchNotice(`上传失败: ${getErrorMessage(e)}`);
       return null;
     } finally {
       setUploadingLocal(false);
@@ -724,8 +649,8 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
       setFetchNotice(`正在缓存本地文件 ${file.name}...`);
       const up = await api.uploadFile(file);
       await uploadLocalToRemote(up.file_path, file.name, '上传完成');
-    } catch (e: any) {
-      setFetchNotice(`上传失败: ${e.message}`);
+    } catch (e: unknown) {
+      setFetchNotice(`上传失败: ${getErrorMessage(e)}`);
     }
   };
 
@@ -753,8 +678,8 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
       const res = await api.readRemoteFile({ ...baseConn, remote_path: remotePath });
       setEditorContent(res.content || '');
       setEditorOriginal(res.content || '');
-    } catch (e: any) {
-      setEditorError(e.message || '读取远程文件失败');
+    } catch (e: unknown) {
+      setEditorError(getErrorMessage(e) || '读取远程文件失败');
     } finally {
       setEditorLoading(false);
     }
@@ -781,8 +706,8 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
       setEditorOriginal(editorContent);
       setFetchNotice(`✅ ${res.message || `已保存 ${editorPath}`}`);
       refreshRemoteFiles(effectiveRemoteDir);
-    } catch (e: any) {
-      setEditorError(`保存失败: ${e.message}`);
+    } catch (e: unknown) {
+      setEditorError(`保存失败: ${getErrorMessage(e)}`);
     } finally {
       setEditorSaving(false);
     }
@@ -849,8 +774,8 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
           setCmdExitCode(res.exit_code);
           setShellCmd('');
         }
-      } catch (e: any) {
-        append(`${prompt}${raw}\n执行错误: ${e.message}\n[exit code -1]`);
+      } catch (e: unknown) {
+        append(`${prompt}${raw}\n执行错误: ${getErrorMessage(e)}\n[exit code -1]`);
         setCmdExitCode(-1);
       } finally {
         setRunningCmd(false);
@@ -873,8 +798,8 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
       append(`${prompt}${raw}\n${body}${exitTag}`);
       setCmdExitCode(res.exit_code);
       setShellCmd('');
-    } catch (e: any) {
-      append(`${prompt}${raw}\n执行错误: ${e.message}\n[exit code -1]`);
+    } catch (e: unknown) {
+      append(`${prompt}${raw}\n执行错误: ${getErrorMessage(e)}\n[exit code -1]`);
       setCmdExitCode(-1);
     } finally {
       setRunningCmd(false);
@@ -913,8 +838,8 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
           setFetchNotice(`远程 Multiwfn 新生成 ${created.length} 个文件，可在右侧结果列表一键拉取`);
         }
       }
-    } catch (e: any) {
-      setMultiwfnStdout(`远程 Multiwfn 执行异常: ${e.message}`);
+    } catch (e: unknown) {
+      setMultiwfnStdout(`远程 Multiwfn 执行异常: ${getErrorMessage(e)}`);
     } finally {
       setRunningMultiwfn(false);
     }
@@ -978,8 +903,8 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
       } else {
         setInputUploadNotice('当前没有载入本地文件，请先在「波函数中心」载入或手动在 SFTP 编辑器中创建输入文件');
       }
-    } catch (e: any) {
-      setInputUploadNotice(`上传失败: ${e.message}`);
+    } catch (e: unknown) {
+      setInputUploadNotice(`上传失败: ${getErrorMessage(e)}`);
     } finally {
       setUploadingJobInput(false);
     }
@@ -1020,9 +945,9 @@ export const LinuxServerWorkspace: React.FC<LinuxServerWorkspaceProps> = ({
       });
       setJobScriptPreview(res.script);
       setJobWarnings(res.warnings || []);
-    } catch (e: any) {
-      setJobScriptPreview(`# 生成失败: ${e.message}`);
-      setJobWarnings([`脚本生成失败: ${e.message}`]);
+    } catch (e: unknown) {
+      setJobScriptPreview(`# 生成失败: ${getErrorMessage(e)}`);
+      setJobWarnings([`脚本生成失败: ${getErrorMessage(e)}`]);
     }
   };
 

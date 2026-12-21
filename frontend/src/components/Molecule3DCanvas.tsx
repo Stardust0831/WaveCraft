@@ -56,14 +56,36 @@ import type {
 } from '../types/quantum';
 import { Tooltip } from './Tooltip';
 import { ColorPickerDialog, ColorSwatchButton } from './ColorPickerDialog';
-
-export interface CustomColorScaleConfig {
-  min: number;
-  max: number;
-  low: string;
-  mid: string;
-  high: string;
-}
+import {
+  DEFAULT_DIPOLE_STYLE,
+  DEFAULT_PLANARITY_VISUAL,
+  buildMeshGeometry,
+  chargeToHexColor,
+  deviationToBwrHex,
+  formatAtomSelectionRanges,
+  pointInPolygon,
+} from './canvas/canvasHelpers';
+import type {
+  CustomColorScaleConfig,
+  DipoleArrowStyleConfig,
+  FragmentDipoleVector,
+  FragmentStyleSpec,
+  PlanarityVisualConfig,
+  RenderStyle,
+} from './canvas/canvasHelpers';
+export {
+  DEFAULT_DIPOLE_STYLE,
+  DEFAULT_PLANARITY_VISUAL,
+  chargeToHexColor,
+  deviationToBwrHex,
+};
+export type {
+  CustomColorScaleConfig,
+  DipoleArrowStyleConfig,
+  FragmentDipoleVector,
+  FragmentStyleSpec,
+  PlanarityVisualConfig,
+};
 
 const CANVAS_BG_STORAGE_KEY = 'wavecraft_3d_canvas_bg_v1';
 
@@ -184,103 +206,6 @@ function createAtomLabelSprite(
   return sprite;
 }
 
-function formatAtomSelectionRanges(indices: number[]): string {
-  if (indices.length === 0) return '';
-  const sorted = [...new Set(indices)].sort((a, b) => a - b);
-  const ranges: string[] = [];
-  let start = sorted[0];
-  let prev = sorted[0];
-  for (let i = 1; i < sorted.length; i++) {
-    if (sorted[i] === prev + 1) {
-      prev = sorted[i];
-    } else {
-      ranges.push(start === prev ? `${start}` : `${start}-${prev}`);
-      start = sorted[i];
-      prev = sorted[i];
-    }
-  }
-  ranges.push(start === prev ? `${start}` : `${start}-${prev}`);
-  return ranges.join(',');
-}
-
-function pointInPolygon(x: number, y: number, poly: { x: number; y: number }[]): boolean {
-  let inside = false;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const xi = poly[i].x, yi = poly[i].y;
-    const xj = poly[j].x, yj = poly[j].y;
-    const intersect =
-      yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi + 1e-12) + xi;
-    if (intersect) inside = !inside;
-  }
-  return inside;
-}
-
-export interface DipoleArrowStyleConfig {
-  color: string;
-  scale: number;
-  shaftRadius: number;
-  headRadius: number;
-  headLengthRatio: number;
-  originMode: 'centroid' | 'origin';
-  showLabel: boolean;
-  showComponents: boolean;
-  showFragments: boolean;
-}
-
-export const DEFAULT_DIPOLE_STYLE: DipoleArrowStyleConfig = {
-  color: '#f59e0b',
-  scale: 1.0,
-  shaftRadius: 0.11,
-  headRadius: 0.26,
-  headLengthRatio: 0.24,
-  originMode: 'centroid',
-  showLabel: true,
-  showComponents: false,
-  showFragments: true,
-};
-
-export interface FragmentDipoleVector {
-  label: string;
-  x: number;
-  y: number;
-  z: number;
-  total?: number;
-  origin: [number, number, number];
-  color?: string;
-  visible?: boolean;
-  scale?: number;
-  shaftRadius?: number;
-  headRadius?: number;
-  headLengthRatio?: number;
-  showLabel?: boolean;
-}
-
-export interface PlanarityVisualConfig {
-  autoLimit: boolean;
-  limitAngstrom: number;
-  overflowBlack: boolean;
-  vmdOutline: boolean;
-  showPlane: boolean;
-  planeColor: string;
-  planeOpacity: number;
-}
-
-export const DEFAULT_PLANARITY_VISUAL: PlanarityVisualConfig = {
-  autoLimit: true,
-  limitAngstrom: 2.0,
-  overflowBlack: false,
-  vmdOutline: true,
-  showPlane: true,
-  planeColor: '#38bdf8',
-  planeOpacity: 0.22,
-};
-
-export interface FragmentStyleSpec {
-  atomIndices: number[];
-  color?: string | null;
-  opacity: number;
-}
-
 interface Molecule3DCanvasProps {
   atoms: Atom3D[];
   bonds: BondLink[];
@@ -325,23 +250,6 @@ interface Molecule3DCanvasProps {
   resizable?: boolean;
 }
 
-export function deviationToBwrHex(ds: number, limit: number, overflowBlack = false): number {
-  const safeLim = Math.max(0.05, limit);
-  if (overflowBlack && Math.abs(ds) > safeLim) {
-    return 0x111827;
-  }
-  const norm = Math.max(-1, Math.min(1, ds / safeLim));
-  const c = new THREE.Color();
-  if (norm < 0) {
-    const t = -norm;
-    c.setRGB(1.0 - 0.88 * t, 1.0 - 0.88 * t, 1.0, THREE.SRGBColorSpace);
-  } else {
-    const t = norm;
-    c.setRGB(1.0, 1.0 - 0.88 * t, 1.0 - 0.88 * t, THREE.SRGBColorSpace);
-  }
-  return c.getHex();
-}
-
 function makeTextBadgeSprite(text: string, bgHex: string, fgHex = '#ffffff'): THREE.Sprite {
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d')!;
@@ -369,51 +277,6 @@ function makeTextBadgeSprite(text: string, bgHex: string, fgHex = '#ffffff'): TH
   sp.renderOrder = 10;
   sp.scale.set((canvas.width / 48) * 0.55, 0.55, 1);
   return sp;
-}
-
-type RenderStyle = 'ball-stick' | 'spacefill' | 'wireframe' | 'licorice';
-
-export function chargeToHexColor(q: number): number {
-  // Negative -> warm red/amber, Neutral -> slate-white, Positive -> sky/indigo blue
-  const clamped = Math.max(-1.0, Math.min(1.0, q));
-  const c = new THREE.Color();
-  if (clamped < 0) {
-    const t = Math.abs(clamped);
-    c.setRGB(0.92, 0.92 - 0.62 * t, 0.94 - 0.68 * t, THREE.SRGBColorSpace);
-  } else {
-    const t = clamped;
-    c.setRGB(0.92 - 0.68 * t, 0.92 - 0.36 * t, 0.95, THREE.SRGBColorSpace);
-  }
-  return c.getHex();
-}
-
-function buildMeshGeometry(mesh: IsosurfaceMesh): THREE.BufferGeometry {
-  const geom = new THREE.BufferGeometry();
-  geom.setAttribute(
-    'position',
-    new THREE.Float32BufferAttribute(mesh.positions, 3)
-  );
-  if (mesh.normals.length === mesh.positions.length) {
-    geom.setAttribute(
-      'normal',
-      new THREE.Float32BufferAttribute(mesh.normals, 3)
-    );
-  }
-  // Vertex color binding for mapped isosurfaces (e.g. sign(lambda2)*rho or ESP).
-  // Backend emits sRGB [0..1]; Three.js r152+ ColorManagement expects LINEAR RGB vertex colors.
-  if (mesh.colors && mesh.colors.length === mesh.positions.length) {
-    const lin = new Float32Array(mesh.colors.length);
-    for (let i = 0; i < mesh.colors.length; i++) {
-      const c = Math.max(0, Math.min(1, mesh.colors[i]));
-      lin[i] = c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
-    }
-    geom.setAttribute('color', new THREE.Float32BufferAttribute(lin, 3));
-  }
-  geom.setIndex(mesh.indices);
-  if (mesh.normals.length !== mesh.positions.length) {
-    geom.computeVertexNormals();
-  }
-  return geom;
 }
 
 export const Molecule3DCanvas: React.FC<Molecule3DCanvasProps> = ({

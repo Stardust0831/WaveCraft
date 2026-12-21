@@ -137,16 +137,22 @@ export const api = {
         });
       }
       const text = await res.text();
-      let data: any;
+      let data: Record<string, unknown>;
       try {
-        data = text ? JSON.parse(text) : {};
+        data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
       } catch {
         throw new Error(`上传失败: HTTP ${res.status}`);
       }
-      if (!res.ok) throw new Error(data?.error || `上传失败 (${res.status})`);
-      return data;
-    } catch (err: any) {
-      if (err.name === 'TypeError' && (err.message?.includes('fetch') || err.message?.includes('NetworkError'))) {
+      if (!res.ok) {
+        const errMsg = typeof data?.error === 'string' ? data.error : '';
+        throw new Error(errMsg || `上传失败 (${res.status})`);
+      }
+      return data as { file_path: string; file_name: string; size_bytes: number };
+    } catch (err: unknown) {
+      if (
+        err instanceof TypeError &&
+        (err.message?.includes('fetch') || err.message?.includes('NetworkError'))
+      ) {
         throw new Error(`无法连接服务或上传中断 (${(file.size / 1024 / 1024).toFixed(1)} MB)`);
       }
       throw err;
@@ -716,7 +722,7 @@ export const api = {
     custom_filename?: string;
     task_id?: string;
     points?: NciPoint[];
-    mesh?: any;
+    mesh?: DualIsosurfaceResult | Record<string, unknown> | null;
     report_markdown?: string;
     export_csv?: boolean;
     export_obj?: boolean;
@@ -835,7 +841,7 @@ export const api = {
       body: JSON.stringify(params),
     }),
 
-  testRemoteServer: (config: any) =>
+  testRemoteServer: (config: Record<string, unknown>) =>
     reqJson<{
       ok: boolean;
       message: string;
@@ -1041,7 +1047,7 @@ export const api = {
       }>;
     }>('/remote/config'),
 
-  saveRemoteConfig: (config: any) =>
+  saveRemoteConfig: (config: Record<string, unknown>) =>
     reqJson<{ ok: boolean }>('/remote/config', {
       method: 'POST',
       body: JSON.stringify(config),
@@ -1167,7 +1173,16 @@ export const api = {
       }>;
     }>('/menu/custom-templates'),
 
-  saveCustomMenuTemplates: (templates: any[]) =>
+  saveCustomMenuTemplates: (
+    templates: Array<{
+      id: string;
+      name: string;
+      category?: string;
+      description: string;
+      commands: string[];
+      created_at?: string;
+    }>,
+  ) =>
     reqJson<{ ok: boolean }>('/menu/custom-templates', {
       method: 'POST',
       body: JSON.stringify({ templates }),

@@ -357,10 +357,7 @@ export function App() {
 
           {visitedWorkspaces.has('orbitals') && (
             <div style={{ display: activeWorkspace === 'orbitals' ? 'block' : 'none' }}>
-              <OrbitalAnalysisWorkspace
-                key={inspection?.file_path || 'none'}
-                inspection={inspection}
-              />
+              <OrbitalAnalysisWorkspace inspection={inspection} />
             </div>
           )}
 
@@ -376,7 +373,6 @@ export function App() {
           {visitedWorkspaces.has('spectrum') && (
             <div style={{ display: activeWorkspace === 'spectrum' ? 'block' : 'none' }}>
               <SpectrumWorkspace
-                key={inspection?.file_path || 'none'}
                 inspection={inspection}
                 examples={examples}
                 onSelectFile={loadFile}

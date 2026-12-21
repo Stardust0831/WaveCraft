@@ -649,7 +649,7 @@ export const StructureOrbitalWorkspace: React.FC<Props> = ({ inspection }) => {
                   </label>
                 </div>
               </div>
-              <div className="grid grid-cols-3 gap-1.5">
+              <div className="flex flex-wrap gap-1.5">
                 {ORBITAL_COLOR_PRESETS.map((p) => {
                   const active =
                     isoPosColor.toLowerCase() === p.pos.toLowerCase() &&
@@ -670,7 +670,7 @@ export const StructureOrbitalWorkspace: React.FC<Props> = ({ inspection }) => {
                     >
                       <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: p.pos }} />
                       <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: p.neg }} />
-                      <span className="truncate">{p.label}</span>
+                      <span className="whitespace-nowrap">{p.label}</span>
                     </button>
                   );
                 })}
